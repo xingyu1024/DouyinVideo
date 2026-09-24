@@ -20,6 +20,7 @@ from core.domain import DEFAULT_REFERER, AuthorInfo, DownloadJob, MediaItem, Tas
 from core.downloader import BatchOutcome, DownloadPool, PoolConfig
 from core.errors import NoneDataError
 from core.naming import ensure_dir, format_size, render, sanitize, truncate_desc
+from core.paths import data_path, to_data_relative
 from core.ports import (
     BrowserPort,
     DownloadObserver,
@@ -556,6 +557,10 @@ class DownloadService:
         """把一个文件的结果写进下载记录。
 
         失败也记：一来能回答"哪个作品没下来"，二来重试时能看出上次错在哪。
+
+        file_path 存的是**相对数据根**的串（历史库里 250 条全是这个格式）：
+        写入侧现在拿到的是绝对路径，这里转回去，否则整个数据根一搬走记录就全废，
+        `UNIQUE (aweme_id, file_path)` 也会把同一条作品记成两行。
         """
         db = self.db
         if db is None or not hasattr(db, "add_download_record"):
@@ -570,7 +575,7 @@ class DownloadService:
             db.add_download_record(
                 aweme_id=job.aweme_id,
                 media_type=self._media_type_of(job),
-                file_path=job.dest,
+                file_path=to_data_relative(job.dest),
                 file_size=size,
                 width=int(getattr(job, "width", 0) or 0),
                 height=int(getattr(job, "height", 0) or 0),
@@ -856,6 +861,10 @@ class DownloadService:
         根目录优先取档案自己的覆写值（主页清单里「修改 → 保存位置」写进去的），
         没有覆写才回落到全局 save_dir。覆写只影响**后续**下载写到哪里，
         已经下好的文件不会被搬动（见 docs/界面.md §2「修改对话框」与 docs/数据层.md §5）。
+
+        最后一步补成绝对路径：save_dir 可以是相对串，直接交给 OS 就按 **CWD** 解析，
+        而读取侧（/api/media、打开目录）按数据根还原。源码态两者重合看不出问题，
+        冻结态 exe 的工作目录是用户点开的地方，产物会散到数据根以外（打包设计稿 M2b）。
         """
         record = self.last_author_record
         override = ""
@@ -869,7 +878,7 @@ class DownloadService:
                 parts.append(album)
         else:
             parts.append(author)
-        return ensure_dir(os.path.join(*parts))
+        return ensure_dir(data_path(os.path.join(*parts)))
 
     def _download_avatar(self, author: AuthorInfo, directory: str) -> None:
         if not self.settings.get("user_avatar_download") or not author.avatar_url:

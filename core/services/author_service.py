@@ -20,6 +20,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from core.domain import AuthorInfo
 from core.naming import sanitize
+from core.paths import data_path
 
 # 作者目录可能出现在这些模式目录下（保存根目录的下一级）
 MODE_DIRS: Sequence[str] = ("主页", "喜欢", "收藏", "合集")
@@ -258,8 +259,12 @@ class AuthorRegistry:
 
         changed = False
         for root in search_roots:
+            # 同 download_service._directory：相对根必须按数据还原，否则
+            # CWD 不等于数据根时（冻结态）改名会去搬一个不存在的目录，
+            # 结果数据库里的 folder_name 换了、磁盘上还是旧名字。
+            abs_root = data_path(root)
             for mode_dir in self.mode_dirs:
-                base = os.path.join(root, mode_dir)
+                base = os.path.join(abs_root, mode_dir)
                 old_path = os.path.join(base, old_folder)
                 new_path = os.path.join(base, new_folder)
                 if not os.path.isdir(old_path) or old_path == new_path:
