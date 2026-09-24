@@ -1,11 +1,16 @@
+> ⚠️ **本文件已归档**（2026-09-25 文档整理）。它是当时的方案与过程记录，
+> **事实以现役文档为准**：[架构](../架构.md) · [数据层](../数据层.md) · [界面](../界面.md) ·
+> [运行与排查](../运行与排查.md) · [决策记录](../决策记录.md) · [踩坑笔记](../notes/踩坑笔记.md)。
+> 保留理由：Flet 时代的设计已整体作废，留着只为读懂旧截图与旧术语
+
 # DouyinVideo 终端程序 UI 改造方案（Flet）
 
 > ⚠️ **本文档已废弃，仅作历史留存。**
 >
 > 界面框架最终定为 **Electron + Vue**（Flet 无法把内嵌浏览器的调试端口开放给 Playwright，
 > POC 实测否决；Qt WebEngine 页面级 CDP 命令无应答，CEF 装不上 Python 3.13）。
-> 现役方案见 `docs/系统设计方案.md` 第六节（设计令牌）与附录 G / H / I，
-> 以及 `docs/POC报告-嵌入浏览器与CDP.md`。
+> 现役方案见 `docs/history/系统设计方案.md` 第六节（设计令牌）与附录 G / H / I，
+> 以及 `docs/history/POC报告-嵌入浏览器与CDP.md`。
 >
 > 仍然有效的是：**三层架构与双 Context 的思路**（核心层只依赖端口，
 > 终端与界面各自实现）——它已经落地为 `core/ports.py` 的 `TaskContext`
@@ -26,7 +31,7 @@
 | 统计字段 | `ini.video_count`(633) / `ini.success`(733) / `ini.error`(616,737) | 已有，直接上报即可 |
 | `stopFlag` | 59 行声明，**全文未被使用** | 现成字段，接上"停止"按钮 |
 | 浏览器约束 | `InitBrowser` 292 行 `headless=False`；939 行注释"采集过程中浏览器不能最小化" | 必须桌面端，扫码/人机验证需人工参与 |
-| 配置文件 | `config/config.db`（SQLite，已从 ini/json 迁移完成，见 `docs/配置存储.md`） | 设置页的数据源 |
+| 配置文件 | `config/config.db`（SQLite，已从 ini/json 迁移完成，见 `docs/history/配置存储.md`） | 设置页的数据源 |
 
 关键结论：**业务函数本身是纯同步阻塞的长任务**（`Home`/`Like`/`MultipleDownload` 一次可跑几十分钟），UI 化最大的风险不是界面，而是**长任务阻塞 UI 线程导致界面假死**。
 
@@ -82,7 +87,7 @@ DouyinVideo/
 ├── demo.py             # 保留：改为薄封装，调用 core + TerminalContext
 ├── main.py             # Flet 入口：ft.app(main)
 ├── config/
-│   ├── config.db       # SQLite 配置库（已完成迁移，见 docs/配置存储.md）
+│   ├── config.db       # SQLite 配置库（已完成迁移，见 docs/history/配置存储.md）
 │   ├── config.json     # 旧配置，仅作兜底，可归档
 │   └── config.ini
 ├── core/
