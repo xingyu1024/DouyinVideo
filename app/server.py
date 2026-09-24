@@ -76,6 +76,18 @@ p{margin:0;font-size:12px;color:#6b6b74}
 <p>点界面上的「接管浏览器」后，这里就会显示真正的抖音页面。<br>登录、人机验证、采集都在这个区域里完成。</p>
 </div></body></html>"""
 
+# 预览接口按后缀猜 Content-Type。没列进来的一律 octet-stream ——
+# <img>/<video> 认不出来时自己会报错，界面那边有兜底提示。
+MEDIA_TYPES: Dict[str, str] = {
+    ".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime",
+    ".webm": "video/webm", ".mkv": "video/x-matroska",
+    ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+    ".webp": "image/webp", ".gif": "image/gif", ".bmp": "image/bmp",
+    ".avif": "image/avif", ".heic": "image/heic",
+    ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".aac": "audio/aac",
+    ".wav": "audio/wav", ".flac": "audio/flac", ".ogg": "audio/ogg",
+}
+
 # 任务模式 -> 中文名
 MODE_LABELS: Dict[str, str] = {
     "home": "主页作品",
@@ -520,6 +532,42 @@ class ApiApp:
         lines = text.splitlines()
         return {"ok": True, "name": name, "lines": lines[-tail:], "total": len(lines)}
 
+    def clear_cookies(self) -> Dict[str, Any]:
+        """清空 cookie：配置库 + 当前活着的浏览器上下文。
+
+        只清库是不够的 —— 接管模式下 cookie 真正住在 Electron 的持久化 session 里，
+        浏览器只要还开着，下一次 refresh_cookies 就会把活着的 cookie 原样写回库，
+        用户看到的就是"点了清空但没生效"。这里两边一起清。
+
+        清库分两次：第一次立刻清，让界面马上有反馈；清完浏览器再清一次。
+        因为碰浏览器的活儿要排到内核线程（Playwright 只认创建它的线程），而队列里
+        可能已经排着一条 refresh_cookies（接管浏览器收尾、任务开始都会调它）——
+        它先跑，把活着的 cookie 全量写回库，我们前面那次清库就被它盖掉了，
+        表现为"清空后又冒出来 33 条"。等浏览器清干净再补一次，队列里就不会再有
+        能写回 cookie 的调用了。
+        """
+        if not self.db:
+            return {"ok": False, "error": "内核未就绪"}
+        before = int(self.db.cookie_count())
+        self.db.clear_cookies()
+
+        live = 0
+        browser = self.runtime.browser if self.runtime else None
+        if browser is not None and getattr(browser, "context", None) is not None:
+            result = self.in_kernel_thread(browser.clear_cookies, timeout=5)
+            # 任务正在跑时 worker 线程被占着，清空会排队；返回 -1 让界面别说"已清 0 条"
+            live = result if isinstance(result, int) else -1
+            # 补一次：队列里排在前面那条 refresh_cookies 可能已经把 cookie 写回来了
+            self.db.clear_cookies()
+
+        detail = f"配置库 {before} 条"
+        if live > 0:
+            detail += f"，浏览器 {live} 条"
+        elif live < 0:
+            detail += "，浏览器里那份等当前任务结束后清掉"
+        self.api_context.log(f"已清空 Cookie（{detail}），下次需要重新登录", "warn")
+        return {"ok": True, "cookies": 0, "cleared": before, "live": live}
+
 
 # ---------------- HTTP 层 ----------------
 
@@ -632,6 +680,81 @@ class ApiHandler(BaseHTTPRequestHandler):
         }.get(target.suffix.lower(), "application/octet-stream")
         self._send(200, target.read_bytes(), ctype)
 
+    def _media(self) -> None:
+        """把磁盘上的作品文件回给界面，供 <img>/<video> 直接加载。
+
+        为什么要绕内核而不是 file://：界面是 http 页面（webSecurity 开着），
+        Chromium 一律拒绝它加载 file:// 资源，只在控制台留一句
+        "Not allowed to load local resource"，界面上就是一片空白。
+        记录里的 file_path 是**相对项目根**存的，这里按同一个基准还原。
+
+        支持 Range：<video> 拖进度条要靠它，没有 Range 就只能从头播到尾。
+        """
+        raw = urllib.parse.parse_qs(
+            urllib.parse.urlparse(self.path).query
+        ).get("path", [""])[0]
+        rel = urllib.parse.unquote(raw).strip()
+        if not rel:
+            return self._fail("缺少 path 参数", 400)
+
+        target = Path(rel)
+        if not target.is_absolute():
+            target = ROOT / rel
+        target = target.resolve()
+        # 与 _static 同一套护栏：只允许读项目根以内的文件
+        if not str(target).startswith(str(ROOT)):
+            return self._fail("非法路径", 403)
+        if not target.is_file():
+            return self._fail("文件已不在磁盘上（可能被移动或删除）", 404)
+
+        ctype = MEDIA_TYPES.get(target.suffix.lower(), "application/octet-stream")
+        size = target.stat().st_size
+        start, end, status = 0, max(0, size - 1), 200
+        extra: Dict[str, str] = {"Accept-Ranges": "bytes"}
+
+        spec = self.headers.get("Range", "")
+        if size and spec.startswith("bytes="):
+            first, _, last = spec[len("bytes="):].split(",")[0].strip().partition("-")
+            try:
+                if first:
+                    start = int(first)
+                    end = int(last) if last else size - 1
+                else:  # bytes=-N：只要最后 N 个字节
+                    start = max(0, size - int(last))
+            except ValueError:
+                start, end = 0, size - 1
+            end = min(end, size - 1)
+            if start >= size or start > end:
+                self._send(416, b"", ctype,
+                           {"Content-Range": f"bytes */{size}", "Accept-Ranges": "bytes"})
+                return
+            status = 206
+            extra["Content-Range"] = f"bytes {start}-{end}/{size}"
+
+        length = end - start + 1 if size else 0
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(length))
+        self.send_header("Cache-Control", "no-store")
+        for key, value in extra.items():
+            self.send_header(key, value)
+        self.end_headers()
+        if self.command == "HEAD" or not length:
+            return
+        # 分块写：视频动辄上百 MB，一次性 read_bytes 会把内存顶起来
+        try:
+            with open(target, "rb") as handle:
+                handle.seek(start)
+                remain = length
+                while remain > 0:
+                    chunk = handle.read(min(256 * 1024, remain))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remain -= len(chunk)
+        except (BrokenPipeError, ConnectionAbortedError):
+            pass
+
     # ---- 路由 ----
 
     def do_HEAD(self) -> None:  # noqa: N802
@@ -661,6 +784,10 @@ class ApiHandler(BaseHTTPRequestHandler):
 
             if path == "/api/events":
                 return self._stream_events()
+
+            # 预览媒体走查询串带 token：<img>/<video> 的 src 带不了自定义 header
+            if path == "/api/media":
+                return self._media()
 
             routes: Dict[str, Callable[[], Dict[str, Any]]] = {
                 "/api/health": self.app.health,
@@ -755,9 +882,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                 return self._json({"ok": self.app.db.delete_task_run(run_id)})
 
             if path == "/api/cookies":
-                self.app.db.clear_cookies()
-                self.app.api_context.log("已清空 Cookie，下次需要重新登录", "warn")
-                return self._json({"ok": True, "cookies": 0})
+                return self._json(self.app.clear_cookies())
             return self._fail(f"未知接口：{path}", 404)
         except Exception as exc:  # noqa: BLE001
             self._fail(str(exc), 500)

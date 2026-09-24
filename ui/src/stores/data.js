@@ -8,6 +8,7 @@
 import { reactive } from "vue";
 import { get, post, del } from "./http";
 import { notify } from "./ui";
+import { clearBrowserCookies } from "../utils/desktop";
 
 export const data = reactive({
   settings: { groups: [] },
@@ -220,6 +221,9 @@ export async function clearRuns() {
  */
 export async function clearCookies() {
   const result = await del("/api/cookies");
+  // 内嵌浏览器的登录态住在 Electron 的持久化 session 里，内核清不到它；
+  // 少了这一步，重启后还是登录状态，用户看到的就是"清空没生效"。
+  await clearBrowserCookies();
   if (result.ok) notify(true, "已清空 Cookie", "下次运行需要重新登录");
   else notify(false, "清空失败", result.error || "");
   return result;

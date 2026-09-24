@@ -27,3 +27,20 @@ export async function copyText(text) {
     return false;
   }
 }
+
+/**
+ * 清空内嵌浏览器的持久化登录态。
+ *
+ * 内核只能清掉配置库和它自己持有的浏览器上下文；真正的登录态存在 Electron 的
+ * persist:douyin session 里，必须由外壳清。纯浏览器调试时没有这一步，安全跳过。
+ */
+export async function clearBrowserCookies() {
+  const api = window.desktopAPI;
+  if (!api?.clearBrowserCookies) return true;
+  try {
+    const result = await api.clearBrowserCookies();
+    return result?.ok !== false;
+  } catch {
+    return false;
+  }
+}

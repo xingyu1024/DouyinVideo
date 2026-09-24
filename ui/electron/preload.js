@@ -14,6 +14,8 @@ contextBridge.exposeInMainWorld("desktopAPI", {
   setBrowserBounds: (bounds) => ipcRenderer.invoke("browser:set-bounds", bounds),
   /** 显示 / 隐藏内嵌浏览器视图。 */
   setBrowserVisible: (visible) => ipcRenderer.invoke("browser:set-visible", visible),
+  /** 清空内嵌浏览器的持久化登录态（设置页「清空 Cookie」用）。 */
+  clearBrowserCookies: () => ipcRenderer.invoke("browser:clear-cookies"),
   /** 挑选目录（设置页的保存路径用）。 */
   pickDirectory: () => ipcRenderer.invoke("dialog:directory"),
   /** 同步窗口底色。无边框窗口在缩放/最大化时会露出底色，换主题后要跟着改，否则闪色。 */

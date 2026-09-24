@@ -366,6 +366,28 @@ function registerIpc(win) {
     return true;
   });
 
+  /**
+   * 清空内嵌浏览器的登录态。
+   *
+   * 内核那边清的是配置库和它自己持有的 Playwright 上下文，而真正持久的登录态
+   * 住在 persist:douyin 这个 session 里 —— 不在这里清掉，重启后登录依旧在，
+   * 用户看到的就是"点了清空 Cookie 但没生效"。
+   * 清完顺手刷一次当前页面，否则页面里还挂着旧的登录状态。
+   */
+  ipcMain.handle("browser:clear-cookies", async () => {
+    if (!browserView) return { ok: false, error: "浏览器视图尚未就绪" };
+    try {
+      const { session } = browserView.webContents;
+      await session.clearStorageData({ storages: ["cookies"] });
+      const url = browserView.webContents.getURL();
+      if (/^https?:/i.test(url)) browserView.webContents.reload();
+      return { ok: true };
+    } catch (error) {
+      log("清空内嵌浏览器 Cookie 失败：", error);
+      return { ok: false, error: String(error?.message || error) };
+    }
+  });
+
   ipcMain.handle("app:info", () => ({
     apiBase,
     token: kernelToken,

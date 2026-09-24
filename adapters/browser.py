@@ -434,6 +434,22 @@ class PlaywrightBrowser(BrowserPort):
             self.ctx.log(f"读取 cookie 失败：{exc}", "warn")
             return []
 
+    def clear_cookies(self) -> int:
+        """清掉当前浏览器上下文里的 cookie，返回清掉的条数。
+
+        接管模式下这个上下文就是 Electron 的持久化 session —— 只清配置库的话，
+        浏览器一开着，refresh_cookies 又会把活着的 cookie 写回库，等于没清。
+        """
+        if self.context is None:
+            return 0
+        try:
+            count = len(self.context.cookies())
+            self.context.clear_cookies()
+            return count
+        except Exception as exc:  # noqa: BLE001
+            self.ctx.log(f"清空浏览器 cookie 失败：{exc}", "warn")
+            return 0
+
     def refresh_cookies(self) -> int:
         """把当前会话 cookie 写回存储，返回条数。"""
         if not self.store or not self.context:

@@ -11,14 +11,14 @@
  * 这里只做三件事：量矩形、上报矩形、把地址栏的导航请求转给内核。
  * 真正的页面在 Electron 的原生层里，Vue 碰不到它。
  *
- * 任务运行中时，下方再挂一条任务详情与实时日志（TaskDetailPanels）——
- * 等待登录/验证本来就是任务跑起来才会发生的事，两件事一起看才有意义。
+ * 任务详情与实时日志永远挂在下方（TaskDetailPanels）——
+ * 用户要求"打开浏览器就能看到"，不再要求任务正在跑；没跑时那两块显示空态。
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { NButton, NInput, NTooltip } from "naive-ui";
 import AppIcon from "./AppIcon.vue";
 import TaskDetailPanels from "./TaskDetailPanels.vue";
-import { browser, closeBrowser, openInBrowser, overlayOpen, task } from "../api";
+import { browser, closeBrowser, openInBrowser, overlayOpen } from "../api";
 import { parkBrowserView, syncBrowserBounds } from "../utils/browser-view";
 
 const holder = ref(null);
@@ -34,10 +34,6 @@ const REASONS = {
 };
 
 const notice = computed(() => REASONS[browser.reason] || REASONS.manual);
-
-// 任务详情与实时日志跟着浏览器一起带出，但只在任务真的在跑的时候。
-// 点主播链接进来看看（reason === "link"）时底下压一大块日志纯属干扰。
-const showDetail = computed(() => task.running);
 
 function sync() {
   // 模态打开期间原生层会盖住对话框，先把它挪走，关掉后再量一次
@@ -140,8 +136,8 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <!-- 任务详情与实时日志：任务运行中随浏览器一起带出，占下方约 40% -->
-      <div v-if="showDetail" class="dock-detail">
+      <!-- 任务详情与实时日志：打开浏览器就带出，占下方约 40% -->
+      <div class="dock-detail">
         <div class="dock-detail-head">
           <AppIcon name="terminal" :size="14" />
           <span class="clip">任务详情与实时日志</span>

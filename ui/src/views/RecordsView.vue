@@ -18,6 +18,7 @@ import {
   clearRecords,
   clearRuns,
   confirmAction,
+  conn,
   data,
   deleteRecord,
   deleteRun,
@@ -35,16 +36,25 @@ const tab = ref("runs");
 /* —— 作品预览弹窗 —— */
 const previewShow = ref(false);
 const previewRow = ref(null);
+const previewFailed = ref(false);
+const previewUndecodable = ref(false);
 
-/** 把磁盘绝对路径转成 file:// URL，供 <img>/<video> 直接加载。 */
-function toFileUrl(p) {
+/**
+ * 预览地址。必须走内核的 /api/media，不能直接 file:// ——
+ * 界面是 http 页面（webSecurity 开着），Chromium 会拒绝加载本地文件。
+ * token 只能放查询串：<img>/<video> 的 src 带不了自定义 header。
+ */
+function mediaUrl(row) {
+  const p = row?.file_path;
   if (!p) return "";
-  const clean = String(p).replace(/\\/g, "/");
-  return "file:///" + (clean.startsWith("/") ? clean.slice(1) : clean);
+  const query = new URLSearchParams({ path: String(p), token: conn.value.token || "" });
+  return `${conn.value.base}/api/media?${query}`;
 }
 
 function openPreview(row) {
   previewRow.value = row;
+  previewFailed.value = false;
+  previewUndecodable.value = false;
   previewShow.value = true;
 }
 
@@ -52,11 +62,35 @@ function closePreview() {
   previewShow.value = false;
 }
 
+/**
+ * 视频元数据到手后看一眼画面尺寸。
+ *
+ * 抖音有相当一部分视频是 HEVC 编码，Chromium 解不了 —— 容器能读完、
+ * readyState 也能到 4，但拿不到画面，表现为一块黑框且不报错。
+ * 不拦这一下，用户只会以为"预览又坏了"。
+ */
+function onVideoMeta(event) {
+  if (!event.target.videoWidth) previewUndecodable.value = true;
+}
+
 const previewType = computed(() => previewRow.value?.media_type || "");
-const previewUrl = computed(() => toFileUrl(previewRow.value?.file_path));
+const previewUrl = computed(() => mediaUrl(previewRow.value));
 const isPreviewable = computed(() => {
   const t = previewType.value;
   return ["video", "image", "cover", "avatar", "music"].includes(t);
+});
+// 文件可能早就被移走或删掉了（记录不跟着磁盘走），加载失败时换成提示文案
+const canRenderMedia = computed(
+  () => isPreviewable.value && Boolean(previewUrl.value)
+    && !previewFailed.value && !previewUndecodable.value
+);
+const previewHint = computed(() => {
+  if (previewFailed.value) return "文件读不出来，可能已被移动或删除";
+  if (previewUndecodable.value) {
+    return "这个视频的编码（常见于 HEVC）内置播放器解不了，请打开所在文件夹用本地播放器看";
+  }
+  if (previewType.value === "image_album") return "图集是一个文件夹，请打开所在目录查看";
+  return "暂不支持预览此类型";
 });
 
 // 预览弹窗打开时把原生浏览器视图挪走（原生层不吃 z-index），关掉再摆回来
@@ -233,7 +267,7 @@ const runColumns = [
     render: (row) => h("span", { class: "mono t-aux" }, fmt.fmtBytes(row.total_bytes)),
   },
   {
-    title: "开始时间", key: "started_at", width: 150,
+    title: "开始时间", key: "started_at", width: 172,
     render: (row) => h("span", { class: "mono t-aux t-mute" }, row.started_at || "—"),
   },
   {
@@ -259,7 +293,7 @@ const recordColumns = [
     render: (row) => h("span", { class: "mono t-aux" }, fmt.fmtBytes(row.file_size)),
   },
   {
-    title: "时间", key: "downloaded_at", width: 150,
+    title: "时间", key: "downloaded_at", width: 172,
     render: (row) => h("span", { class: "mono t-aux t-mute" }, row.downloaded_at || "—"),
   },
   {
@@ -277,6 +311,15 @@ const recordColumns = [
     },
   },
 ];
+
+/**
+ * 表格的最小宽度 = 各列宽度之和。scroll-x 必须不小于它 ——
+ * 给小了 naive 会把表格按 scroll-x 压扁，列内容被迫换行，固定在右侧的
+ * 操作列还会盖住旁边那列的尾巴。这里算出来，免得手写数字再次跑偏。
+ */
+function minTableWidth(columns) {
+  return columns.reduce((sum, col) => sum + (col.width || col.minWidth || 0), 0);
+}
 
 onMounted(() => {
   refreshRuns({ page: 1 });
@@ -310,7 +353,7 @@ onMounted(() => {
         <n-data-table
           :columns="runColumns" :data="data.runs.rows" :bordered="false"
           :single-line="false" :row-key="(row) => row.id" size="small"
-          :scroll-x="880"
+          :scroll-x="minTableWidth(runColumns)"
           data-test="runs-table"
         >
           <template #empty>
@@ -348,7 +391,7 @@ onMounted(() => {
         <n-data-table
           :columns="recordColumns" :data="data.records.rows" :bordered="false"
           :single-line="false" :row-key="(row) => row.id" size="small"
-          :scroll-x="940"
+          :scroll-x="minTableWidth(recordColumns)"
           data-test="records-table"
         >
           <template #empty>
@@ -390,25 +433,27 @@ onMounted(() => {
         </div>
       </template>
       <div class="preview-body">
-        <template v-if="isPreviewable && previewUrl">
+        <template v-if="canRenderMedia">
           <video
             v-if="previewType === 'video'"
             :src="previewUrl" controls autoplay
-            class="preview-media"
+            class="preview-media" @loadedmetadata="onVideoMeta"
+            @error="previewFailed = true"
           />
           <img
             v-else-if="['image', 'cover', 'avatar'].includes(previewType)"
             :src="previewUrl" class="preview-media" alt=""
+            @error="previewFailed = true"
           />
           <audio
             v-else-if="previewType === 'music'"
             :src="previewUrl" controls
-            class="preview-audio"
+            class="preview-audio" @error="previewFailed = true"
           />
         </template>
         <div v-else class="preview-empty">
-          <AppIcon name="folder" :size="28" />
-          <p>{{ previewType === "image_album" ? "图集是一个文件夹，请打开所在目录查看" : "暂不支持预览此类型" }}</p>
+          <AppIcon :name="previewFailed ? 'warning' : 'folder'" :size="28" />
+          <p>{{ previewHint }}</p>
           <n-button v-if="previewRow?.file_path" size="small" @click="openPath(previewRow.file_path)">
             打开所在文件夹
           </n-button>
