@@ -69,6 +69,16 @@ const status = computed(() => {
 const showTaskTitle = computed(() => task.running && task.label);
 const detailOpen = ref(false);
 
+// 内嵌浏览器停靠面板的顶边。它和它的遮罩都必须让开应用自己的"外壳"
+// （标题栏 + 任务条）—— 遮罩是 position:fixed + inset:0 + z-index:100，
+// 一旦盖住外壳，标题栏和任务条上的按钮就全被它吃掉：点"任务详情"只会
+// 命中遮罩变成"收起浏览器"，连窗口的最小化/关闭都点不动。
+const dockTop = computed(() =>
+  task.running
+    ? "calc(var(--titlebar-h) + var(--taskbar-h))"
+    : "var(--titlebar-h)"
+);
+
 // 内核提问：模态开着时把原生浏览器视图挪走（原生层不吃 z-index），输入值本地暂存
 const askValue = ref("");
 const askStyle = { width: "var(--dialog-w)", maxWidth: "var(--dialog-max-vw)" };
@@ -96,7 +106,10 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="flex h-full flex-col overflow-hidden bg-base text-t1">
+  <div
+    class="flex h-full flex-col overflow-hidden bg-base text-t1"
+    :style="{ '--dock-top': dockTop }"
+  >
     <!-- ---------------------------------------------------------- 标题栏 -->
     <header
       class="app-drag flex h-[var(--titlebar-h)] shrink-0 items-center justify-between border-b border-line bg-surface pl-3"
