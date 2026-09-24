@@ -17,7 +17,7 @@ import AppIcon from "../components/AppIcon.vue";
 import BrowserDock from "../components/BrowserDock.vue";
 import TaskBar from "../components/TaskBar.vue";
 import TaskDetailDrawer from "../components/TaskDetailDrawer.vue";
-import { browser, data, hasDesktop, openBrowser, session, task, answerAsk, popOverlay, pushOverlay } from "../api";
+import { browser, data, hasDesktop, loggedIn, openBrowser, session, task, answerAsk, popOverlay, pushOverlay } from "../api";
 import { parkBrowserView } from "../utils/browser-view";
 
 const router = useRouter();
@@ -70,9 +70,9 @@ const showTaskTitle = computed(() => task.running && task.label);
 const detailOpen = ref(false);
 
 /* —— 侧栏底部的账号卡 ——
-   登录态与主页的「去登录」同一个口径（配置库 cookie 条数）。昵称是登录时
-   从个人页顺手记下来的，读不到就只显示登录状态，不显示昵称。 */
-const loggedIn = computed(() => (session.health.cookies || 0) > 0);
+   登录态与主页的「去登录」同一个口径，都以内核的 logged_in 为准（看有没有
+   sessionid 之类的凭据，而不是 cookie 条数）。昵称是登录时从个人页顺手
+   记下来的，读不到就只显示登录状态，不显示昵称。 */
 const accountName = computed(() => session.health.account?.nickname || "");
 
 /** 头像占位：取昵称首个字符，与主页清单同一套做法；没昵称时用「抖」。 */

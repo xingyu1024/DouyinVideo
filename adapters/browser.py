@@ -214,14 +214,14 @@ class PlaywrightBrowser(BrowserPort):
         self._attached = True
         self.ctx.log(f"已接管内嵌浏览器视图：{target.url[:60]}", "success")
 
-        # attach 模式下页面已经存在，补一次 cookie 让 UI 里的登录态与配置库对齐
-        cookies = self._load_cookies()
-        if cookies:
-            try:
-                self.context.add_cookies(cookies)
-                self.ctx.log(f"已加载 {len(cookies)} 条 cookie", "success")
-            except Exception as exc:
-                self.ctx.log(f"cookie 加载失败：{exc}", "warn")
+        # 接管模式下 cookie **不归内核管**：connect_over_cdp 之后 Playwright 看到的
+        # 是默认上下文（主窗口那份），不是 persist:douyin 分区 —— 实测那里 0 条，
+        # 而真实分区里有 50 条（含 sessionid）。往这边 add_cookies 等于写进
+        # 一个没人用的会话，读也永远读不到。登录态统一由外壳推给内核
+        # （ui/electron/main.js 的 cookie 桥 → /api/cookies/import）。
+        if self._store_has_login():
+            self.ctx.log(f"内嵌浏览器已是登录态（{len(self._load_cookies())} 条 cookie）",
+                         "success")
         else:
             self.ctx.state("waiting_login", "请在右侧浏览器里扫码登录")
 
@@ -232,14 +232,22 @@ class PlaywrightBrowser(BrowserPort):
             # 用裸 goto 的话任何一次跳转都会把整个接管流程打断。
             self._safe_goto("https://www.douyin.com/user/self", timeout=45)
             time.sleep(2)
-            if not self._load_cookies():
+            if not self._store_has_login():
                 self.ctx.log("请在 60 秒内完成扫码登录与人机验证", "warn")
-                try:
-                    self.page.wait_for_function(
-                        "document.title.includes('- 抖音')", timeout=60000
-                    )
-                except PlaywrightTimeoutError:
-                    raise TimeoutError("登录或人机校验超时，请重试")
+                self._wait_for_login(60)
+
+            # 这时页面正好停在 /user/self，顺手把昵称记下来 —— 界面侧栏的账号卡
+            # 显示它。以前这条靠前端轮询个人页，现在接管模式下轮询没了，
+            # 不在这里记的话账号卡就永远是"已登录"三个字。
+            profile = self.read_self_profile() or {}
+            nickname = profile.get("nickname")
+            if nickname and self.store is not None:
+                setter = getattr(self.store, "set_meta", None)
+                if callable(setter):
+                    try:
+                        setter("account_nickname", nickname)
+                    except Exception:  # noqa: BLE001 - 记不上昵称不影响主流程
+                        pass
 
             init_url = (self.settings.get("init_url") or "").strip()
             if init_url:
@@ -258,6 +266,25 @@ class PlaywrightBrowser(BrowserPort):
         except Exception as exc:
             self.ctx.log(f"浏览器初始化失败：{exc}", "error")
             raise
+
+    def _wait_for_login(self, timeout: float = 60.0) -> bool:
+        """等用户在内嵌浏览器里登录，登录一到立刻返回。
+
+        判定依据是**配置库里出现登录凭据**，不是页面标题 —— 抖音登录页的标题
+        也是「登录 - 抖音」，拿标题当信号会立刻误判成"已经登录好了"，
+        实测就是这么把 60 秒等待跳过去的（日志里"请在 60 秒内…"后面 4 秒
+        就 idle 了）。登录凭据由外壳监听 session 变化后推给内核，所以这里
+        只要盯着库就行。
+        """
+        deadline = time.time() + max(1.0, timeout)
+        while time.time() < deadline:
+            if self._store_has_login():
+                self.ctx.log("登录已同步，继续", "success")
+                return True
+            if self.ctx.is_stopped():
+                raise TimeoutError("已取消等待登录")
+            time.sleep(1.0)
+        raise TimeoutError("登录或人机校验超时，请重试")
 
     def close(self) -> None:
         """释放资源。
@@ -435,13 +462,32 @@ class PlaywrightBrowser(BrowserPort):
             self.ctx.log(f"读取 cookie 失败：{exc}", "warn")
             return []
 
+    def _store_has_login(self) -> bool:
+        """配置库里有没有登录凭据（sessionid / sid_tt …）。
+
+        匿名访问抖音也会拿到几十条 cookie，所以"有几条"完全不能代表登录态 ——
+        判定一律以存储层的 has_login 为准（ConfigDB.has_login）。
+        """
+        if not self.store:
+            return False
+        check = getattr(self.store, "has_login", None)
+        if callable(check):
+            try:
+                return bool(check())
+            except Exception:  # noqa: BLE001 - 判不出来就按未登录走，让流程继续提示
+                return False
+        names = {"sessionid", "sessionid_ss", "sid_tt", "sid_guard", "uid_tt"}
+        return any(c.get("name") in names and str(c.get("value", "")).strip()
+                   for c in self._load_cookies())
+
     def clear_cookies(self) -> int:
         """清掉当前浏览器上下文里的 cookie，返回清掉的条数。
 
-        接管模式下这个上下文就是 Electron 的持久化 session —— 只清配置库的话，
-        浏览器一开着，refresh_cookies 又会把活着的 cookie 写回库，等于没清。
+        接管模式下这个上下文不是 Electron 的持久化 session（连上 CDP 后
+        Playwright 只认默认上下文），清它没意义 —— 内嵌浏览器那份由外壳的
+        `browser:clear-cookies` 清，清完会触发同步把库也清干净。
         """
-        if self.context is None:
+        if self.context is None or self._attached:
             return 0
         try:
             count = len(self.context.cookies())
@@ -456,9 +502,19 @@ class PlaywrightBrowser(BrowserPort):
 
         quiet=True 给前端轮询用（浏览器面板打开期间每隔几秒同步一次）——
         那种高频调用不该每次都往实时日志里塞一行。
+
+        **接管模式下直接回报库里现状，不写库**（2026-09-24 实测）：
+        `connect_over_cdp` 之后 `context.cookies()` 拿到的是默认上下文的 0 条，
+        而 `save_cookies` 是「全量替换」语义 —— 老老实实写回去，等于用空列表
+        把库里刚同步好的登录态抹掉（任务一跑，界面就变回"未登录"）。
         """
         if not self.store or not self.context:
             return 0
+        if self._attached:
+            try:
+                return int(self.store.cookie_count())
+            except Exception:  # noqa: BLE001 - 存储不可用就当 0 条，不影响主流程
+                return 0
         try:
             cookies = self.context.cookies()
         except Exception as exc:

@@ -20,6 +20,9 @@ export const data = reactive({
   },
   /** 下载记录 / 任务历史：都是服务端分页（page 从 1 起），默认每页 10 条 */
   records: { rows: [], count: 0, page: 1, pages: 1, page_size: 10, run_id: 0 },
+  /** 主页「最近下载」预览：独立取数，不许污染 records 的分页状态
+   *（曾经共用一个 store，主页拿 3 条把下载记录页的每页条数也改成了 3）。 */
+  recent: { rows: [], count: 0 },
   runs: { rows: [], count: 0, page: 1, pages: 1, page_size: 10 },
   logs: { rows: [], dir: "", current: "" },
   /** 待办清单（download_list）。它不再单独成页，"清单批量"任务仍读它。 */
@@ -103,6 +106,22 @@ export async function refreshRecords(patch = {}) {
   });
   const result = await get(`/api/records?${params.toString()}`);
   if (result.rows) data.records = result;
+  return result;
+}
+
+/**
+ * 主页「最近下载」预览：独立取数，不写进 records store。
+ * 早年共用一个 store，主页拿 3 条把下载记录页的每页条数一起改成了 3 ——
+ * 用户一进记录页只看得到 3 条，就是这个原因。
+ */
+export async function refreshRecent(limit = 3) {
+  const params = new URLSearchParams({
+    page: "1", page_size: String(limit), run_id: "0",
+  });
+  const result = await get(`/api/records?${params.toString()}`);
+  if (result.rows) {
+    data.recent = { rows: result.rows, count: result.count || result.rows.length };
+  }
   return result;
 }
 
@@ -229,9 +248,13 @@ export async function clearCookies() {
   return result;
 }
 
-/** 在资源管理器里打开目录/文件。 */
-export async function openPath(path) {
-  const result = await post("/api/system/open-dir", { path: path || "" });
+/**
+ * 在资源管理器里打开目录/文件。
+ * `select` 只对文件有意义：true 定位并选中（默认），false 用系统默认程序打开
+ * （内置播放器解不了 HEVC 时，让用户一键换本地播放器）。
+ */
+export async function openPath(path, select = true) {
+  const result = await post("/api/system/open-dir", { path: path || "", select });
   if (!result.ok) notify(false, "打不开", result.error || "");
   return result;
 }

@@ -74,6 +74,25 @@ def test_temp_db():
         check("Selenium expiry 兼容",
               db.save_cookies([{"name": "x", "value": "1", "expiry": 100}]) == 1)
 
+        print("\n[4b] 临时库：登录态判定（条数 ≠ 登录）")
+        # 抖音匿名访问也会发一堆 cookie，条数不能当登录态 —— 这是 2026-09-24
+        # "浏览器里明明登录了、界面却显示未登录"的根因之一。
+        db.save_cookies([
+            {"name": "ttwid", "value": "a", "domain": ".douyin.com"},
+            {"name": "odin_tt", "value": "b", "domain": ".douyin.com"},
+            {"name": "__ac_nonce", "value": "c", "domain": "www.douyin.com"},
+        ])
+        check("只有匿名 cookie 时不算登录", db.has_login() is False)
+        db.save_cookies([{"name": "sessionid", "value": "s", "domain": ".douyin.com"},
+                         {"name": "ttwid", "value": "a", "domain": ".douyin.com"}])
+        check("出现 sessionid 判定为已登录", db.has_login() is True)
+        db.save_cookies([{"name": "sid_tt", "value": "s", "domain": ".douyin.com"}])
+        check("sid_tt 也能判定为已登录", db.has_login() is True)
+        db.save_cookies([{"name": "sessionid", "value": "", "domain": ".douyin.com"}])
+        check("凭据值为空不算登录", db.has_login() is False)
+        db.clear_cookies()
+        check("没有 cookie 时 has_login 为 False", db.has_login() is False)
+
         print("\n[5] 临时库：下载列表")
         db.add_download_item("home", "https://a/")
         db.add_download_item("home", "https://a/")  # 重复应被忽略

@@ -242,9 +242,11 @@ function kernelNote(message, level = "info") {
 // ---------------------------------------------------------------- 窗口与视图
 
 function createMainWindow() {
+  // DY_WIN=WxH：测试探针用——不改代码就能起一个指定尺寸的窗口
+  const m = /^(\d+)x(\d+)$/.exec(process.env.DY_WIN || "");
   const win = new BrowserWindow({
-    width: 1320,
-    height: 880,
+    width: m ? Number(m[1]) : 1320,
+    height: m ? Number(m[2]) : 880,
     minWidth: 900,
     minHeight: 700,
     // 与界面底色一致（WINDOW_BG）：最大化/还原的瞬间不会闪一下白底
@@ -306,8 +308,165 @@ function createBrowserView(win, cdpPort) {
 
   view.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   browserView = view;
+  setupCookieBridge(view);
   log("浏览器视图就绪，CDP 端口：", cdpPort);
   return view;
+}
+
+// ---------------------------------------------------------------- cookie 桥
+//
+// **登录态的真正持有者是这个分区（persist:douyin），不是内核。**
+// 内核那边用 Playwright connect_over_cdp 接管后，看到的只有默认上下文
+// （主窗口那份）—— 实测那里 0 条 cookie，而真实分区里有 50 条含 sessionid。
+// 也就是说内核读不到、也写不进真正的登录态，只能由拥有 session 的这一侧来同步：
+//
+//   浏览器 session  ──POST /api/cookies/import──▶  配置库（下载器与界面读它）
+//   配置库          ──GET  /api/cookies/export──▶  session（只在浏览器没登录时补）
+//
+// 触发时机：视图就绪后先拉一次、cookie 一变就推（节流）、外加 30 秒兜底轮询。
+// 用户扫完码的那一刻，界面上的登录态就自动翻过来，不用再点任何按钮。
+
+const LOGIN_COOKIE_NAMES = new Set([
+  "sessionid", "sessionid_ss", "sid_tt", "sid_guard", "uid_tt",
+]);
+const COOKIE_PUSH_DELAY = 1500;      // changed 事件很密（滚一下就来一次），攒一攒
+const COOKIE_PUSH_INTERVAL = 30000;  // 兜底：万一 changed 事件漏了
+
+let cookieTimer = null;
+let cookieTicker = null;
+let cookieSignature = "";
+
+async function kernelApi(path, init = {}) {
+  if (!apiBase || !kernelToken) return null;
+  try {
+    const response = await fetch(`${apiBase}${path}`, {
+      ...init,
+      headers: {
+        "Content-Type": "application/json",
+        "X-Auth-Token": kernelToken,
+        ...(init.headers || {}),
+      },
+    });
+    return await response.json();
+  } catch {
+    // 内核还没就绪或正在退出：同步失败无所谓，下次触发再来
+    return null;
+  }
+}
+
+/** Electron 的 cookie → 内核/Playwright 的结构。 */
+function toKernelCookie(cookie) {
+  const sameSite = {
+    no_restriction: "None",
+    lax: "Lax",
+    strict: "Strict",
+  }[cookie.sameSite];
+  return {
+    name: cookie.name,
+    value: cookie.value,
+    domain: cookie.domain || ".douyin.com",
+    path: cookie.path || "/",
+    // Electron 给的是 expirationDate（秒），内核要 expires；会话 cookie 记 -1
+    expires: typeof cookie.expirationDate === "number" ? cookie.expirationDate : -1,
+    httpOnly: Boolean(cookie.httpOnly),
+    secure: Boolean(cookie.secure),
+    ...(sameSite ? { sameSite } : {}),
+  };
+}
+
+/** 内核的结构 → Electron 的 cookie（只在往浏览器里补的时候用）。 */
+function toElectronCookie(cookie) {
+  const domain = cookie.domain || ".douyin.com";
+  const path = cookie.path || "/";
+  const host = domain.replace(/^\./, "");
+  const item = {
+    url: `https://${host}${path}`,
+    domain,
+    path,
+    name: cookie.name,
+    value: cookie.value || "",
+    secure: Boolean(cookie.secure),
+    httpOnly: Boolean(cookie.httpOnly),
+  };
+  // 负数（会话 cookie）或缺省的过期时间不要塞进去，否则会被当成已过期
+  if (typeof cookie.expires === "number" && cookie.expires > 0) {
+    item.expirationDate = cookie.expires;
+  }
+  return item;
+}
+
+/** 内容指纹：没变就不必打扰内核（每 30 秒全量写一遍库没意义）。 */
+function signatureOf(cookies) {
+  return cookies
+    .map((c) => `${c.name}=${c.value}`)
+    .sort()
+    .join("&");
+}
+
+async function pushCookies(reason) {
+  const view = browserView;
+  if (!view) return;
+  let list = [];
+  try {
+    list = await view.webContents.session.cookies.get({});
+  } catch (error) {
+    log("读取浏览器 cookie 失败：", error?.message || error);
+    return;
+  }
+  const cookies = list.filter((c) => c && c.name).map(toKernelCookie);
+  const signature = signatureOf(cookies);
+  if (signature === cookieSignature) return;   // 和上次推的一样，跳过
+  cookieSignature = signature;
+  const result = await kernelApi("/api/cookies/import", {
+    method: "POST",
+    body: JSON.stringify({ cookies, reason }),
+  });
+  if (result && !result.ok) log("同步 cookie 到内核失败：", result.error || "");
+}
+
+function schedulePush(reason) {
+  if (cookieTimer) return;
+  cookieTimer = setTimeout(() => {
+    cookieTimer = null;
+    pushCookies(reason);
+  }, COOKIE_PUSH_DELAY);
+}
+
+/** 浏览器那边没登录、库里却有（换机器 / 手填过 cookie）时，反向补一份。 */
+async function pullCookies() {
+  const view = browserView;
+  if (!view) return;
+  const data = await kernelApi("/api/cookies/export");
+  const list = Array.isArray(data?.cookies) ? data.cookies : [];
+  if (!list.length) return;
+  const session = view.webContents.session;
+  const existing = await session.cookies.get({});
+  // 浏览器里已经有登录凭据就别盖 —— 它比库里那份新鲜
+  if (existing.some((c) => LOGIN_COOKIE_NAMES.has(c.name))) return;
+  let done = 0;
+  for (const item of list) {
+    try {
+      await session.cookies.set(toElectronCookie(item));
+      done += 1;
+    } catch {
+      /* 单条过期或格式不合法，跳过即可 */
+    }
+  }
+  if (done) log(`已从配置库往浏览器注入 ${done} 条 cookie（浏览器里没有登录态）`);
+}
+
+function setupCookieBridge(view) {
+  const session = view.webContents.session;
+  session.cookies.on("changed", () => schedulePush("changed"));
+  cookieTicker = setInterval(() => pushCookies("timer"), COOKIE_PUSH_INTERVAL);
+  // 先把库里那份补进浏览器（缺登录态时才写），再把浏览器的现状同步回库
+  pullCookies().then(() => pushCookies("startup")).catch(() => {});
+}
+
+function stopCookieBridge() {
+  if (cookieTimer) clearTimeout(cookieTimer);
+  if (cookieTicker) clearInterval(cookieTicker);
+  cookieTimer = cookieTicker = null;
 }
 
 function placeBrowserView(bounds) {
@@ -381,6 +540,9 @@ function registerIpc(win) {
       await session.clearStorageData({ storages: ["cookies"] });
       const url = browserView.webContents.getURL();
       if (/^https?:/i.test(url)) browserView.webContents.reload();
+      // 浏览器清干净了，库里那份也要跟着清：指纹先作废，否则"和上次一样"会被跳过
+      cookieSignature = "";
+      await pushCookies("cleared");
       return { ok: true };
     } catch (error) {
       log("清空内嵌浏览器 Cookie 失败：", error);
@@ -457,6 +619,7 @@ async function bootstrap() {
   createBrowserView(win, cdpPort);
 
   win.on("closed", () => {
+    stopCookieBridge();
     if (browserView) {
       browserView.webContents.close();
       browserView = null;

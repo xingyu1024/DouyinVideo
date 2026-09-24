@@ -669,16 +669,18 @@ def scenario_records_runs(client: Client, app: ApiApp) -> None:
     check("Cookie 清零", db.cookie_count() == 0 and cookies_before >= 0,
           f"{cookies_before} -> {db.cookie_count()}")
 
-    # ---- Cookie 同步（界面在内嵌浏览器打开期间每 3 秒轮询这个接口）
-    # 这里的浏览器从未接管（context 为 None），走的是「跳过」分支：
-    # 界面刚打开面板、浏览器还没挂上时就是这个状态，必须不报错。
+    # ---- Cookie 同步（界面兜底轮询）
+    # 这里的浏览器从未接管（context 为 None），走的是「回报库现状」分支：
+    # 接管模式下内核读不到内嵌浏览器的 cookie，一律以外壳推过来的为准。
     _, synced = client.request("POST", "/api/cookies/sync")
     check("Cookie 同步接口可用", synced.get("ok") is True, str(synced)[:160])
-    check("没有活着的浏览器时同步跳过而不是报错",
-          synced.get("skipped") is True, str(synced)[:160])
+    check("没有活着的浏览器时按库现状回报而不是报错",
+          synced.get("source") in ("none", "shell"), str(synced)[:160])
     check("同步带回了最新 health",
           isinstance(synced.get("health"), dict) and "cookies" in synced["health"],
           str(synced.get("health"))[:160])
+    check("同步结果带 logged_in", isinstance(synced.get("logged_in"), bool),
+          str(synced)[:160])
 
     # 昵称是登录时从个人页记进 meta 的，界面侧栏的账号卡读它
     db.set_meta("account_nickname", "测试昵称")
@@ -691,6 +693,65 @@ def scenario_records_runs(client: Client, app: ApiApp) -> None:
     check("没昵称时给空串而不是报错",
           (unnamed.get("account") or {}).get("nickname") == "",
           str(unnamed.get("account"))[:160])
+
+
+def scenario_cookie_bridge(client: Client, app) -> None:
+    """【10】Cookie 桥：外壳推 cookie → 登录态 → 导出回浏览器。
+
+    2026-09-24 的真机事故：Playwright 接管内嵌浏览器后拿到的是**默认上下文**
+    （0 条 cookie），而真实的 `persist:douyin` 分区里有 50 条含 sessionid。
+    于是"浏览器里登录了、界面显示未登录"，而且任务里每次同步还会用空列表
+    把库全量覆盖掉（save_cookies 是替换语义）。改法：登录态由拥有 session
+    的外壳推给内核，内核只在登录态变化时广播 health 给界面。
+    """
+    print("\n【10】Cookie 桥（外壳 → 内核 → 界面）")
+    db = app.db
+    anonymous = [
+        {"name": "ttwid", "value": "abc", "domain": ".douyin.com", "path": "/"},
+        {"name": "odin_tt", "value": "def", "domain": ".douyin.com", "path": "/"},
+    ]
+    logged = anonymous + [
+        {"name": "sessionid", "value": "xyz", "domain": ".douyin.com", "path": "/"},
+    ]
+
+    _, data = client.request("POST", "/api/cookies/import", {"cookies": anonymous})
+    check("导入匿名 cookie", data.get("ok") is True and data.get("cookies") == 2,
+          str(data)[:160])
+    check("匿名 cookie 不算已登录", data.get("logged_in") is False, str(data)[:160])
+
+    _, data = client.request("POST", "/api/cookies/import", {"cookies": logged})
+    check("出现 sessionid 后判定已登录", data.get("logged_in") is True, str(data)[:160])
+    check("登录态变化被标记", data.get("changed") is True, str(data)[:160])
+
+    _, health = client.request("GET", "/api/health")
+    check("health 带 logged_in", health.get("logged_in") is True, str(health)[:160])
+
+    # 登录态变了必须广播给界面：侧栏账号卡、主页引导条都靠它自动翻转
+    check("登录态变化广播了 health 事件",
+          any(e.get("kind") == "health" for e in app.bus.recent()),
+          str([e.get("kind") for e in app.bus.recent()][-6:]))
+
+    status, exported = client.request("GET", "/api/cookies/export")
+    check("导出接口可用", status == 200 and len(exported.get("cookies", [])) == 3,
+          str(exported)[:160])
+    check("导出带登录态标记", exported.get("logged_in") is True, str(exported)[:160])
+
+    _, data = client.request("POST", "/api/cookies/import", {"cookies": anonymous})
+    check("凭据消失后回到未登录", data.get("logged_in") is False, str(data)[:160])
+    check("未登录状态回到 health",
+          client.request("GET", "/api/health")[1].get("logged_in") is False)
+
+    # 外壳清了浏览器之后会推一个空数组过来：这时库必须是干净的
+    client.request("POST", "/api/cookies/import", {"cookies": []})
+    check("空推送把库清空", db.cookie_count() == 0, str(db.cookie_count()))
+
+    # 同步接口只回报现状，绝不能反过来把库覆盖空（这就是原来的事故）
+    client.request("POST", "/api/cookies/import", {"cookies": logged})
+    _, synced = client.request("POST", "/api/cookies/sync")
+    check("同步回报登录态", synced.get("logged_in") is True, str(synced)[:160])
+    check("同步不会把库清掉", db.cookie_count() == 3, str(db.cookie_count()))
+
+    db.clear_cookies()
 
 
 def main() -> int:
@@ -721,6 +782,7 @@ def main() -> int:
         scenario_author_and_system(client, app, tmp)
         scenario_author_paging(client, app, tmp)
         scenario_records_runs(client, app)
+        scenario_cookie_bridge(client, app)
     finally:
         app.shutdown()
         server.shutdown()

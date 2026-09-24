@@ -257,6 +257,58 @@ HOME_MUST_BE_BARE = """
 """
 
 
+# 表格卡片是否真的兜住了内容（2026-09-25：清单与记录页的表格都要包卡片）。
+# 判据三条：表格里没有任何元素越过卡片底边、卡片没越过页面底边、
+# 页面自身不产生滚动（滚动只允许发生在卡片内部）。
+# 注意"越过"要减去被滚动容器裁掉的部分：n-scrollbar-content 天生比容器高，
+# 它是被 overflow:scroll 裁掉的，视觉上不会越界，直接量矩形会误判。
+TABLE_CARD_FIT = """
+(sel) => {
+  const table = document.querySelector(sel);
+  const card = table && table.closest('.table-card');
+  const pageEl = document.querySelector('[data-page]');
+  if (!card || !pageEl) return { error: 'no card' };
+  const pr = card.getBoundingClientRect();
+  const pgr = pageEl.getBoundingClientRect();
+  const clipped = (el) => {
+    let p = el.parentElement;
+    while (p && p !== card) {
+      const o = getComputedStyle(p).overflow;
+      if (o !== 'visible') return true;
+      p = p.parentElement;
+    }
+    return false;
+  };
+  let maxBottom = pr.top;
+  card.querySelectorAll('*').forEach((el) => {
+    const r = el.getBoundingClientRect();
+    if (r.height > 0 && r.bottom > maxBottom && !clipped(el)) maxBottom = r.bottom;
+  });
+  return {
+    fits: Math.round(maxBottom - pr.bottom) <= 1,
+    cardInPage: Math.round(pr.bottom - pgr.bottom) <= 1,
+    pageOverflow: pageEl.scrollHeight - pageEl.clientHeight,
+    cardH: Math.round(pr.height),
+  };
+}
+"""
+
+# 展开后的「最近下载」：露出几行、能不能滚。
+RECENT_LIST_JS = """
+() => {
+  const list = document.querySelector('.recent-list');
+  const items = [...document.querySelectorAll('[data-test="recent-item"]')];
+  if (!list || !items.length) return { error: 'empty' };
+  const h = items[0].getBoundingClientRect().height;
+  return {
+    rows: items.length,
+    visible: Math.round(list.clientHeight / (h + 2)),
+    scrollable: list.scrollHeight > list.clientHeight + 1,
+  };
+}
+"""
+
+
 def check_interface(desktop: "Desktop") -> None:
     print("\n【5】界面渲染（CDP 探针）")
 
@@ -287,7 +339,8 @@ def check_interface(desktop: "Desktop") -> None:
         check("主页没有标题 / 图片 / 表格（欢迎语、logo、统计一概不要）",
               bare.get("headings") == 0 and bare.get("images") == 0
               and bare.get("tables") == 0, str(bare))
-        check("主页保留两个免链接入口", bare.get("chips") == 2, str(bare))
+        # 2026-09-25 用户要求撤掉「我的喜欢 / 我的收藏」两个免链接入口
+        check("主页不再有免链接入口（喜欢 / 收藏已撤）", bare.get("chips") == 0, str(bare))
         check("主页没有常驻的内嵌浏览器面板",
               page.locator('[data-test="browser-dock"]').count() == 0)
 
@@ -336,6 +389,11 @@ def check_interface(desktop: "Desktop") -> None:
               sorted(filters) == ["all", "complete", "disabled", "failed", "incomplete"],
               f"实际 {filters}")
         check("清单有搜索框", page.locator('[data-test="authors-search"]').count() == 1)
+        # 表格必须被卡片包住：滚动只发生在卡片内，窗口收窄时不顶破页面边界
+        fit = page.evaluate(TABLE_CARD_FIT, '[data-test="authors-table"]') or {}
+        check("清单表格包在卡片里、内容不越出卡片", fit.get("fits") is True, str(fit))
+        check("清单卡片不越出页面", fit.get("cardInPage") is True, str(fit))
+        check("清单页不产生整页滚动", (fit.get("pageOverflow") or 0) <= 1, str(fit))
 
         # ---- 修改弹窗：只留三个字段
         if page.locator('[data-test="row-edit"]').count():
@@ -368,8 +426,11 @@ def check_interface(desktop: "Desktop") -> None:
         check("下载记录分成「任务历史 / 作品记录」两栏",
               len(tabs) == 2, f"实际 {tabs}")
         # 清空按钮各归各的标签页：用 data-test 定位，别按文案找（文案一改测试就废）
-        check("任务历史有清空入口",
-              page.locator('[data-test="runs-clear"]').count() == 1)
+        # 注意：清空按钮只在有记录时渲染（count==0 显示空态提示）—— 用户清过
+        # 任务历史后这里没有按钮是正常的，两种状态都算通过。
+        check("任务历史有清空入口（无记录时为空态提示）",
+              page.locator('[data-test="runs-clear"]').count() == 1
+              or page.locator("text=还没有任务记录").count() >= 1)
         page.locator('[data-test="record-tabs"] .n-tabs-tab').nth(1).click()
         page.wait_for_timeout(520)
         check("作品记录有清空入口",
@@ -379,8 +440,47 @@ def check_interface(desktop: "Desktop") -> None:
         check("作品记录每行有删除按钮",
               row_delete == page.locator('[data-test="records-table"] tbody tr').count(),
               f"{row_delete} 个删除按钮")
+        fit = page.evaluate(TABLE_CARD_FIT, '[data-test="records-table"]') or {}
+        check("作品记录表格包在卡片里、内容不越出卡片", fit.get("fits") is True, str(fit))
+        check("作品记录卡片不越出页面", fit.get("cardInPage") is True, str(fit))
+        check("记录页不产生整页滚动", (fit.get("pageOverflow") or 0) <= 1, str(fit))
         page.locator('[data-test="record-tabs"] .n-tabs-tab').nth(0).click()
         page.wait_for_timeout(420)
+
+        # ---- 主页「最近下载」：展开 5 行可滚动，点一下能预览
+        switch(page, "home")
+        page.wait_for_timeout(700)
+        if page.locator('[data-test="recent-item"]').count() == 0:
+            print("  [跳过] 库里没有下载记录，跳过最近下载的检查")
+        else:
+            check("折叠时最近下载只露 1 条",
+                  page.locator('[data-test="recent-item"]').count() == 1)
+            page.locator('[data-test="recent-toggle"]').first.click()
+            page.wait_for_timeout(450)
+            shown = page.evaluate(RECENT_LIST_JS) or {}
+            check("展开后最多露出 5 行", shown.get("visible") == 5, str(shown))
+            check("条目多于 5 行时列表在卡片内滚动",
+                  (shown.get("rows") or 0) <= 5 or shown.get("scrollable") is True,
+                  str(shown))
+            # 只点可预览的类型：图集会直接开文件夹，不该在测试里弹资源管理器
+            target = page.locator(
+                '[data-test="recent-item"][data-media="video"]').first
+            if target.count() == 0:
+                print("  [跳过] 最近下载里没有视频，跳过预览检查")
+            else:
+                target.click()
+                page.wait_for_timeout(900)
+                check("点最近下载会打开预览弹窗",
+                      page.locator('[data-test="preview-modal"]').count() == 1)
+                page.keyboard.press("Escape")
+                page.wait_for_timeout(600)
+                closed = page.evaluate(
+                    "() => { const el = document.querySelector('[data-test=\"preview-modal\"]');"
+                    " return !el || !el.getClientRects().length; }"
+                )
+                check("预览弹窗能关掉（Esc）", closed is True)
+            page.locator('[data-test="recent-toggle"]').first.click()
+            page.wait_for_timeout(300)
 
         # ---- 设置：主题切换真的会改变令牌
         switch(page, "settings")

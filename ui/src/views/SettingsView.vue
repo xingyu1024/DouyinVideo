@@ -402,6 +402,9 @@ onUnmounted(stopUptimeTimer);
           </div>
         </div>
 
+        <!-- 内容区自己滚动：面板高度跟窗口走，标题栏和保存按钮永远可见。
+             早年整页滚动，窗口一矮内容就顶出面板边框（用户实际反馈过）。 -->
+        <div class="panel-body">
         <!-- 普通设置分组 -->
         <div v-if="activeGroup" class="items">
           <div v-for="item in activeGroup.items" :key="item.key" class="item" :data-key="item.key">
@@ -564,11 +567,12 @@ onUnmounted(stopUptimeTimer);
             </aside>
             <div class="log-main">
               <LogStream
-                :lines="logLines" height="296px" :title="currentLog || '日志'"
+                :lines="logLines" fill :title="currentLog || '日志'"
                 :clearable="false"
               />
             </div>
           </div>
+        </div>
         </div>
       </section>
     </div>
@@ -582,6 +586,7 @@ onUnmounted(stopUptimeTimer);
   flex-direction: column;
   gap: var(--sp-md);
   flex: 1;
+  height: 100%;
   min-height: 0;
   padding: var(--sp-lg) var(--sp-xl) var(--sp-xl);
   overflow: auto;
@@ -595,8 +600,9 @@ onUnmounted(stopUptimeTimer);
 .body {
   display: flex;
   gap: var(--sp-lg);
-  align-items: flex-start;
-  flex: none;
+  align-items: stretch;
+  flex: 1;
+  min-height: 0;
 }
 .side {
   width: 168px;
@@ -617,6 +623,7 @@ onUnmounted(stopUptimeTimer);
 .panel {
   flex: 1;
   min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: var(--sp-md);
@@ -624,6 +631,20 @@ onUnmounted(stopUptimeTimer);
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
   background: var(--bg-surface);
+}
+/* 内容区自己滚：标题与保存按钮固定，下面多长都不顶破面板 */
+.panel-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+}
+.items {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-sm);
 }
 .panel-head {
   display: flex;
@@ -642,11 +663,6 @@ onUnmounted(stopUptimeTimer);
 .dirty-hint {
   font-size: var(--fs-note);
   color: var(--warn);
-}
-.items {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-sm);
 }
 .item {
   display: flex;
@@ -758,12 +774,17 @@ onUnmounted(stopUptimeTimer);
 }
 
 /* -------------------------------------------------- 数据与诊断（R2 版式） */
+/* 面板高度跟窗口走：固定区块（摘要/路径/操作）在上，日志区吃掉剩余高度。
+   窗口再矮也是日志区先缩，缩到底才会轮到面板滚动。 */
 .diag {
+  flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: var(--sp-md);
 }
 .strip {
+  flex: none;
   display: flex;
   flex-wrap: wrap;
   gap: 4px var(--sp-lg);
@@ -786,6 +807,7 @@ onUnmounted(stopUptimeTimer);
   color: var(--text-1);
 }
 .paths {
+  flex: none;
   border: 1px solid var(--line);
   border-radius: var(--r-md);
   overflow: hidden;
@@ -817,12 +839,15 @@ onUnmounted(stopUptimeTimer);
   font-size: var(--fs-aux);
 }
 .ops {
+  flex: none;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-sm);
 }
 .logs {
+  flex: 1;
+  min-height: 150px;
   display: flex;
   align-items: stretch;
   gap: var(--sp-md);
@@ -848,8 +873,8 @@ onUnmounted(stopUptimeTimer);
 }
 .log-files {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  max-height: 330px;
 }
 .log-file {
   display: flex;
@@ -883,6 +908,9 @@ onUnmounted(stopUptimeTimer);
 .log-main {
   flex: 1;
   min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 /* -------------------------------------------------- 响应式：窄窗堆叠 */
@@ -892,12 +920,17 @@ onUnmounted(stopUptimeTimer);
   }
   .side {
     width: 100%;
+    flex: none;
+  }
+  .panel {
+    flex: 1;
   }
   .logs {
     flex-direction: column;
   }
   .log-side {
     width: 100%;
+    flex: none;
   }
   .log-files {
     max-height: 180px;

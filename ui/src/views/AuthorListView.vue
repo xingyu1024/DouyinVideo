@@ -278,26 +278,29 @@ onMounted(() => {
       </button>
     </div>
 
-    <n-data-table
-      class="table"
-      :columns="columns"
-      :data="data.authors.rows"
-      :bordered="false"
-      :single-line="false"
-      :row-key="(row) => row.id"
-      :scroll-x="880"
-      :row-props="() => ({ class: 'author-row' })"
-      size="small"
-      data-test="authors-table"
-    >
-      <template #empty>
-        <div class="empty-state" data-test="authors-empty">
-          <div class="empty-icon"><AppIcon name="folder" :size="32" /></div>
-          <div class="empty-title">还没有主页档案</div>
-          <div class="empty-desc">去主页粘贴主播链接，采集后会出现在这里</div>
-        </div>
-      </template>
-    </n-data-table>
+    <div class="table-card">
+      <n-data-table
+        class="table"
+        :columns="columns"
+        :data="data.authors.rows"
+        :bordered="false"
+        :single-line="false"
+        :row-key="(row) => row.id"
+        :scroll-x="880"
+        :row-props="() => ({ class: 'author-row' })"
+        size="small"
+        flex-height
+        data-test="authors-table"
+      >
+        <template #empty>
+          <div class="empty-state" data-test="authors-empty">
+            <div class="empty-icon"><AppIcon name="folder" :size="32" /></div>
+            <div class="empty-title">还没有主页档案</div>
+            <div class="empty-desc">去主页粘贴主播链接，采集后会出现在这里</div>
+          </div>
+        </template>
+      </n-data-table>
+    </div>
 
     <div class="foot">
       <span class="t-aux t-dim">共 {{ data.authors.total }} 条</span>
@@ -316,17 +319,22 @@ onMounted(() => {
 
 <style scoped>
 /*
-  .page 放在两层 flex 容器里（AppShell > main > scroll div > .page）。
-  flex 链上每一层都必须 min-height: 0 才能让内容正确滚动。
-  这里去掉 min-height: 100%（它会撑着不肯塌），改用 flex-1 + min-h-0。
+  .page 的父级是 AppShell 里的**块级滚动容器**（main > div.h-full.overflow-auto），
+  不是 flex 容器 —— 所以这里的 flex: 1 是无效的，高度只能靠 height: 100% 取到。
+  有了确定高度，下面的表格卡片 flex:1 才撑得开，滚动才只发生在卡片内。
+  （同理于设置页，见附 J.19；踩这个坑的表现是卡片只剩表头、行全没了。）
 */
 .page {
   display: flex;
   flex-direction: column;
   gap: var(--sp-md);
   flex: 1;
+  height: 100%;
   min-height: 0;
   padding: var(--sp-lg) var(--sp-xl) var(--sp-xl);
+  /* 常规窗口下内容放得下，不会走到整页滚动；窗口极矮时留这条兜底，
+     免得表尾和分页被裁掉 */
+  overflow: auto;
 }
 .head {
   display: flex;
@@ -387,8 +395,23 @@ onMounted(() => {
 .filter.empty .filter-count {
   color: var(--text-3);
 }
-/* 表格必须能收缩：flex-1 + min-h-0 让它填满剩余空间；
-   n-data-table 内部会自动给滚动容器加 max-height */
+/*
+  表格用卡片包起来：卡片吃掉剩余高度并自己裁剪，表格只在卡片内部滚动 ——
+  否则窗口一收窄，横向滚动条和长长的行会一起顶破页面边界（2026-09-25）。
+*/
+.table-card {
+  flex: 1;
+  /* 窗口极矮时卡到 140px 就不再让，改由整页滚动兜底（见 .page 的 overflow） */
+  min-height: 140px;
+  display: flex;
+  flex-direction: column;
+  padding: var(--sp-sm) var(--sp-md);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+/* flex-height 让 n-data-table 撑满卡片，剩下的交给它内部的滚动容器 */
 .table {
   flex: 1;
   min-height: 0;

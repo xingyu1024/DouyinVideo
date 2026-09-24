@@ -10,94 +10,35 @@
  *
  * 删除一律只删记录，磁盘文件不动 —— 项目既定约定，提示文案必须讲清楚。
  */
-import { computed, h, onMounted, ref, watch } from "vue";
-import { NButton, NDataTable, NModal, NSelect, NTabPane, NTabs, NTag, NTooltip } from "naive-ui";
+import { computed, h, onMounted, ref } from "vue";
+import { NButton, NDataTable, NSelect, NTabPane, NTabs, NTag, NTooltip } from "naive-ui";
 import AppIcon from "../components/AppIcon.vue";
+import MediaPreview from "../components/MediaPreview.vue";
 import Pager from "../components/Pager.vue";
 import {
   clearRecords,
   clearRuns,
   confirmAction,
-  conn,
   data,
   deleteRecord,
   deleteRun,
   fmt,
   notify,
   openPath,
-  popOverlay,
-  pushOverlay,
   refreshRecords,
   refreshRuns,
 } from "../api";
 
 const tab = ref("runs");
 
-/* —— 作品预览弹窗 —— */
+/* —— 作品预览弹窗：与主页「最近下载」共用同一个组件 —— */
 const previewShow = ref(false);
 const previewRow = ref(null);
-const previewFailed = ref(false);
-const previewUndecodable = ref(false);
-
-/**
- * 预览地址。必须走内核的 /api/media，不能直接 file:// ——
- * 界面是 http 页面（webSecurity 开着），Chromium 会拒绝加载本地文件。
- * token 只能放查询串：<img>/<video> 的 src 带不了自定义 header。
- */
-function mediaUrl(row) {
-  const p = row?.file_path;
-  if (!p) return "";
-  const query = new URLSearchParams({ path: String(p), token: conn.value.token || "" });
-  return `${conn.value.base}/api/media?${query}`;
-}
 
 function openPreview(row) {
   previewRow.value = row;
-  previewFailed.value = false;
-  previewUndecodable.value = false;
   previewShow.value = true;
 }
-
-function closePreview() {
-  previewShow.value = false;
-}
-
-/**
- * 视频元数据到手后看一眼画面尺寸。
- *
- * 抖音有相当一部分视频是 HEVC 编码，Chromium 解不了 —— 容器能读完、
- * readyState 也能到 4，但拿不到画面，表现为一块黑框且不报错。
- * 不拦这一下，用户只会以为"预览又坏了"。
- */
-function onVideoMeta(event) {
-  if (!event.target.videoWidth) previewUndecodable.value = true;
-}
-
-const previewType = computed(() => previewRow.value?.media_type || "");
-const previewUrl = computed(() => mediaUrl(previewRow.value));
-const isPreviewable = computed(() => {
-  const t = previewType.value;
-  return ["video", "image", "cover", "avatar", "music"].includes(t);
-});
-// 文件可能早就被移走或删掉了（记录不跟着磁盘走），加载失败时换成提示文案
-const canRenderMedia = computed(
-  () => isPreviewable.value && Boolean(previewUrl.value)
-    && !previewFailed.value && !previewUndecodable.value
-);
-const previewHint = computed(() => {
-  if (previewFailed.value) return "文件读不出来，可能已被移动或删除";
-  if (previewUndecodable.value) {
-    return "这个视频的编码（常见于 HEVC）内置播放器解不了，请打开所在文件夹用本地播放器看";
-  }
-  if (previewType.value === "image_album") return "图集是一个文件夹，请打开所在目录查看";
-  return "暂不支持预览此类型";
-});
-
-// 预览弹窗打开时把原生浏览器视图挪走（原生层不吃 z-index），关掉再摆回来
-watch(previewShow, (open) => {
-  if (open) pushOverlay();
-  else popOverlay();
-});
 
 async function openDetail(row) {
   await refreshRecords({ page: 1, run_id: row.id });
@@ -351,20 +292,22 @@ onMounted(() => {
 
     <n-tabs v-model:value="tab" type="line" animated class="tabs" data-test="record-tabs">
       <n-tab-pane name="runs" :tab="`任务历史（${data.runs.count}）`">
-        <n-data-table
-          :columns="runColumns" :data="data.runs.rows" :bordered="false"
-          :single-line="false" :row-key="(row) => row.id" size="small"
-          :scroll-x="minTableWidth(runColumns)"
-          data-test="runs-table"
-        >
-          <template #empty>
-            <div class="empty-state">
-              <div class="empty-icon"><AppIcon name="history" :size="32" /></div>
-              <div class="empty-title">还没有任务记录</div>
-              <div class="empty-desc">去主页粘贴链接开始第一次下载</div>
-            </div>
-          </template>
-        </n-data-table>
+        <div class="table-card">
+          <n-data-table
+            :columns="runColumns" :data="data.runs.rows" :bordered="false"
+            :single-line="false" :row-key="(row) => row.id" size="small"
+            :scroll-x="minTableWidth(runColumns)" flex-height
+            data-test="runs-table"
+          >
+            <template #empty>
+              <div class="empty-state">
+                <div class="empty-icon"><AppIcon name="history" :size="32" /></div>
+                <div class="empty-title">还没有任务记录</div>
+                <div class="empty-desc">去主页粘贴链接开始第一次下载</div>
+              </div>
+            </template>
+          </n-data-table>
+        </div>
         <div class="table-foot">
           <n-button
             v-if="data.runs.count" quaternary size="small" @click="askClearRuns"
@@ -389,20 +332,22 @@ onMounted(() => {
           <n-button quaternary size="tiny" @click="clearRunFilter">显示全部</n-button>
         </div>
 
-        <n-data-table
-          :columns="recordColumns" :data="data.records.rows" :bordered="false"
-          :single-line="false" :row-key="(row) => row.id" size="small"
-          :scroll-x="minTableWidth(recordColumns)"
-          data-test="records-table"
-        >
-          <template #empty>
-            <div class="empty-state">
-              <div class="empty-icon"><AppIcon name="download" :size="32" /></div>
-              <div class="empty-title">还没有作品记录</div>
-              <div class="empty-desc">下载完成的作品会出现在这里</div>
-            </div>
-          </template>
-        </n-data-table>
+        <div class="table-card">
+          <n-data-table
+            :columns="recordColumns" :data="data.records.rows" :bordered="false"
+            :single-line="false" :row-key="(row) => row.id" size="small"
+            :scroll-x="minTableWidth(recordColumns)" flex-height
+            data-test="records-table"
+          >
+            <template #empty>
+              <div class="empty-state">
+                <div class="empty-icon"><AppIcon name="download" :size="32" /></div>
+                <div class="empty-title">还没有作品记录</div>
+                <div class="empty-desc">下载完成的作品会出现在这里</div>
+              </div>
+            </template>
+          </n-data-table>
+        </div>
         <div class="table-foot">
           <n-button
             v-if="data.records.count" quaternary size="small" @click="askClearRecords"
@@ -421,58 +366,25 @@ onMounted(() => {
       </n-tab-pane>
     </n-tabs>
 
-    <!-- 作品预览弹窗：图片/视频/音乐直接在弹窗里播放 -->
-    <n-modal
-      v-model:show="previewShow" preset="card" :bordered="false"
-      :style="{ maxWidth: '90vw', width: 'min(960px, 90vw)' }"
-      data-test="preview-modal"
-    >
-      <template #header>
-        <div class="flex items-center gap-2">
-          <AppIcon name="image" :size="16" />
-          <span class="clip">{{ previewRow?.title || "预览" }}</span>
-        </div>
-      </template>
-      <div class="preview-body">
-        <template v-if="canRenderMedia">
-          <video
-            v-if="previewType === 'video'"
-            :src="previewUrl" controls autoplay
-            class="preview-media" @loadedmetadata="onVideoMeta"
-            @error="previewFailed = true"
-          />
-          <img
-            v-else-if="['image', 'cover', 'avatar'].includes(previewType)"
-            :src="previewUrl" class="preview-media" alt=""
-            @error="previewFailed = true"
-          />
-          <audio
-            v-else-if="previewType === 'music'"
-            :src="previewUrl" controls
-            class="preview-audio" @error="previewFailed = true"
-          />
-        </template>
-        <div v-else class="preview-empty">
-          <AppIcon :name="previewFailed ? 'warning' : 'folder'" :size="28" />
-          <p>{{ previewHint }}</p>
-          <n-button v-if="previewRow?.file_path" size="small" @click="openPath(previewRow.file_path)">
-            打开所在文件夹
-          </n-button>
-        </div>
-      </div>
-    </n-modal>
+    <!-- 作品预览弹窗：图片/视频/音乐直接在弹窗里播放（与主页共用组件） -->
+    <MediaPreview v-model:show="previewShow" :row="previewRow" />
   </div>
 </template>
 
 <style scoped>
-/* flex 链上每一层都必须 min-height: 0 才能让表格正确滚动 */
+/*
+  与主页清单同一个坑：父级是块级滚动容器，flex: 1 无效，高度只能靠
+  height: 100% 取到。有了确定高度，卡片里的表格才会自己滚。
+*/
 .page {
   display: flex;
   flex-direction: column;
   gap: var(--sp-md);
   flex: 1;
+  height: 100%;
   min-height: 0;
   padding: var(--sp-lg) var(--sp-xl) var(--sp-xl);
+  overflow: auto;
 }
 .head {
   display: flex;
@@ -520,8 +432,24 @@ onMounted(() => {
   font-size: var(--fs-aux);
   flex: none;
 }
-/* 表格本身不写 flex，让 n-data-table 自动吃满父容器的剩余高度 */
-.tabs :deep(.n-data-table-wrapper) {
+/*
+  表格用卡片包起来：卡片吃掉剩余高度并自己裁剪，表格只在卡片内部滚动 ——
+  否则窗口一收窄，横向滚动条和长长的行会一起顶破页面边界（2026-09-25）。
+*/
+.table-card {
+  flex: 1;
+  /* 窗口极矮时卡到 140px 就不再让，改由整页滚动兜底（见 .page 的 overflow） */
+  min-height: 140px;
+  display: flex;
+  flex-direction: column;
+  padding: var(--sp-sm) var(--sp-md);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+/* flex-height 让 n-data-table 撑满卡片，剩下的交给它内部的滚动容器 */
+.table-card :deep(.n-data-table) {
   flex: 1;
   min-height: 0;
 }
@@ -533,33 +461,6 @@ onMounted(() => {
   gap: var(--sp-sm);
   padding-top: var(--sp-sm);
   flex: none;
-}
-
-/* —— 作品预览弹窗 —— */
-.preview-body {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 200px;
-  max-height: 70vh;
-  overflow: auto;
-}
-.preview-media {
-  max-width: 100%;
-  max-height: 70vh;
-  border-radius: var(--r-md);
-  background: var(--media-bg);
-}
-.preview-audio {
-  width: 100%;
-}
-.preview-empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--sp-md);
-  padding: var(--sp-xl) 0;
-  color: var(--text-3);
 }
 
 /* 窄窗：头部与表尾改成上下堆叠，按钮不会被挤出屏幕 */

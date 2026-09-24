@@ -13,7 +13,10 @@ import { conn, get, post } from "./http";
 import { notify } from "./ui";
 import { data, refreshAuthors, refreshRecords, refreshRuns } from "./data";
 
-const KINDS = ["log", "state", "progress", "stats", "download", "task", "ask", "bye"];
+// health：内核的登录态/账号变了会主动推一条（外壳同步 cookie 后触发），
+// 界面靠它自动翻转登录状态，不必等用户去点什么。
+const KINDS = ["log", "state", "progress", "stats", "download", "task", "ask",
+               "health", "bye"];
 
 /** 任务与运行态。 */
 export const task = reactive({
@@ -166,6 +169,12 @@ function handleEvent(kind, payload) {
     return;
   }
 
+  if (kind === "health") {
+    // 登录态、昵称、cookie 条数都由内核说了算，直接整体替换
+    if (payload.health) session_.health = payload.health;
+    return;
+  }
+
   if (kind === "bye") {
     session_.connected = false;
   }
@@ -270,21 +279,21 @@ export async function attachBrowser() {
 // ---------------------------------------------------------------- cookie 同步
 
 let cookieTimer = null;
-let cookieBaseline = 0;
+let cookieWasLoggedIn = false;
 let cookieTicks = 0;
 
 /**
- * 面板打开期间轮询：把浏览器里的 cookie 同步回配置库。
+ * 面板打开期间的低频兜底：刷新一次登录态。
  *
- * 内嵌浏览器是 Electron 的持久化 session —— 用户在里面扫码登录后，cookie 只住在
- * 浏览器里，配置库仍是空的。而界面判断"是否登录"读的是配置库的计数，于是
- * "明明登录成功了却还显示去登录"。这里每 3 秒同步一次。
+ * 真正的同步已经不靠它了 —— 外壳监听内嵌浏览器 session 的 cookie 变化，
+ * 一变就推给内核，内核再广播 health 事件（见 handleEvent 的 health 分支）。
+ * 这里只是防止事件流偶发断开时界面停在旧状态，间隔放到 5 秒。
  */
 function startCookieSync() {
   if (cookieTimer) return;
-  cookieBaseline = (session_.health && session_.health.cookies) || 0;
+  cookieWasLoggedIn = loggedIn.value;
   cookieTicks = 0;
-  cookieTimer = setInterval(syncCookies, 3000);
+  cookieTimer = setInterval(syncCookies, 5000);
   syncCookies();
 }
 
@@ -295,13 +304,13 @@ function stopCookieSync() {
 }
 
 async function syncCookies() {
-  if (!browser.attached) return; // 还没接管，同步也没得同步
   const result = await post("/api/cookies/sync");
   if (!result.ok || !result.health) return;
   session_.health = result.health;
-  if ((result.cookies || 0) <= 0) return;
+  if (!result.logged_in) return;
 
-  if (cookieBaseline === 0 && cookieTicks === 0) {
+  // 从"未登录"翻到"已登录"的那一刻给个明确反馈；本来就是登录态就别打扰
+  if (!cookieWasLoggedIn && cookieTicks === 0) {
     notify(true, "已登录", "Cookie 已同步到配置库");
     refreshSystemInfo();
   }
@@ -330,6 +339,20 @@ export const activeSlots = computed(() =>
 
 export const tasksRunning = computed(() => task.running);
 
+/**
+ * 是否已登录。
+ *
+ * 一律以内核的 `logged_in` 为准 —— cookie 条数不能代表登录态：抖音匿名访问
+ * 也会发几十条，而真正的凭据只有 sessionid / sid_tt 那几个（内核
+ * `ConfigDB.has_login` 判定）。老内核没这个字段时退回看条数。
+ */
+export const loggedIn = computed(() => {
+  const health = session_.health;
+  if (!health) return false;
+  if (typeof health.logged_in === "boolean") return health.logged_in;
+  return (health.cookies || 0) > 0;
+});
+
 export const needsLogin = computed(
-  () => Boolean(session_.health) && (session_.health.cookies || 0) === 0
+  () => Boolean(session_.health) && !loggedIn.value
 );

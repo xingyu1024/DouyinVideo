@@ -171,22 +171,22 @@ docs/         设计文档
 ## 测试
 
 ```bash
-python tools/test_storage.py      # 配置库（72 项）
+python tools/test_storage.py      # 配置库（77 项）
 python tools/test_url_parser.py   # 链接识别（35 项）
 python tools/test_naming.py       # 文件名模板（52 项）
 python tools/test_downloader.py   # 多线程下载（38 项，起本地 HTTP 服务）
-python tools/test_service.py      # 五个功能的编排（34 项，假浏览器）
+python tools/test_service.py      # 五个功能的编排（38 项，假浏览器）
 python tools/test_record.py       # 数据层去重与任务历史（40 项）
 python tools/test_author.py       # 主页档案与改名（92 项）
-python tools/test_server.py       # 内核 REST 接口（140 项）
+python tools/test_server.py       # 内核 REST 接口（159 项）
 python tools/test_cli.py          # 命令行参数拼装（11 项）
 python tools/test_logging.py      # 日志系统（29 项）
 python tools/test_protocol_guard.py  # 架构边界：core 不许依赖 adapters（13 项）
 python tools/test_ui_style.py     # 界面样式守卫：禁色值字面量 / 对比度（19 项）
-python tools/test_ui_e2e.py       # 界面端到端：真起 Electron（66 项）
+python tools/test_ui_e2e.py       # 界面端到端：真起 Electron（77 项）
 ```
 
-共 641 项。
+共 680 项。
 
 改界面后按这个顺序走：
 

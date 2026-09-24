@@ -47,6 +47,10 @@ RECORD_MEDIA_TYPES = ("video", "image_album", "image", "music", "cover", "avatar
 RECORD_STATUSES = ("success", "failed", "partial", "skipped")
 RUN_STATUSES = ("running", "completed", "cancelled", "failed")
 
+# 出现其中任意一个（且值非空）即视为已登录。见 ConfigDB.has_login 的说明：
+# 匿名访问抖音也会拿到几十条 cookie，条数不能当登录态用。
+LOGIN_COOKIE_NAMES = ("sessionid", "sessionid_ss", "sid_tt", "sid_guard", "uid_tt")
+
 DEFAULT_NAME_RULE = {
     "datetime_format": "%Y%m%d%H%M%S",
     "desc_length": 50,
@@ -117,6 +121,9 @@ SETTING_SPECS: Dict[str, tuple] = {
                               "只取首屏加载出来的作品，不做滚动加载"),
     "force_best_quality":    ("INTEGER", 0, 0, 1, "最佳画质",
                               "优先挑码率最高的直链，画质更好但文件更大"),
+    "prefer_h264":           ("INTEGER", 1, 0, 1, "避开 HEVC 编码",
+                              "同样画质下优先 H.264（内置播放器解不了 HEVC，"
+                              "关掉后部分视频只能用本地播放器看）"),
     "skip_existing":         ("INTEGER", 1, 0, 1, "跳过已存在文件",
                               "同名文件已存在时直接跳过，不重新下载"),
     # ---- 并发与网络 ----
@@ -165,6 +172,7 @@ SETTING_LABELS = {
     "quick_download": "快速下载",
     "frontpage_only": "只下载主页作品",
     "force_best_quality": "最佳画质",
+    "prefer_h264": "避开 HEVC 编码",
     "skip_existing": "跳过已存在文件",
     "thread_count": "下载线程数",
     "request_timeout": "请求超时(秒)",
@@ -183,8 +191,8 @@ SETTING_LABELS = {
 SETTING_GROUPS = {
     "下载内容": ["user_avatar_download", "video_cover_download", "video_music_download",
                "video_desc_download", "image_music_download", "image_desc_download"],
-    "采集策略": ["quick_download", "frontpage_only", "force_best_quality", "skip_existing",
-               "scroll_wait"],
+    "采集策略": ["quick_download", "frontpage_only", "force_best_quality", "prefer_h264",
+               "skip_existing", "scroll_wait"],
     "并发与网络": ["thread_count", "request_timeout", "retry_count", "chunk_size_kb",
                  "min_file_size_kb"],
     "路径与浏览器": ["save_dir", "init_url", "headless"],
@@ -762,6 +770,22 @@ class ConfigDB:
         return num
 
     # ---------- cookie ----------
+
+    def has_login(self) -> bool:
+        """库里有没有能证明「已登录」的凭据。
+
+        不能直接拿 cookie 条数当登录态：抖音在匿名状态下也会发一堆
+        （ttwid / odin_tt / __ac_nonce…），几十条里可能一条登录凭据都没有。
+        反过来，只要出现下面这几个名字里的任意一个，就说明扫码/登录流程
+        真的走完了。界面与内核的「是否已登录」统一以这里为准。
+        """
+        marks = ",".join("?" for _ in LOGIN_COOKIE_NAMES)
+        row = self.conn.execute(
+            f"SELECT COUNT(*) FROM cookies WHERE name IN ({marks}) "
+            "AND TRIM(COALESCE(value, '')) <> ''",
+            tuple(LOGIN_COOKIE_NAMES),
+        ).fetchone()
+        return bool(row and row[0])
 
     def get_cookies(self) -> List[Dict[str, Any]]:
         """以 Playwright 需要的结构返回 cookie 列表。"""

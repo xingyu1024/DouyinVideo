@@ -679,7 +679,8 @@ class DownloadService:
         for aweme in aweme_list:
             try:
                 item = MediaItem.from_aweme(
-                    aweme, bool(self.settings.get("force_best_quality"))
+                    aweme, bool(self.settings.get("force_best_quality")),
+                    prefer_h264=bool(self.settings.get("prefer_h264", 1)),
                 )
             except Exception as exc:  # noqa: BLE001
                 self.ctx.log(f"作品解析失败，跳过：{exc}", "warn")

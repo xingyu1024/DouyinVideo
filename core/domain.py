@@ -179,6 +179,16 @@ def _first_url(node: Any) -> str:
     return urls[0] if urls else ""
 
 
+def _is_hevc(bit_rate_item: Dict[str, Any]) -> bool:
+    """判断一档码率是不是 HEVC（H.265）。
+
+    抖音在 bit_rate 档位上用 is_bytevc1 / is_h265 标编码（bytevc1 是他们对
+    H.265 的叫法）。两个字段都缺席时按不是 HEVC 处理——宁可选错编码也别
+    因为认不出字段就把唯一的源丢了。
+    """
+    return bool(bit_rate_item.get("is_bytevc1") or bit_rate_item.get("is_h265"))
+
+
 @dataclass
 class ImageRef:
     """图集中的一张图片。"""
@@ -226,8 +236,14 @@ class MediaItem:
         return str(self.create_time)
 
     @classmethod
-    def from_aweme(cls, aweme: Dict[str, Any], best_quality: bool = False) -> "MediaItem":
-        """把接口返回的 aweme 字典转成实体，画质选择在这里一次性决定。"""
+    def from_aweme(cls, aweme: Dict[str, Any], best_quality: bool = False,
+                   prefer_h264: bool = True) -> "MediaItem":
+        """把接口返回的 aweme 字典转成实体，画质选择在这里一次性决定。
+
+        `prefer_h264`：最佳画质挑源时避开 HEVC（字节家叫 bytevc1）。
+        Chromium 系的内置播放器解不了 HEVC，下下来的文件在界面里预览不了；
+        同一分辨率下抖音通常同时给 H.264 / H.265 两路，码率相差不大，默认避开。
+        """
         item = cls(
             aweme_id=str(aweme.get("aweme_id", "") or ""),
             desc=aweme.get("desc", "") or "",
@@ -249,11 +265,16 @@ class MediaItem:
         if item.is_video:
             bit_rate = video.get("bit_rate") or []
             if best_quality and bit_rate:
+                pool = list(bit_rate)
+                if prefer_h264:
+                    h264 = [b for b in bit_rate if not _is_hevc(b)]
+                    if h264:
+                        pool = h264  # 该分辨率只有 HEVC 一路时才退回全量
                 max_height = max(
-                    (b.get("play_addr", {}) or {}).get("height", 0) for b in bit_rate
+                    (b.get("play_addr", {}) or {}).get("height", 0) for b in pool
                 )
                 candidates = [
-                    b for b in bit_rate
+                    b for b in pool
                     if (b.get("play_addr", {}) or {}).get("height") == max_height
                 ]
                 best = max(candidates, key=lambda b: b.get("bit_rate", 0))

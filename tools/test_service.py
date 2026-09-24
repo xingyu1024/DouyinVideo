@@ -494,6 +494,49 @@ def test_image_album() -> None:
         service.db.close()
 
 
+def test_codec_choice() -> None:
+    print("\n[11] 编码选择：最佳画质避开 HEVC")
+    from core.domain import MediaItem
+
+    def hevc_aweme() -> Dict[str, Any]:
+        """同一分辨率给 H.264 / H.265 两路的样本（is_bytevc1=1 是 HEVC）。"""
+        base = video_aweme()
+        base["video"]["bit_rate"] = [
+            {"bit_rate": 2_100_000, "is_bytevc1": 1,
+             "play_addr": {"url_list": ["https://cdn.example.com/hevc.mp4"],
+                           "width": 1080, "height": 1920}},
+            {"bit_rate": 1_900_000, "is_bytevc1": 0,
+             "play_addr": {"url_list": ["https://cdn.example.com/h264.mp4"],
+                           "width": 1080, "height": 1920}},
+        ]
+        return base
+
+    item = MediaItem.from_aweme(hevc_aweme(), best_quality=True)
+    check("最佳画质默认避开 HEVC",
+          item.video_url.endswith("h264.mp4"), item.video_url)
+    item = MediaItem.from_aweme(hevc_aweme(), best_quality=True, prefer_h264=False)
+    check("关闭避开后仍选最高码率（HEVC）",
+          item.video_url.endswith("hevc.mp4"), item.video_url)
+
+    only_hevc = video_aweme()
+    only_hevc["video"]["bit_rate"] = [
+        {"bit_rate": 2_100_000, "is_bytevc1": 1,
+         "play_addr": {"url_list": ["https://cdn.example.com/hevc.mp4"],
+                       "width": 1080, "height": 1920}},
+    ]
+    item = MediaItem.from_aweme(only_hevc, best_quality=True)
+    check("只有 HEVC 一路时照常下载", item.video_url.endswith("hevc.mp4"), item.video_url)
+
+    no_flag = video_aweme()
+    no_flag["video"]["bit_rate"] = [
+        {"bit_rate": 2_100_000,
+         "play_addr": {"url_list": ["https://cdn.example.com/mystery.mp4"],
+                       "width": 1080, "height": 1920}},
+    ]
+    item = MediaItem.from_aweme(no_flag, best_quality=True)
+    check("字段缺席时不丢源", item.video_url.endswith("mystery.mp4"), item.video_url)
+
+
 def main() -> int:
     test_home()
     test_share_text()
@@ -506,6 +549,7 @@ def main() -> int:
     test_cancel()
     test_no_data()
     test_image_album()
+    test_codec_choice()
     print("\n" + "=" * 60)
     print(f"结果：通过 {PASSED}，失败 {FAILED}")
     print("=" * 60)

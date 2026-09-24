@@ -392,6 +392,9 @@ class ApiApp:
             "db": str(self.db.db_path) if self.db else "",
             "schema": self.db.get_meta("schema_version") if self.db else "",
             "cookies": self.db.cookie_count() if self.db else 0,
+            # 抖音匿名访问也会发几十条 cookie，条数不能当登录态用 —— 界面要
+            # 判断"是否已登录"一律看这个字段（ConfigDB.has_login）。
+            "logged_in": bool(self.db.has_login()) if self.db else False,
             "account": self.account(),
             "attached": bool(getattr(self.runtime.browser, "is_attached", False))
                         if self.runtime else False,
@@ -406,6 +409,70 @@ class ApiApp:
         if not self.db:
             return {"nickname": ""}
         return {"nickname": self.db.get_meta("account_nickname") or ""}
+
+    # ---------- cookie：外壳是真实来源 ----------
+
+    def _log_sync(self, message: str, level: str = "info") -> None:
+        """同步相关的日志要**同时**进实时日志与当天日志文件。
+
+        `api_context.log` 只往 SSE 推（界面日志面板看得到），不落盘；
+        而排查"登录态到底同步了没有"时翻的是 video/Log 里的文件。
+        少写这一遍，现场就只剩界面的滚动日志，关掉就没了。
+        """
+        self.api_context.log(message, level)
+        if self.runtime:
+            try:
+                self.runtime.log.write(message, level.upper(), channel="cookie")
+            except Exception:  # noqa: BLE001 - 写日志失败不能影响同步本身
+                pass
+
+    def import_cookies(self, cookies: Any, reason: str = "") -> Dict[str, Any]:
+        """收下外壳（Electron）从内嵌浏览器 session 里读到的 cookie，写进配置库。
+
+        **为什么必须由外壳来推**：Playwright `connect_over_cdp` 之后看到的只有
+        默认上下文（主窗口那份），不是 `persist:douyin` 分区 —— 实测那里 0 条，
+        而真正的分区里有 50 条（含 sessionid）。也就是说内核自己根本读不到
+        登录态，只能由拥有 session 的外壳送过来（详见 adapters/browser.py
+        refresh_cookies 的注释与 docs 附 J.18）。
+
+        登录态发生变化时推一条 `health` 事件：界面侧栏的账号卡、主页的登录引导
+        条都靠它自动翻转，不用等用户去点什么。
+        """
+        if not self.db:
+            return {"ok": False, "error": "内核未就绪"}
+        rows = [c for c in (cookies or [])
+                if isinstance(c, dict) and str(c.get("name", "")).strip()]
+        before = (self.db.cookie_count(), self.db.has_login())
+        count = self.db.save_cookies(rows)
+        after = (self.db.cookie_count(), self.db.has_login())
+
+        changed = before != after
+        if changed:
+            if after[1] and not before[1]:
+                self._log_sync(f"已从内嵌浏览器同步登录态（{count} 条 cookie）", "success")
+            elif before[1] and not after[1]:
+                # 登出/凭据失效：上一任账号的昵称也一并清掉，别让界面张冠李戴
+                try:
+                    self.db.set_meta("account_nickname", "")
+                except Exception:  # noqa: BLE001
+                    pass
+                self._log_sync("内嵌浏览器的登录态已失效，需要重新登录", "warn")
+            elif before[0] == 0 or after[0] == 0:
+                self._log_sync(f"Cookie 已同步（{count} 条）", "info")
+            self.bus.publish("health", health=self.health())
+        return {"ok": True, "cookies": count, "logged_in": after[1],
+                "changed": changed, "health": self.health()}
+
+    def export_cookies(self) -> Dict[str, Any]:
+        """把库里的 cookie 交给外壳，注入到内嵌浏览器的 session 里。
+
+        只在浏览器那边确实没登录时才用（换机器、用户手填过 cookie 文本等），
+        否则会用库里的旧数据盖掉浏览器里更鲜活的那份。
+        """
+        if not self.db:
+            return {"ok": False, "error": "内核未就绪"}
+        return {"ok": True, "cookies": self.db.get_cookies(),
+                "logged_in": self.db.has_login()}
 
     def system_info(self) -> Dict[str, Any]:
         """运行时信息：路径、计数、版本。设置页与「关于」区用它，免得散落各处。"""
@@ -499,8 +566,13 @@ class ApiApp:
                 pass
         return {"ok": True}
 
-    def open_path(self, target: str) -> Dict[str, Any]:
-        """在资源管理器里打开目录/文件（给 UI 的"打开目录"按钮用）。"""
+    def open_path(self, target: str, select: bool = True) -> Dict[str, Any]:
+        """在资源管理器里打开目录/文件（给 UI 的"打开目录"按钮用）。
+
+        `select` 只对文件有意义：True 是"定位到所在文件夹并选中"（默认，
+        适合"看看下到了哪"）；False 是直接用系统默认程序打开文件本身
+        （内置播放器解不了 HEVC 时，让用户一键换本地播放器）。
+        """
         try:
             path = Path(target)
             if not path.is_absolute():
@@ -508,7 +580,10 @@ class ApiApp:
             if path.is_dir():
                 os.startfile(str(path))  # type: ignore[attr-defined]
             elif path.is_file():
-                subprocess.Popen(["explorer", "/select,", str(path)])
+                if select:
+                    subprocess.Popen(["explorer", "/select,", str(path)])
+                else:
+                    os.startfile(str(path))  # type: ignore[attr-defined]
             else:
                 return {"ok": False, "error": f"路径不存在：{path}"}
             return {"ok": True, "path": str(path)}
@@ -544,31 +619,36 @@ class ApiApp:
         return {"ok": True, "name": name, "lines": lines[-tail:], "total": len(lines)}
 
     def clear_cookies(self) -> Dict[str, Any]:
-        """清空 cookie：配置库 + 当前活着的浏览器上下文。
+        """清空配置库里的 cookie。
 
-        只清库是不够的 —— 接管模式下 cookie 真正住在 Electron 的持久化 session 里，
-        浏览器只要还开着，下一次 refresh_cookies 就会把活着的 cookie 原样写回库，
-        用户看到的就是"点了清空但没生效"。这里两边一起清。
+        浏览器里那份不在内核手里：接管模式下 cookie 住在 Electron 的
+        `persist:douyin` 分区里，界面点「清空 Cookie」时由外壳的
+        `browser:clear-cookies` 一并清掉（清完会触发 changed 事件，
+        再走 /api/cookies/import 把库也清成 0，两边自动对齐）。
 
-        清库分两次：第一次立刻清，让界面马上有反馈；清完浏览器再清一次。
-        因为碰浏览器的活儿要排到内核线程（Playwright 只认创建它的线程），而队列里
-        可能已经排着一条 refresh_cookies（接管浏览器收尾、任务开始都会调它）——
-        它先跑，把活着的 cookie 全量写回库，我们前面那次清库就被它盖掉了，
-        表现为"清空后又冒出来 33 条"。等浏览器清干净再补一次，队列里就不会再有
-        能写回 cookie 的调用了。
+        这里只保留对"内核自己拉的浏览器"的处理（那种情形内核确实握着上下文），
+        并且清库照旧做两次：第一次立刻清让界面有反馈，等浏览器那份清完再补一次，
+        免得队列里排在前面的同步把旧 cookie 又写回来（实测过"清空后冒出 33 条"）。
         """
         if not self.db:
             return {"ok": False, "error": "内核未就绪"}
         before = int(self.db.cookie_count())
         self.db.clear_cookies()
+        # 账号卡别留着上一任的昵称
+        try:
+            self.db.set_meta("account_nickname", "")
+        except Exception:  # noqa: BLE001
+            pass
 
         live = 0
         browser = self.runtime.browser if self.runtime else None
-        if browser is not None and getattr(browser, "context", None) is not None:
+        attached = bool(getattr(browser, "is_attached", False))
+        if (not attached and browser is not None
+                and getattr(browser, "context", None) is not None):
             result = self.in_kernel_thread(browser.clear_cookies, timeout=5)
             # 任务正在跑时 worker 线程被占着，清空会排队；返回 -1 让界面别说"已清 0 条"
             live = result if isinstance(result, int) else -1
-            # 补一次：队列里排在前面那条 refresh_cookies 可能已经把 cookie 写回来了
+            # 补一次：队列里排在前面那条同步可能已经把 cookie 写回来了
             self.db.clear_cookies()
 
         detail = f"配置库 {before} 条"
@@ -576,39 +656,50 @@ class ApiApp:
             detail += f"，浏览器 {live} 条"
         elif live < 0:
             detail += "，浏览器里那份等当前任务结束后清掉"
+        elif attached:
+            detail += "，内嵌浏览器那份由外壳清"
         self.api_context.log(f"已清空 Cookie（{detail}），下次需要重新登录", "warn")
-        return {"ok": True, "cookies": 0, "cleared": before, "live": live}
+        self.bus.publish("health", health=self.health())
+        return {"ok": True, "cookies": 0, "cleared": before, "live": live,
+                "health": self.health()}
 
     def sync_cookies(self) -> Dict[str, Any]:
-        """把活着的浏览器 cookie 同步回配置库，返回条数与最新 health。
+        """回报最新登录态。
 
-        内嵌浏览器是 Electron 的持久化 session：用户在里面扫码登录后，cookie 只住在
-        浏览器里，配置库仍是空的。界面读的是配置库的计数，于是"明明登录成功了却还
-        显示去登录"。前端在浏览器面板打开期间轮询这个接口，登录一到就停。
+        接管模式下内核**读不到**内嵌浏览器的 cookie（Playwright 连上 CDP 后只看到
+        默认上下文，实测 0 条），登录态是外壳通过 /api/cookies/import 推过来的，
+        所以这里直接回报库里的现状即可 —— 而且绝不能反过来拿空列表覆盖库，
+        那会把好不容易同步进来的登录态抹掉（save_cookies 是替换语义）。
 
-        内核正忙（有任务在跑，worker 线程被占）时同步会排队超时 —— 这不是错误，
-        返回 busy 让前端下次轮询再来。
+        内核自己拉浏览器的模式（CLI / 老界面）才走 Playwright 回写。
         """
         if not self.db:
             return {"ok": False, "error": "内核未就绪"}
         browser = self.runtime.browser if self.runtime else None
-        if browser is None or getattr(browser, "context", None) is None:
-            return {"ok": True, "cookies": self.db.cookie_count(),
-                    "skipped": True, "health": self.health()}
+        attached = bool(getattr(browser, "is_attached", False))
+        if not attached and browser is not None and getattr(browser, "context", None) is not None:
+            def action() -> Dict[str, Any]:
+                # 两件事都碰 Playwright，必须一起排到内核线程，省一次往返
+                count = browser.refresh_cookies(quiet=True)
+                profile = browser.read_self_profile() or {}
+                if profile.get("nickname"):
+                    self.db.set_meta("account_nickname", profile["nickname"])
+                return {"cookies": count}
 
-        def action() -> Dict[str, Any]:
-            # 两件事都碰 Playwright，必须一起排到内核线程，省一次往返
-            count = browser.refresh_cookies(quiet=True)
-            profile = browser.read_self_profile() or {}
-            if profile.get("nickname"):
-                self.db.set_meta("account_nickname", profile["nickname"])
-            return {"cookies": count}
+            result = self.in_kernel_thread(action, timeout=8)
+            if "cookies" in result:
+                return {"ok": True, "cookies": result["cookies"],
+                        "logged_in": self.db.has_login(), "source": "browser",
+                        "health": self.health()}
+            # 内核正忙（任务占着 worker 线程）不是错误，下次轮询再来
+            return {"ok": True, "cookies": self.db.cookie_count(), "busy": True,
+                    "logged_in": self.db.has_login(), "source": "browser",
+                    "health": self.health()}
 
-        result = self.in_kernel_thread(action, timeout=8)
-        if "cookies" not in result:
-            return {"ok": True, "cookies": self.db.cookie_count(),
-                    "busy": True, "health": self.health()}
-        return {"ok": True, "cookies": result["cookies"], "health": self.health()}
+        return {"ok": True, "cookies": self.db.cookie_count(),
+                "logged_in": self.db.has_login(),
+                "source": "shell" if attached else "none",
+                "health": self.health()}
 
 
 # ---------------- HTTP 层 ----------------
@@ -841,6 +932,8 @@ class ApiHandler(BaseHTTPRequestHandler):
                 "/api/logs": self.app.log_files,
                 "/api/system/info": self.app.system_info,
                 "/api/system/logs": self.app.log_files,
+                # 外壳要从库里取 cookie 注入内嵌浏览器（浏览器那边没登录时才用）
+                "/api/cookies/export": self.app.export_cookies,
             }
             if path in routes:
                 return self._json(routes[path]())
@@ -1003,6 +1096,11 @@ class ApiHandler(BaseHTTPRequestHandler):
         if path == "/api/cookies/sync":
             return app.sync_cookies()
 
+        # 外壳（Electron）把内嵌浏览器 session 里的 cookie 推过来 —— 登录态的入口
+        if path == "/api/cookies/import":
+            return app.import_cookies(payload.get("cookies"),
+                                      str(payload.get("reason", "")))
+
         if path == "/api/cookies":
             text = str(payload.get("text", ""))
             cookies = db.parse_cookie_text(text)
@@ -1017,7 +1115,8 @@ class ApiHandler(BaseHTTPRequestHandler):
             return {"ok": True, "removed": removed, **app.records_payload()}
 
         if path == "/api/system/open-dir":
-            return app.open_path(str(payload.get("path", "")))
+            return app.open_path(str(payload.get("path", "")),
+                                 select=bool(payload.get("select", True)))
         if path == "/api/system/backup":
             return self._backup_db()
         if path == "/api/system/logs":

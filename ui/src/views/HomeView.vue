@@ -6,18 +6,22 @@
  * 因此这里没有欢迎语、没有 logo、没有统计、也没有常驻的内嵌浏览器。
  * 唯一的两处"破例"是用户后来确认过的：
  *   ① 一行识别结果（粘贴后才出现，告诉你这一按会下什么）；
- *   ② 一行两个免链接标签（我的喜欢 / 我的收藏）—— 多模式总得有个入口，
- *      而这两个是唯一不需要链接的任务。
+ *   ② 一行"最近下载"（折叠式，默认 1 条）—— 填空白 + 给"程序在工作"的安全感。
+ *
+ * 「我的喜欢 / 我的收藏」两个免链接入口已于 2026-09-25 按用户要求撤掉：
+ * 这两个功能暂时不做，摆在首屏反而是噪音。模式相关代码（KIND_MODE）没删，
+ * 以后要恢复只需把入口加回来。
  *
  * 失败时不弹满屏红字：换成一条可关闭的窄条，给出「就近能做的事」，
  * 见 utils/errors.js 的特征映射。
  */
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
-import { NButton, NInput, NTag, NTooltip } from "naive-ui";
+import { NButton, NInput } from "naive-ui";
 import AppIcon from "../components/AppIcon.vue";
+import MediaPreview from "../components/MediaPreview.vue";
 import {
-  KIND_ACTION, KIND_MODE, data, diagnose, fmt, openBrowser, openPath,
-  recognize, resolveUrl, session, startTask, task, refreshRecords,
+  KIND_ACTION, KIND_MODE, data, diagnose, fmt, loggedIn, openBrowser, openPath,
+  recognize, resolveUrl, session, startTask, task, refreshRecent,
 } from "../api";
 
 const url = ref("");
@@ -26,14 +30,42 @@ const failure = ref(null);
 const busy = ref(false);
 let timer = null;
 
-/* —— 最近下载预览：极简填空白，给用户"程序在工作"的安全感 —— */
+/* —— 最近下载：极简填空白，给用户"程序在工作"的安全感 ——
+   数据走独立的 recent store：不能借 records 的分页状态（会把记录页的
+   每页条数一起改掉），也不能借它的行（记录页翻到哪页这里就该跟哪页）。
+   多取一些（20 条）是为了展开后能滚 —— 只取 5 条的话"查看全部"名不副实。 */
+const RECENT_FETCH = 20;
+const RECENT_VISIBLE = 5;
 const recentExpanded = ref(false);
-const recent = computed(() => (data.records.rows || []).slice(0, recentExpanded.value ? 3 : 1));
-const hasRecent = computed(() => (data.records.rows || []).length > 0);
-const notLoggedIn = computed(() => (session.health.cookies || 0) === 0);
+const recentRows = computed(() => data.recent.rows || []);
+// 折叠时只留 1 行；展开后全部行都在 DOM 里，靠 CSS 限高 5 行 + 滚动
+const recent = computed(() =>
+  recentRows.value.slice(0, recentExpanded.value ? RECENT_FETCH : 1));
+const hasRecent = computed(() => recentRows.value.length > 0);
+const recentScrollable = computed(
+  () => recentExpanded.value && recentRows.value.length > RECENT_VISIBLE
+);
+// 与侧栏账号卡同一个口径：看有没有登录凭据，而不是 cookie 条数
+const notLoggedIn = computed(() => !loggedIn.value);
 
 function mediaLabel(row) {
   return { video: "视频", image_album: "图集", image: "图片", music: "音乐" }[row.media_type] || "作品";
+}
+
+/* —— 点击最近下载直接预览（与下载记录页同一个组件） —— */
+const previewShow = ref(false);
+const previewRow = ref(null);
+const PREVIEWABLE = ["video", "image", "cover", "avatar", "music"];
+
+function openRecent(row) {
+  if (!row?.file_path) return;
+  // 图集是一个目录、预览不了的类型直接打开文件夹，省一次无效弹窗
+  if (!PREVIEWABLE.includes(row.media_type)) {
+    openPath(row.file_path);
+    return;
+  }
+  previewRow.value = row;
+  previewShow.value = true;
 }
 
 const canStart = computed(() => url.value.trim().length > 0 && !busy.value);
@@ -126,7 +158,7 @@ function act() {
 }
 
 onMounted(() => {
-  refreshRecords({ page: 1, page_size: 3 });
+  refreshRecent(RECENT_FETCH);
 });
 
 onBeforeUnmount(() => clearTimeout(timer));
@@ -194,52 +226,24 @@ onBeforeUnmount(() => clearTimeout(timer));
         </template>
       </div>
 
-      <!-- 免链接的两个快捷入口 -->
-      <div class="chips">
-        <n-tooltip trigger="hover">
-          <template #trigger>
-            <n-tag
-              size="small" round :bordered="false" class="chip"
-              data-test="chip-like"
-              @click="run('my_like', '')"
-            >
-              <template #icon><AppIcon name="like" :size="13" /></template>
-              我的喜欢
-            </n-tag>
-          </template>
-          下载登录账号自己的喜欢列表，不需要链接
-        </n-tooltip>
-        <n-tooltip trigger="hover">
-          <template #trigger>
-            <n-tag
-              size="small" round :bordered="false" class="chip"
-              data-test="chip-favorite"
-              @click="run('favorite', '')"
-            >
-              <template #icon><AppIcon name="favorite" :size="13" /></template>
-              我的收藏
-            </n-tag>
-          </template>
-          下载登录账号自己的收藏，不需要链接
-        </n-tooltip>
-      </div>
-
-      <!-- 最近下载预览：折叠式，默认 1 条，展开 3 条。填空白 + 给安全感 -->
+      <!-- 最近下载：折叠式，默认 1 条，展开后限高 5 行可滚动。填空白 + 给安全感 -->
       <div v-if="hasRecent" class="recent" data-test="recent">
         <div class="recent-head">
           <span class="recent-title"><AppIcon name="download" :size="12" /> 最近下载</span>
           <n-button
             quaternary size="tiny" class="recent-toggle"
-            @click="recentExpanded = !recentExpanded"
+            data-test="recent-toggle" @click="recentExpanded = !recentExpanded"
           >
-            {{ recentExpanded ? "收起" : `查看全部 ${data.records.count} 条` }}
+            {{ recentExpanded ? "收起" : `查看全部 ${data.recent.count} 条` }}
             <AppIcon :name="recentExpanded ? 'chevronDown' : 'chevronRight'" :size="12" />
           </n-button>
         </div>
-        <div class="recent-list">
+        <div class="recent-list" :class="{ scrollable: recentScrollable }">
           <div
             v-for="row in recent" :key="row.id" class="recent-item"
-            @click="row.file_path && openPath(row.file_path)"
+            :title="row.file_path ? '点击预览' : ''"
+            :data-media="row.media_type || ''"
+            data-test="recent-item" @click="openRecent(row)"
           >
             <span class="recent-author clip">{{ row.author_name || "未知作者" }}</span>
             <span class="recent-dot" />
@@ -249,6 +253,9 @@ onBeforeUnmount(() => clearTimeout(timer));
         </div>
       </div>
     </div>
+
+    <!-- 预览弹窗：与下载记录页共用 -->
+    <MediaPreview v-model:show="previewShow" :row="previewRow" />
   </div>
 </template>
 
@@ -295,35 +302,6 @@ onBeforeUnmount(() => clearTimeout(timer));
 .failure {
   color: var(--err);
 }
-.chips {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-sm);
-  padding: 0 var(--sp-xs);
-}
-.chip {
-  cursor: pointer;
-  color: var(--text-2);
-  background: var(--bg-hover);
-  transition: all var(--mo-fast) var(--ease);
-}
-.chip:hover {
-  color: var(--brand-text);
-  background: var(--brand-soft);
-  border-color: var(--brand);
-}
-/* 喜欢用品牌红点缀，收藏用辅助青点缀，两个入口一眼可区分 */
-.chip[data-test="chip-like"]:hover {
-  color: var(--brand-text);
-  background: var(--brand-soft);
-  border-color: var(--brand);
-}
-.chip[data-test="chip-favorite"]:hover {
-  color: var(--alt);
-  background: var(--brand-alt-soft);
-  border-color: var(--alt);
-}
-
 /* —— 未登录引导条 —— */
 .login-bar {
   display: flex;
@@ -377,6 +355,13 @@ onBeforeUnmount(() => clearTimeout(timer));
   flex-direction: column;
   gap: 2px;
 }
+/* 展开后限高 5 行、多出来的在卡片里滚 —— 行数按 26px 行高 + 2px 间隙算，
+   改行高时这个数字要跟着改，否则会露出半行 */
+.recent-list.scrollable {
+  max-height: calc(26px * 5 + 2px * 4);
+  overflow-y: auto;
+  padding-right: 2px;
+}
 .recent-item {
   display: flex;
   align-items: center;
@@ -384,6 +369,9 @@ onBeforeUnmount(() => clearTimeout(timer));
   padding: 4px 6px;
   border-radius: var(--r-sm);
   font-size: var(--fs-aux);
+  /* 行高写死 18px（= lh-aux）配合上面的 26px 行高算 5 行限高；
+     不写的话行高由字体决定，"5 行"会露出半行 */
+  line-height: var(--lh-aux);
   cursor: pointer;
   transition: background var(--mo-fast) var(--ease);
 }
