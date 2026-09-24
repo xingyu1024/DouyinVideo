@@ -2,7 +2,7 @@
 
 > **性质**：前瞻规划，不是现役手册。实现落地后，"怎么打包"并入 `docs/运行与排查.md`，
 > 本稿归档或退 `history/`。在此之前它是"准备这么做"的单一事实源。
-> 日期：2026-09-25　状态：已确认（含 portable 修订），待开工
+> 日期：2026-09-25　状态：已确认（含 portable 修订）；**M1 可行性已实测通过**，M2–M5 待开工
 
 ## 1. 目标与范围
 
@@ -22,9 +22,9 @@
 | 维度 | 选择 | 理由 / 代价 |
 |---|---|---|
 | 内核冻结 | PyInstaller **onedir**（非 onefile） | onefile 每次启动解压到 temp（慢数秒）+ 更易被杀软误报；onedir 启动快、误报低、隐藏导入可控。代价：产物是一个目录而非单文件 |
-| Portable 形态 | **`dir` 产物压成 zip**，不用 electron-builder 的 `portable` 单文件 target | 单文件 portable 每次启动把整个应用（含 ~280MB Chromium + 内核）自解压到 `%TEMP%`，**与上面否决 onefile 的理由完全冲突**。代价：portable 是"一个文件夹"而非"一个 exe" |
+| Portable 形态 | **`dir` 产物压成 zip**，不用 electron-builder 的 `portable` 单文件 target | 单文件 portable 每次启动把整个应用（实测 ~390MB Chromium + 131MB 内核）自解压到 `%TEMP%`，**与上面否决 onefile 的理由完全冲突**。代价：portable 是"一个文件夹"而非"一个 exe" |
 | Portable 数据位置 | 优先 exe 旁边的 `data\`，**目录不可写则回落 `%APPDATA%`** | 保留便携版"配置跟着走"的预期，同时不至于被丢进 `Program Files` 就跑不起来。判定在外壳做，内核仍只认 `DY_DATA_ROOT` 一条缝 |
-| Chromium | 打进包，`PLAYWRIGHT_BROWSERS_PATH` 指向 resources | 离线、可预测。代价：安装包 +~280MB |
+| Chromium | 打进包，`PLAYWRIGHT_BROWSERS_PATH` 指向 resources | 离线、可预测。代价：实测 `browsers/` **390MB** 全进载荷 |
 | 数据目录 | 迁到 `%APPDATA%\DouyinVideo\`（安装版） | 只读安装目录写不进 cookie 库，硬约束 |
 | 签名 | 暂不做 | 零成本内测；正式对外前需补（见 §7 升级路径） |
 | 更新 | GitHub Releases + electron-updater | 免费、现成；需先建远端仓库（当前无）。**自动更新只覆盖 NSIS 版**，portable 版靠重新下载 zip |
@@ -82,20 +82,51 @@ portable 版 <解压目录>\data\config.db                  若该目录可写 �
 
 ## 5. 分阶段实施（每阶段可独立验收，按顺序推进）
 
-### M1 — 内核冻结跑通（最高风险，先做）
-- 写 `packaging/douyin_kernel.spec`：入口 `app/server.py`，**onedir**、console=False；
-  收集 hidden imports / datas：`playwright`（含 `playwright/driver` 整个包）、`greenlet`、
-  `rich`、以及 `core` / `adapters` 的包数据。
-- 冻结后**先用命令行直接验证**：`douyin-kernel.exe --port … --cdp-port …` 能起 REST+SSE、
-  能 `connect_over_cdp`、能跑一次真实下载。
-- 验收：脱离 `.venv`、脱离源码树，冻结内核单独完成一次主页下载。
-- 风险：Playwright 冻结是公认坑点（driver 路径、子进程、`PLAYWRIGHT_BROWSERS_PATH`）。
-  这步不通，后面全免谈——预留最多时间。
+### M1 — 内核冻结跑通（最高风险，先做）  ✅ 已验证通过（2026-09-25）
+
+整条链唯一可能推翻方案的假设——「Playwright 在冻结态起不来」——已证伪。冻结内核
+**脱离 `.venv`** 完成了一次真实主页采集与下载。
+
+构建命令（PyInstaller 6.17.0 + Python 3.14.2，实测可用）：
+
+```powershell
+.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --noconsole `
+  --name douyin-kernel --distpath dist\kernel --workpath build\kernel `
+  --specpath packaging --paths . `
+  --collect-all playwright --collect-all greenlet --collect-all rich app\server.py
+```
+
+三个 `--collect-all` 就是全部需要的收集，没写 hidden imports 清单，构建 31–46 秒。
+
+| 验证点 | 结果 |
+|---|---|
+| 启动与握手 | `READY http://127.0.0.1:<port>` 正常输出。**`--noconsole` 也照样写进父进程管道**，外壳判定不受影响（M3 前提，两种构建各验一遍） |
+| 导入链 | `/api/health` 应答正常：playwright / greenlet / rich / http.server 全通 |
+| 鉴权 | 缺 `X-Auth-Token` 返回 401，与源码态一致 |
+| `--db` 注入缝 | 生效；空库首跑能建出完整 schema |
+| Playwright + Chromium | node driver 起来、Chromium 真的开出窗口、页面导航成功 |
+| 凭据 | 备份库 57 条 cookie → `logged_in=True`，登录后自动刷新到 63 条 |
+| **真实下载** | 主页采集 20 条作品 → **20 个 mp4 全落盘、34 MB**，目录与文件名模板正常；`download_record` 写入 20 条 `success`、`task_run` 一条 `home/completed/20-20-0`，字节数与磁盘一致。提交到结束约 20 秒 |
+
+两点排查记录，避免以后重走：
+
+- **路径锚点在冻结态确实塌了**（M2 的硬前提，不是"以防万一"）：`adapters/browser.py` 的
+  `PROJECT_ROOT = Path(__file__).parent.parent` 变成 `<dist>\_internal`，于是
+  `find_chromium()` 报「未找到」，且 **`save_dir` / `log_dir` 全都写进 `_internal\video\`**。
+  验证时能开出浏览器，是因为显式设了 `PLAYWRIGHT_BROWSERS_PATH` 让 Playwright 自己的 registry 找到。
+- 老作品链接 `https://www.douyin.com/video/<id>` 会报 `SSR 数据切片解析失败`。
+  拿源码态内核 + 同一个库 + 同一个链接做对照，报一样的错——那是作品本身失效，**与打包无关**。
+
+M1 未覆盖、顺延到后续里程碑：`connect_over_cdp` 接管 Electron 内嵌浏览器（M3）、
+只读安装位置的可写性回落（M2）。
 
 ### M2 — 数据目录与路径注入
 - 内核：新增 `DY_DATA_ROOT` 环境变量；`storage.py` 在冻结/设了该变量时，把
   `CONFIG_DIR` / `save_dir` / `log_dir` 解析到该根下。
   用现成的 `get_db(db_path=…)` 缝，改动集中。**内核只认这一个变量**，不去分辨自己是安装版还是 portable 版。
+  **M1 实测确认这一步是必须的、且范围比原估的大**：`adapters/browser.py` 的 `PROJECT_ROOT`
+  在冻结态指向 `_internal`，`find_chromium()` 直接报「未找到」，`save_dir` / `log_dir`
+  也会写进程序目录——所以 `DY_DATA_ROOT` 要同时喂给 `storage.py` **和** `browser.py`，不只库路径。
 - 外壳：`app.isPackaged` 时算出数据根并传给内核 env。**根的选择就是安装版 / portable 版唯一的差异**：
   - 探测 exe 所在目录是否**可写**（试建一个临时子目录再删）；
   - 可写 → 用 `<exe 目录>\data`（portable 语义：配置跟着文件夹走）；
@@ -137,10 +168,13 @@ portable 版 <解压目录>\data\config.db                  若该目录可写 �
 ## 6. 关键技术细节（设计示意，非最终代码）
 
 **PyInstaller onedir 要点**（`packaging/douyin_kernel.spec`）
-- `exe(..., console=False)`，`COLLECT` 出 `_internal/`；
-- `datas` 收 `playwright/driver`（node + package）、`core`/`adapters` 里被反射导入的模块；
-- `hiddenimports`: `greenlet`、playwright 的 `_impl` 懒加载模块、rich 的 lexer；
-- 冻结检测用 `getattr(sys, "frozen", False)`，据此切换 `PROJECT_ROOT` 语义。
+- `exe(..., console=False)`，`COLLECT` 出 `_internal/`；M1 实测 **`--noconsole` 不破坏 stdout 管道**，
+  外壳的 READY 握手照旧能读到；
+- 收集依赖**只需** `--collect-all playwright`（含 `playwright/driver` 的 node + package）、
+  `--collect-all greenlet`、`--collect-all rich`——**不用手写 `datas` / `hiddenimports` 清单**
+  （M1 实测：一条都没写，导入链全通）。spec 文件仍值得存在，是为了固定这三个参数与入口；
+- 冻结检测用 `getattr(sys, "frozen", False)`，据此切换 `PROJECT_ROOT` 语义——
+  M1 实测确认不切就会把 `save_dir` / `log_dir` / `find_chromium()` 全指向 `_internal`。
 
 **electron-builder 骨架**（`electron-builder.yml`）
 ```yaml
@@ -187,13 +221,17 @@ const env = { ...process.env, PYTHONUTF8: "1",
 
 ## 7. 风险与升级路径
 
-- **Playwright 冻结**（M1）：最大不确定性。回退：M1 若 PyInstaller 卡死，改 **Nuitka**（编译成 C，
-  启动更快、误报更低，构建更慢）——决策表里"冻结成 exe"不变，只换冻结器。
+- ~~**Playwright 冻结**（M1）：最大不确定性~~ **已由 M1 实测排除**：`--collect-all playwright`
+  足够，node driver 与 Chromium 都能在冻结 exe 里起来，并完成真实下载。
+  Nuitka 回退方案保留但**不再预期会用到**。
 - **杀软误报**：未签名 + 打包 Python 易被启发式拦截。缓解：onedir、固定发布位、
   提交 VirusTotal 白名单、正式阶段上签名。
 - **SmartScreen**：未签名首下会弹蓝条，需给用户"仍要运行"图文指引（写进下载页）。
-- **体积**：Chromium 主导 ~280MB。若日后嫌大，§3 决策可回退到"复用系统 Edge"（改 `find_chromium`
-  走 `channel="msedge"`），省掉 browsers/。
+- **体积（M1 后按实测改写）**：解压后 **≈700MB+**——`browsers/` 实测 **390MB**、
+  冻结内核 **131MB**（其中 `_internal/playwright` 占 100MB，是随包的 node driver）、
+  Electron 载荷 ≈250MB。安装包估计 250–300MB，portable zip 只会更大且**不参与自动更新**。
+  若日后嫌大，§3 决策可回退到"复用系统 Edge"（改 `find_chromium` 走 `channel="msedge"`），
+  一次省掉整个 `browsers/`（390MB）——比在内核侧瘦身划算得多。
 - **签名升级**：内测 → 正式，推荐 **Azure Trusted Signing**（~$9.99/月，个人/OSS 友好），
   在 `electron-builder.yml` 的 `win.certificateStore` / signtool 接上即可，不动架构。
 - **portable 版专属**：
@@ -229,13 +267,14 @@ portable 版（`DouyinVideo-1.0.0-portable.zip`）
 
 ## 10. 工作量粗估
 
-- M1 内核冻结：**最重**，Playwright 坑点，1–3 天迭代；
-- M2 数据目录（含可写性判定与回落）：0.5–1 天；M3 外壳分叉：0.5 天；
+- ~~M1 内核冻结：**最重**，Playwright 坑点，1–3 天迭代~~  **已完成（2026-09-25）**：
+  半天出结论，且一次通过、没动用 Nuitka 回退方案。剩余估时里的最大不确定性已消除。
+- M2 数据目录（含可写性判定与回落）：0.5–1 天，**范围按 M1 实测略增**（要同时管 `browser.py` 的根）；
+  M3 外壳分叉：0.5 天（`--noconsole` 握手已验，省掉一次往返）；
 - M4 builder 出包 + portable zip：1 天；M5 发布 + 更新：0.5 天（含建远端）；
-- 合计约 **3.5–6.5 天**，风险集中在 M1。portable 只在 M2/M4 各加一小块，不动主干。
-- 建议先单做 M1 验证可行性，再决定是否全线推进。
+- 合计剩余约 **2.5–3 天**（原 3.5–6.5 天）。portable 只在 M2/M4 各加一小块，不动主干。
 
 ---
 
-**下一步**：方案已确认。开工从 **M1（PyInstaller 冻结内核 + 命令行验证）** 起——
-它是整条链的地基，也是唯一可能推翻整体方案的一步；M1 通了再往下推 M2–M5。
+**下一步**：**M1 已通过，方案的地基成立**（证据见 §5 M1）。接下来从 **M2（`DY_DATA_ROOT`
+与路径注入）** 起——M1 实测已经证明这一步不做，装出去的包会把 cookie 库和下载产物写进程序目录。
