@@ -60,6 +60,11 @@
    `remote-allow-origins` 过 Chromium 111+ 的 WebSocket 来源校验。
    **`find_chromium()` 与 `browsers/` 只服务 CLI（`app/main.py:311`）和
    `tools/diagnose_*` / `test_downloader`，这些都不进包。**
+   2026-09-25 顺势给这条仅 CLI 可达的路径加了回退：`browsers/` 没命中就找系统
+   Edge/Chrome（Playwright `channel`，`browser.py` 的 `system_browser_channel()`），
+   再没有才交给 Playwright registry。仓库里 `browsers/` 本就不存在，这下 CLI
+   也不需要先 `playwright install` 了。**与打包无关，不构成包内兜底**（§7 的
+   「接管失败无兜底」风险仍在）。
 4. **登录态的持有者是外壳，不是内核**：内嵌视图用独立分区 `partition: "persist:douyin"`
    （`main.js:301`），而 `connect_over_cdp` 接到的 Playwright 只看得见默认上下文
    （实测那边 0 条 cookie，真实分区 50 条含 `sessionid`）。所以登录态靠

@@ -74,6 +74,23 @@ class Runtime:
             pass
 
 
+def _browser_for_log(cdp_endpoint: Optional[str]) -> str:
+    """日志首屏「浏览器」一行的取值，按 ensure_ready 实际会走的那条路报。
+
+    直接调 find_chromium() 会在打包态误报「未找到」——那条路根本不会被走
+    （外壳传了 --cdp-port，内核接管 Electron 自带的 Chromium）。
+    """
+    if cdp_endpoint:
+        return f"接管外部实例（CDP {cdp_endpoint}）"
+    from adapters.browser import find_chromium, system_browser_channel
+
+    executable = find_chromium()
+    if executable:
+        return executable
+    channel = system_browser_channel()
+    return f"系统浏览器 {channel}" if channel else "未找到（回退 Playwright registry）"
+
+
 def build_runtime(
     db_path: Optional[str] = None,
     workers: Optional[int] = None,
@@ -157,9 +174,7 @@ def build_runtime(
 
     # 日志开头写清「这次跑的是什么、用什么配置」——排查时最先要看的就是这些
     try:
-        from adapters.browser import find_chromium
-
-        chromium = find_chromium() or "未找到"
+        chromium = _browser_for_log(cdp_endpoint)
     except Exception:  # noqa: BLE001
         chromium = "未知"
     log.write_header(

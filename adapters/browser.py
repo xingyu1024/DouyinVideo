@@ -6,8 +6,10 @@
 因此将来想换成 DrissionPage、Selenium 或纯接口抓取，只要再写一个适配器。
 
 相比旧代码的改进：
-- 浏览器路径基于 core.paths 的 APP_ROOT 解析，不依赖当前工作目录；
-  打包态找不到时，Playwright 会回落到自己的 registry（外壳注入 PLAYWRIGHT_BROWSERS_PATH）。
+- 自拉浏览器（仅 CLI 与诊断工具用）按三级回退找：项目内 `browsers/` → 系统
+  Edge/Chrome（Playwright channel）→ Playwright 自己的 registry。
+  **打包态不走这条路**：Electron 外壳无条件传 `--cdp-port`，内核总是接管它自带的
+  Chromium，所以包里不再放 `browsers/`（见打包设计稿 r2）。
 - cookie 读写交给注入的 cookie_store（当前是 ConfigDB），适配器不关心存到哪。
 - headless 变成可配置项（默认关闭，扫码登录需要可见窗口）。
 - 支持**接管已有浏览器**（cdp_endpoint）：UI 模式下 Electron 提供一个内嵌页面，
@@ -73,6 +75,39 @@ def find_chromium(root: Path = APP_ROOT) -> Optional[str]:
     return str(legacy) if legacy.exists() else None
 
 
+# 系统里现成的 Chromium 内核浏览器，顺序即优先级。
+# Edge 排前面：Windows 10/11 必带且删不掉，Chrome 得看用户装没装。
+_SYSTEM_BROWSERS = (
+    ("msedge", ("Microsoft/Edge/Application/msedge.exe",)),
+    ("chrome", ("Google/Chrome/Application/chrome.exe",
+                "Google/Chrome SxS/Application/chrome.exe")),
+)
+
+
+def system_browser_channel(roots: Optional[List[str]] = None) -> Optional[str]:
+    """在系统标准安装位里找 Edge / Chrome，返回 Playwright 的 channel 名。
+
+    channel 让 Playwright 直接驱动厂商装好的浏览器，不必 `playwright install`，
+    也不必往仓库里放那几百 MB 的 browsers/。
+
+    只查 Program Files 系列与用户 LOCALAPPDATA，**故意不去翻 PATH**：
+    WindowsApps 里的 python.exe / chrome.exe 是「应用执行别名」存根，
+    执行了不启动程序而是弹微软商店（findPython 那边踩过同一个坑）。
+    """
+    if roots is None:
+        roots = [
+            os.environ.get("PROGRAMFILES", r"C:\Program Files"),
+            os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)"),
+            os.environ.get("LOCALAPPDATA", ""),
+        ]
+    for channel, rel_paths in _SYSTEM_BROWSERS:
+        for rel in rel_paths:
+            for root in roots:
+                if root and os.path.isfile(os.path.join(root, rel)):
+                    return channel
+    return None
+
+
 class PlaywrightBrowser(BrowserPort):
     """Playwright 浏览器封装，进程内复用同一个实例。"""
 
@@ -130,19 +165,27 @@ class PlaywrightBrowser(BrowserPort):
         self._bootstrap()
 
     def _launch_own(self) -> None:
-        """原来的方式：自己拉起一个 Chromium。"""
+        """自己拉起一个浏览器：内置 Chromium → 系统 Edge/Chrome → Playwright registry。
+
+        打包态不走这里——外壳无条件传 --cdp-port，内核总是接管 Electron 自带的
+        Chromium（见 _attach_remote 与打包设计稿 r2）。这条路径服务的是 CLI 与诊断工具。
+        """
         self.ctx.state("starting", "初始化浏览器")
         self.playwright = sync_playwright().start()
 
         executable_path = find_chromium()
+        channel = None if executable_path else system_browser_channel()
         if executable_path:
             self.ctx.log(f"使用浏览器：{executable_path}")
+        elif channel:
+            self.ctx.log(f"未找到内置 Chromium，改用系统浏览器：{channel}")
         else:
-            self.ctx.log("未找到内置 Chromium，回退到 Playwright 默认路径", "warn")
+            self.ctx.log("内置与系统浏览器都没有，回退到 Playwright 默认 registry", "warn")
 
         self.browser = self.playwright.chromium.launch(
             headless=self._headless,
             executable_path=executable_path,
+            channel=channel,
             args=["--disable-blink-features=AutomationControlled"],
         )
 

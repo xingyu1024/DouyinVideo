@@ -54,7 +54,9 @@ python main.py set thread_count 8                # 持久化改设置
 
 - **Python ≥ 3.11**（仓库 `.venv` 是 3.14），依赖 `playwright` + `rich`，用 uv 管理（`pyproject.toml` / `uv.lock`）
 - **Node.js + yarn**：`ui/` 依赖只认 `yarn.lock`，不要引入 npm 锁文件
-- **Playwright Chromium 装在项目内**：`$Env:PLAYWRIGHT_BROWSERS_PATH = "$PWD\browsers"`
+- **浏览器**：`yarn start` 用 Electron 自带的那份，什么都不用装；**只有 CLI 与诊断工具**要自己开
+  浏览器，按「项目内 `browsers/` → 系统 Edge/Chrome → Playwright registry」三级回退找
+  （Windows 必带 Edge，所以通常直接可用；想用第 1、3 级才需 `$Env:PLAYWRIGHT_BROWSERS_PATH = "$PWD\browsers"`）
 - Git Bash / PowerShell 均可；**采集过程中浏览器窗口不能最小化**
 
 > 当前从源码运行，**未配置安装包工具链**（没有 electron-builder 之类），交付即拉仓库 + `yarn start`。
@@ -85,7 +87,7 @@ unset ELECTRON_RUN_AS_NODE          # Git Bash
 
 ## 测试
 
-14 个套件、共 **705 项**，全部离线可跑（下载 / 服务端测试起本地 HTTP，e2e 真起 Electron）：
+15 个套件、共 **728 项**，全部离线可跑（下载 / 服务端测试起本地 HTTP，e2e 真起 Electron）：
 
 ```bash
 python tools/test_storage.py         #  77   配置库
@@ -99,6 +101,7 @@ python tools/test_server.py          # 159   内核 REST 接口
 python tools/test_cli.py             #  11   命令行参数拼装
 python tools/test_logging.py         #  29   日志系统
 python tools/test_paths.py           #  17   路径锚点：APP_ROOT / DATA_ROOT 各形态
+python tools/test_browser.py         #  23   浏览器适配器：三级回退选哪个 + 日志怎么报
 python tools/test_protocol_guard.py  #  13   架构边界：core 不许依赖 adapters
 python tools/test_ui_style.py        #  19   样式守卫：禁色值字面量 / 对比度
 python tools/test_ui_e2e.py          #  85   界面端到端（真起 Electron）
