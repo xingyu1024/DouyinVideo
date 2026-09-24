@@ -1,0 +1,212 @@
+# -*- coding: utf-8 -*-
+"""
+多线程下载池。
+
+原先每个作品串行 requests.get 下载，几十条作品要等很久。这里把「下载」
+从业务流程里剥出来：服务层只负责产出 DownloadJob，并发、重试、进度上报、
+统计、取消都由本模块负责。
+
+并发槽位（slot）是固定的 0..workers-1，观察者据此把进度显示在同一行上，
+避免并发时进度条数量无限增长。
+"""
+
+from __future__ import annotations
+
+import queue
+import threading
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, field
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
+
+from .cancel import CancelledError, CancellationToken
+from .domain import DownloadJob, DownloadResult, TaskStats
+from .ports import (
+    CancellationTokenPort,
+    DownloadObserver,
+    FetcherPort,
+    NullObserver,
+    TaskContext,
+)
+
+
+# 并发上限：数据库层也会限制，这里再兜一次底（防止外部直接传入异常值）
+MAX_WORKERS = 32
+
+
+@dataclass
+class PoolConfig:
+    """下载池参数，全部来自数据库设置。"""
+
+    workers: int = 4
+    timeout: int = 60
+    retries: int = 3
+    chunk_size: int = 64 * 1024
+    min_file_size: int = 1024
+    skip_existing: bool = True
+
+    @classmethod
+    def from_settings(cls, settings: Mapping[str, Any]) -> "PoolConfig":
+        def get(key: str, default: Any) -> Any:
+            return settings.get(key, default)
+
+        return cls(
+            workers=min(MAX_WORKERS, max(1, int(get("thread_count", 4) or 4))),
+            timeout=max(5, int(get("request_timeout", 60) or 60)),
+            retries=max(0, int(get("retry_count", 3) or 0)),
+            chunk_size=max(1024, int(get("chunk_size_kb", 64) or 64) * 1024),
+            min_file_size=max(0, int(get("min_file_size_kb", 1) or 0) * 1024),
+            skip_existing=bool(int(get("skip_existing", 1) or 0)),
+        )
+
+
+class DownloadPool:
+    """固定并发的下载池。"""
+
+    def __init__(
+        self,
+        fetcher: FetcherPort,
+        context: Optional[TaskContext] = None,
+        config: Optional[PoolConfig] = None,
+        observer: Optional[DownloadObserver] = None,
+        token: Optional[CancellationTokenPort] = None,
+    ) -> None:
+        self.fetcher = fetcher
+        self.ctx = context
+        self.config = config or PoolConfig()
+        self.observer = observer or NullObserver()
+        self.token = token or CancellationToken()
+
+        self.stats = TaskStats()
+        self._slots: "queue.Queue[int]" = queue.Queue()
+        for i in range(self.config.workers):
+            self._slots.put(i)
+        self._executor = ThreadPoolExecutor(
+            max_workers=self.config.workers, thread_name_prefix="dl"
+        )
+        self._lock = threading.Lock()
+        self._pending: List[Future] = []
+        self._closed = False
+
+    # ---------- 提交与执行 ----------
+
+    def submit(self, job: DownloadJob) -> Future:
+        """异步提交一个任务，返回 Future。可用 wait() 等待。"""
+        if self._closed:
+            raise RuntimeError("下载池已关闭")
+        future = self._executor.submit(self._run_one, job)
+        with self._lock:
+            self._pending.append(future)
+        return future
+
+    def submit_many(self, jobs: Iterable[DownloadJob]) -> List[Future]:
+        return [self.submit(job) for job in jobs]
+
+    def run(self, jobs: Sequence[DownloadJob], message: str = "") -> List[DownloadResult]:
+        """提交一批任务并阻塞等待全部完成。按批使用，便于控制内存与滚动节奏。"""
+        jobs = [j for j in jobs if j and j.url]
+        if not jobs:
+            return []
+        total = len(jobs)
+        results: List[DownloadResult] = []
+        futures = self.submit_many(jobs)
+        for index, future in enumerate(as_completed(futures), start=1):
+            try:
+                results.append(future.result())
+            except CancelledError:
+                break
+            except Exception as exc:  # 单个任务异常不影响整批
+                results.append(DownloadResult(job=jobs[0], ok=False, error=str(exc)))
+            if self.ctx:
+                self.ctx.progress(index, total, message)
+        with self._lock:
+            self._pending = [f for f in self._pending if not f.done()]
+        return results
+
+    def wait(self) -> List[DownloadResult]:
+        """等待此前提交的所有任务完成。"""
+        with self._lock:
+            futures = list(self._pending)
+        results = []
+        for future in as_completed(futures):
+            try:
+                results.append(future.result())
+            except Exception as exc:
+                results.append(DownloadResult(job=DownloadJob(url="", dest=""), error=str(exc)))
+        with self._lock:
+            self._pending = [f for f in self._pending if not f.done()]
+        return results
+
+    def _run_one(self, job: DownloadJob) -> DownloadResult:
+        """工作线程入口：取槽位 → 下载 → 归还槽位 → 记统计。"""
+        if self.token.is_cancelled():
+            result = DownloadResult(job=job, ok=False, error="已取消")
+            self._record(result)
+            return result
+
+        slot = self._slots.get()
+        try:
+            result = self.fetcher.download(job, self.observer, slot, self.token)
+        except CancelledError as exc:
+            result = DownloadResult(job=job, ok=False, error=str(exc))
+        except Exception as exc:
+            result = DownloadResult(job=job, ok=False, error=str(exc))
+        finally:
+            self._slots.put(slot)
+
+        self._record(result)
+        return result
+
+    def _record(self, result: DownloadResult) -> None:
+        with self._lock:
+            self.stats.total += 1
+            if result.skipped:
+                self.stats.skipped += 1
+            elif result.ok:
+                self.stats.success += 1
+                self.stats.bytes += result.size
+            else:
+                self.stats.failed += 1
+        if self.ctx:
+            if result.skipped:
+                self.ctx.log(f"{result.job.title} 已存在，跳过", "info")
+            elif result.ok:
+                self.ctx.log(f"{result.job.title} 下载完成", "success")
+            else:
+                self.ctx.log(f"{result.job.title} 下载失败：{result.error}", "error")
+            self.ctx.stats(**self.stats.as_dict())
+
+    # ---------- 生命周期 ----------
+
+    def shutdown(self, wait: bool = True) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._executor.shutdown(wait=wait)
+
+    def __enter__(self) -> "DownloadPool":
+        return self
+
+    def __exit__(self, *exc_info: Any) -> None:
+        self.shutdown(wait=True)
+
+
+@dataclass
+class BatchOutcome:
+    """一批下载的结果汇总，供服务层判断是否继续滚动。"""
+
+    results: List[DownloadResult] = field(default_factory=list)
+    # 因命中下载记录而整批跳过的作品数（作品粒度，不对应具体的文件结果）。
+    # 快速下载要靠它判断「最近的都下过了」，否则全部命中记录时不会停。
+    record_skipped: int = 0
+
+    @property
+    def any_skipped(self) -> bool:
+        return bool(self.record_skipped) or any(r.skipped for r in self.results)
+
+    @property
+    def failed(self) -> List[DownloadResult]:
+        return [r for r in self.results if not r.ok and not r.skipped]
+
+    @property
+    def ok_count(self) -> int:
+        return sum(1 for r in self.results if r.ok)

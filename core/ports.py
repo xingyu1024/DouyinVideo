@@ -1,0 +1,317 @@
+# -*- coding: utf-8 -*-
+"""
+端口（抽象接口）。
+
+核心层只依赖这些抽象：不 import flet / rich / playwright / requests。
+换 UI 框架、换浏览器引擎、换网络库，只要实现同样的端口即可。
+"""
+
+from __future__ import annotations
+
+import abc
+from typing import Any, Callable, Dict, List, Optional, Sequence
+
+from .domain import DownloadJob, DownloadResult
+
+
+# ---------------- 任务上下文：日志 / 状态 / 进度 / 统计 / 交互 ----------------
+
+
+class TaskContext(abc.ABC):
+    """服务层与外界沟通的唯一通道（替代原先散落的 86 处 print）。"""
+
+    # ---- 日志 ----
+    @abc.abstractmethod
+    def log(self, message: str, level: str = "info") -> None:
+        """level: info / warn / error / success"""
+
+    # ---- 状态 ----
+    @abc.abstractmethod
+    def state(self, state: str, detail: str = "") -> None:
+        """state: idle / starting / waiting_login / collecting / downloading /
+        paused / finished / failed"""
+
+    # ---- 整体进度（第 N 个 / 共 M 个，非字节级）----
+    @abc.abstractmethod
+    def progress(self, completed: int, total: int = 0, message: str = "") -> None:
+        ...
+
+    # ---- 统计 ----
+    @abc.abstractmethod
+    def stats(self, **kwargs: Any) -> None:
+        ...
+
+    # ---- 交互 ----
+    @abc.abstractmethod
+    def ask(self, prompt: str) -> str:
+        """向用户索取一段文本（终端 input / UI 输入框）。"""
+
+    @abc.abstractmethod
+    def is_stopped(self) -> bool:
+        """用户是否请求停止。"""
+
+
+class NullContext(TaskContext):
+    """什么都不做的实现，用于测试与「静默模式」。"""
+
+    def log(self, message: str, level: str = "info") -> None:
+        pass
+
+    def state(self, state: str, detail: str = "") -> None:
+        pass
+
+    def progress(self, completed: int, total: int = 0, message: str = "") -> None:
+        pass
+
+    def stats(self, **kwargs: Any) -> None:
+        pass
+
+    def ask(self, prompt: str) -> str:
+        return ""
+
+    def is_stopped(self) -> bool:
+        return False
+
+
+class CallbackContext(TaskContext):
+    """把回调塞进去即可用的轻量实现，便于测试与 UI 快速接线。"""
+
+    def __init__(
+        self,
+        on_log: Optional[Callable[[str, str], None]] = None,
+        on_state: Optional[Callable[[str, str], None]] = None,
+        on_progress: Optional[Callable[[int, int, str], None]] = None,
+        on_stats: Optional[Callable[[Dict[str, Any]], None]] = None,
+        on_ask: Optional[Callable[[str], str]] = None,
+        is_stopped: Optional[Callable[[], bool]] = None,
+    ) -> None:
+        self._on_log = on_log
+        self._on_state = on_state
+        self._on_progress = on_progress
+        self._on_stats = on_stats
+        self._on_ask = on_ask
+        self._is_stopped = is_stopped
+
+    def log(self, message: str, level: str = "info") -> None:
+        if self._on_log:
+            self._on_log(message, level)
+
+    def state(self, state: str, detail: str = "") -> None:
+        if self._on_state:
+            self._on_state(state, detail)
+
+    def progress(self, completed: int, total: int = 0, message: str = "") -> None:
+        if self._on_progress:
+            self._on_progress(completed, total, message)
+
+    def stats(self, **kwargs: Any) -> None:
+        if self._on_stats:
+            self._on_stats(kwargs)
+
+    def ask(self, prompt: str) -> str:
+        return self._on_ask(prompt) if self._on_ask else ""
+
+    def is_stopped(self) -> bool:
+        return bool(self._is_stopped and self._is_stopped())
+
+
+class MulticastContext(TaskContext):
+    """同时喂给多个上下文：例如「终端输出 + 事件总线」，未来加 UI 只要多挂一个。"""
+
+    def __init__(self, *contexts: TaskContext) -> None:
+        self.contexts: List[TaskContext] = list(contexts)
+
+    def add(self, context: TaskContext) -> "MulticastContext":
+        self.contexts.append(context)
+        return self
+
+    def log(self, message: str, level: str = "info") -> None:
+        for ctx in self.contexts:
+            ctx.log(message, level)
+
+    def state(self, state: str, detail: str = "") -> None:
+        for ctx in self.contexts:
+            ctx.state(state, detail)
+
+    def progress(self, completed: int, total: int = 0, message: str = "") -> None:
+        for ctx in self.contexts:
+            ctx.progress(completed, total, message)
+
+    def stats(self, **kwargs: Any) -> None:
+        for ctx in self.contexts:
+            ctx.stats(**kwargs)
+
+    def ask(self, prompt: str) -> str:
+        for ctx in self.contexts:
+            text = ctx.ask(prompt)
+            if text:
+                return text
+        return ""
+
+    def is_stopped(self) -> bool:
+        return any(ctx.is_stopped() for ctx in self.contexts)
+
+
+# ---------------- 下载进度观察者 ----------------
+
+
+class DownloadObserver(abc.ABC):
+    """字节级下载进度。slot 是并发槽位下标（0..workers-1），用于固定显示行。"""
+
+    @abc.abstractmethod
+    def on_start(self, slot: int, job: DownloadJob, total: int) -> None:
+        ...
+
+    @abc.abstractmethod
+    def on_progress(self, slot: int, delta: int) -> None:
+        ...
+
+    @abc.abstractmethod
+    def on_finish(self, slot: int, result: DownloadResult) -> None:
+        ...
+
+
+class NullObserver(DownloadObserver):
+    def on_start(self, slot: int, job: DownloadJob, total: int) -> None:
+        pass
+
+    def on_progress(self, slot: int, delta: int) -> None:
+        pass
+
+    def on_finish(self, slot: int, result: DownloadResult) -> None:
+        pass
+
+
+class MulticastObserver(DownloadObserver):
+    """把下载进度同时喂给多个观察者（终端进度条 + 事件总线 + 未来的 UI）。"""
+
+    def __init__(self, *observers: DownloadObserver) -> None:
+        self.observers: List[DownloadObserver] = list(observers)
+
+    def add(self, observer: DownloadObserver) -> "MulticastObserver":
+        self.observers.append(observer)
+        return self
+
+    def on_start(self, slot: int, job: DownloadJob, total: int) -> None:
+        for observer in self.observers:
+            observer.on_start(slot, job, total)
+
+    def on_progress(self, slot: int, delta: int) -> None:
+        for observer in self.observers:
+            observer.on_progress(slot, delta)
+
+    def on_finish(self, slot: int, result: DownloadResult) -> None:
+        for observer in self.observers:
+            observer.on_finish(slot, result)
+
+
+# ---------------- 取消令牌 ----------------
+
+
+class CancellationTokenPort(abc.ABC):
+    """停止信号。原先 demo.py 里有 stopFlag 字段但从未使用，这里正式接上。"""
+
+    @abc.abstractmethod
+    def is_cancelled(self) -> bool:
+        ...
+
+    @abc.abstractmethod
+    def cancel(self) -> None:
+        ...
+
+    @abc.abstractmethod
+    def reset(self) -> None:
+        ...
+
+
+# ---------------- 浏览器 ----------------
+
+
+class BrowserPort(abc.ABC):
+    """浏览器能力抽象：Playwright 只是当前的一种实现。"""
+
+    @abc.abstractmethod
+    def ensure_ready(self) -> None:
+        """首次调用时启动浏览器、注入 cookie、完成登录检测。"""
+
+    @abc.abstractmethod
+    def goto(self, url: str, wait_keyword: str = "抖音", timeout: int = 30) -> None:
+        ...
+
+    @abc.abstractmethod
+    def current_url(self) -> str:
+        ...
+
+    @abc.abstractmethod
+    def front_page_data(self) -> Optional[Dict[str, Any]]:
+        """解析首页 SSR 数据（作者信息等）。"""
+
+    @abc.abstractmethod
+    def refresh_cookies(self) -> int:
+        """把当前会话 cookie 写回配置库，返回条数。"""
+
+    @abc.abstractmethod
+    def take_responses(self, url_contains: str) -> List[Dict[str, Any]]:
+        """取出并清空已捕获的接口响应（已解析成 dict）。"""
+
+    @abc.abstractmethod
+    def scroll(self, wait_seconds: int = 5) -> None:
+        """滚动页面触发下一批数据。"""
+
+    @abc.abstractmethod
+    def home(self) -> None:
+        """回到空白页，一次任务结束后调用。"""
+
+    @abc.abstractmethod
+    def close(self) -> None:
+        ...
+
+
+# ---------------- 网络 ----------------
+
+
+class FetcherPort(abc.ABC):
+    """文件下载能力抽象。"""
+
+    @abc.abstractmethod
+    def set_headers(self, headers: Dict[str, str]) -> None:
+        """更新请求头（cookie 每次任务开始时会刷新）。"""
+
+    @abc.abstractmethod
+    def configure(
+        self,
+        timeout: Optional[int] = None,
+        retries: Optional[int] = None,
+        chunk_size: Optional[int] = None,
+        skip_existing: Optional[bool] = None,
+    ) -> None:
+        """更新下载参数（都来自数据库设置，省略的项保持不变）。"""
+
+    @abc.abstractmethod
+    def download(
+        self,
+        job: DownloadJob,
+        observer: Optional[DownloadObserver] = None,
+        slot: int = 0,
+        token: Optional[CancellationTokenPort] = None,
+    ) -> DownloadResult:
+        ...
+
+    @abc.abstractmethod
+    def fetch_json(self, url: str, headers: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+        """请求接口并返回 dict（合集列表用）。"""
+
+
+__all__ = [
+    "TaskContext",
+    "NullContext",
+    "CallbackContext",
+    "MulticastContext",
+    "DownloadObserver",
+    "NullObserver",
+    "MulticastObserver",
+    "CancellationTokenPort",
+    "BrowserPort",
+    "FetcherPort",
+    "Sequence",
+]

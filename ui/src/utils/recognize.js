@@ -1,0 +1,140 @@
+/**
+ * 链接识别（`core/url_parser.py` 的界面侧对应实现）。
+ *
+ * 为什么要在前端再实现一遍：拍下粘贴的瞬间就要给出反馈，等内核返回
+ * 会有明显延迟。这里的判断是纯字符匹配、零网络开销；短链的展开再异步
+ * 交给 `POST /api/resolve` 补一次，结果不一致时以后端为准。
+ */
+
+export const KIND_LABEL = {
+  short: "短链（需跳转识别）",
+  home: "整页主页",
+  like: "喜欢列表",
+  collection: "作品合集",
+  favorite: "我的收藏",
+  video: "单条作品",
+  unknown: "未识别",
+};
+
+/** 链接类型 → 内核任务模式。 */
+export const KIND_MODE = {
+  home: "home",
+  like: "like",
+  collection: "collection",
+  favorite: "favorite",
+  video: "single",
+};
+
+/** 主按钮文案跟着识别结果变，不额外增加控件。 */
+export const KIND_ACTION = {
+  home: "下载整页",
+  like: "下载喜欢",
+  collection: "下载合集",
+  favorite: "下载收藏",
+  video: "开始下载",
+  short: "开始下载",
+};
+
+const URL_BODY = "A-Za-z0-9\\-._~:/?#\\[\\]@!$&'()*+,;=%";
+const SCHEME_RE = new RegExp(`https?://[${URL_BODY}]+`, "g");
+const BARE_RE = new RegExp(
+  `(?:^|[^A-Za-z0-9.\\-])((?:www\\.)?(?:v\\.)?douyin\\.com/[${URL_BODY}]*)`,
+  "g"
+);
+const TAIL_PUNCT = ".,;:!?'\"、。，；：！？）)】]}";
+
+export function cleanUrl(raw) {
+  let url = String(raw || "").trim();
+  while (url && TAIL_PUNCT.includes(url[url.length - 1])) url = url.slice(0, -1);
+  if (url && !/^https?:\/\//i.test(url)) url = `https://${url.replace(/^\/+/, "")}`;
+  return url;
+}
+
+export function extractUrls(text) {
+  const source = String(text || "");
+  if (!source) return [];
+  const found = source.match(SCHEME_RE) || [];
+  const stripped = source.replace(SCHEME_RE, " ");
+  for (const match of stripped.matchAll(BARE_RE)) {
+    if (match[1]) found.push(match[1]);
+  }
+  const result = [];
+  const seen = new Set();
+  for (const raw of found) {
+    const url = cleanUrl(raw);
+    if (!url || seen.has(url)) continue;
+    seen.add(url);
+    result.push(url);
+  }
+  return result;
+}
+
+export function classify(raw) {
+  const url = String(raw || "");
+  if (!url) return "unknown";
+  let parsed;
+  try {
+    parsed = new URL(/:\/\//.test(url) ? url : `https://${url}`);
+  } catch {
+    return "unknown";
+  }
+  const host = (parsed.hostname || "").toLowerCase();
+  const path = parsed.pathname || "/";
+  const tab = (parsed.searchParams.get("showTab") || "").toLowerCase();
+
+  if (host.endsWith("v.douyin.com")) return "short";
+
+  // 老分享域：短链展开后就是这种形式，用户也可能直接粘它。
+  // 路径是 /share/user/… 而不是 /user/… ，漏掉就认不出主页。
+  if (host.endsWith("iesdouyin.com")) {
+    if (path.startsWith("/share/user/") || path.startsWith("/user/")) {
+      if (tab === "like") return "like";
+      if (tab.includes("favorite")) return "favorite";
+      return "home";
+    }
+    if (path.startsWith("/share/video/")
+      || path.startsWith("/share/slide/")
+      || path.startsWith("/share/note/")) return "video";
+    if (path.startsWith("/share/mix/") || path.startsWith("/share/collection/")) {
+      return "collection";
+    }
+    if (parsed.searchParams.get("sec_uid")) return "home";
+    return "unknown";
+  }
+
+  if (path.startsWith("/user/self")) return "favorite";
+  if (path.startsWith("/user/")) {
+    if (tab === "like") return "like";
+    if (tab.includes("favorite")) return "favorite";
+    return "home";
+  }
+  if (path.startsWith("/collection/") || path.startsWith("/mix/")) return "collection";
+  if (path.startsWith("/video/") || path.startsWith("/note/") || path.startsWith("/slide/")) {
+    return "video";
+  }
+  return "unknown";
+}
+
+/**
+ * 识别一段粘贴内容。
+ * 返回 { ok, url, kind, label, mode, action, editable }。
+ * editable=false 表示这类任务不需要链接（收藏），按钮直接可点。
+ */
+export function recognize(text) {
+  const source = String(text || "").trim();
+  if (!source) {
+    return { ok: false, url: "", kind: "", label: "", mode: "", action: "开始下载", empty: true };
+  }
+  const urls = extractUrls(source);
+  const url = urls[0] || cleanUrl(source);
+  const kind = classify(url);
+  return {
+    ok: kind !== "unknown",
+    url,
+    kind,
+    label: KIND_LABEL[kind] || KIND_LABEL.unknown,
+    mode: KIND_MODE[kind] || "",
+    action: KIND_ACTION[kind] || "开始下载",
+    raw: source,
+  };
+}

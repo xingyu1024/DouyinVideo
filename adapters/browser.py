@@ -1,0 +1,455 @@
+# -*- coding: utf-8 -*-
+"""
+浏览器适配器：Playwright 实现 BrowserPort。
+
+业务代码（core/services）只认识 BrowserPort 里那几个方法，
+因此将来想换成 DrissionPage、Selenium 或纯接口抓取，只要再写一个适配器。
+
+相比旧代码的改进：
+- 浏览器路径基于项目根目录解析，不再依赖当前工作目录（打包后也不会失效）。
+- cookie 读写交给注入的 cookie_store（当前是 ConfigDB），适配器不关心存到哪。
+- headless 变成可配置项（默认关闭，扫码登录需要可见窗口）。
+- 支持**接管已有浏览器**（cdp_endpoint）：UI 模式下 Electron 提供一个内嵌页面，
+  由本适配器 connect_over_cdp 接管。此时 close() 只断开连接，绝不关闭对方的浏览器。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+import urllib.parse
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from core.ports import BrowserPort, NullContext, TaskContext
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+# Electron 的内嵌浏览器视图会先加载一个带这个标记的本地页面，
+# 本适配器据此从 /json/list 的众多 target 里认出它（UI 窗口本身也在列表里）。
+BROWSER_VIEW_MARKER = "__browser_view"
+
+try:  # 延迟到使用时再报缺失，方便单元测试导入本模块
+    from playwright.sync_api import (
+        Error as PlaywrightError,
+        TimeoutError as PlaywrightTimeoutError,
+        sync_playwright,
+    )
+except ImportError:  # pragma: no cover
+    sync_playwright = None
+
+    class PlaywrightError(Exception):  # type: ignore[no-redef]
+        pass
+
+    class PlaywrightTimeoutError(PlaywrightError):  # type: ignore[no-redef]
+        pass
+
+
+def strip_proxy_env() -> List[str]:
+    """清掉进程里的代理变量，返回被清掉的键名。
+
+    POC 实测踩到的坑：环境里有 HTTP_PROXY 时，Playwright 抓 /json/version 会走代理，
+    返回里的 webSocketDebuggerUrl 被改写成代理端口，表现为连到一个陌生端口后
+    socket hang up。接管本地浏览器之前必须调用它。
+    """
+    removed = []
+    for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+                "http_proxy", "https_proxy", "all_proxy"):
+        if os.environ.pop(key, None) is not None:
+            removed.append(key)
+    os.environ["NO_PROXY"] = "*"
+    os.environ["no_proxy"] = "*"
+    return removed
+
+
+def find_chromium(root: Path = PROJECT_ROOT) -> Optional[str]:
+    """在 browsers/ 下找 chromium 可执行文件，取版本号最大的一个。"""
+    candidates = sorted((root / "browsers").glob("chromium-*/chrome-win64/chrome.exe"))
+    if candidates:
+        return str(candidates[-1])
+    legacy = root / "Chrome" / "chrome.exe"
+    return str(legacy) if legacy.exists() else None
+
+
+class PlaywrightBrowser(BrowserPort):
+    """Playwright 浏览器封装，进程内复用同一个实例。"""
+
+    def __init__(
+        self,
+        settings: Optional[Dict[str, Any]] = None,
+        cookie_store: Any = None,
+        context: Optional[TaskContext] = None,
+        headless: Optional[bool] = None,
+        cdp_endpoint: Optional[str] = None,
+        attach_marker: str = "",
+    ) -> None:
+        self.settings = dict(settings or {})
+        self.store = cookie_store
+        self.ctx = context or NullContext()
+        self._headless = bool(headless) if headless is not None else bool(
+            int(self.settings.get("headless", 0) or 0)
+        )
+        # 接管模式：浏览器由外部（Electron）持有，本类只连线
+        self._cdp_endpoint = cdp_endpoint or ""
+        self._attach_marker = attach_marker or BROWSER_VIEW_MARKER
+        self._attached = False
+
+        self.playwright = None
+        self.browser = None
+        self.context = None
+        self.page = None
+        self._responses: List[Any] = []
+
+    @property
+    def is_attached(self) -> bool:
+        """True 表示浏览器是别人的，close 时不能真关。"""
+        return self._attached
+
+    def set_cdp_endpoint(self, endpoint: str) -> None:
+        """切换到接管模式。只能在 ensure_ready 之前调用。"""
+        if self.browser is not None:
+            raise RuntimeError("浏览器已就绪，不能再切换接管目标")
+        self._cdp_endpoint = endpoint or ""
+
+    # ---------- 生命周期 ----------
+
+    def ensure_ready(self) -> None:
+        if self.browser is not None:
+            return
+        if sync_playwright is None:
+            raise RuntimeError("未安装 playwright，请先 pip install playwright")
+
+        if self._cdp_endpoint:
+            self._attach_remote()
+        else:
+            self._launch_own()
+
+        self.page.on("response", self._on_response)
+        self._bootstrap()
+
+    def _launch_own(self) -> None:
+        """原来的方式：自己拉起一个 Chromium。"""
+        self.ctx.state("starting", "初始化浏览器")
+        self.playwright = sync_playwright().start()
+
+        executable_path = find_chromium()
+        if executable_path:
+            self.ctx.log(f"使用浏览器：{executable_path}")
+        else:
+            self.ctx.log("未找到内置 Chromium，回退到 Playwright 默认路径", "warn")
+
+        self.browser = self.playwright.chromium.launch(
+            headless=self._headless,
+            executable_path=executable_path,
+            args=["--disable-blink-features=AutomationControlled"],
+        )
+
+        user_agent = (self.settings.get("user_agent")
+                      or "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                         "(KHTML, like Gecko) Chrome/108.0.0.0 Safari/537.36")
+        self.context = self.browser.new_context(
+            user_agent=user_agent,
+            viewport={"width": 1280, "height": 800},
+        )
+        strip_proxy_env()  # 即便独立启动，后续也可能受益；保险起见统一清理
+
+        cookies = self._load_cookies()
+        if cookies:
+            try:
+                self.context.add_cookies(cookies)
+                self.ctx.log(f"已加载 {len(cookies)} 条 cookie，尝试免登录", "success")
+            except Exception as exc:
+                self.ctx.log(f"cookie 加载失败：{exc}", "warn")
+        else:
+            self.ctx.state("waiting_login", "请在浏览器窗口中扫码登录")
+
+        self.page = self.context.new_page()
+        self.page.add_init_script(
+            "Object.defineProperty(navigator, 'webdriver', { get: () => undefined });"
+        )
+
+    def _attach_remote(self) -> None:
+        """接管 Electron 内的浏览器视图。
+
+        难点是「认出哪个页面」：Electron 一旦开了 remote-debugging-port，
+        UI 主窗口和其它窗口都会出现在 target 列表里。约定扮演浏览器视图的那个页面
+        先加载含有标记的本地 URL（见 server 的 /__browser_view），这里按它筛选。
+        """
+        self.ctx.state("starting", "连接内嵌浏览器")
+        cleared = strip_proxy_env()
+        if cleared:
+            self.ctx.log(f"已临时清理代理变量：{', '.join(cleared)}")
+
+        self.playwright = sync_playwright().start()
+        try:
+            self.browser = self.playwright.chromium.connect_over_cdp(
+                self._cdp_endpoint, timeout=45000
+            )
+        except Exception as exc:  # noqa: BLE001
+            self.ctx.log(f"连接内嵌浏览器失败：{exc}", "error")
+            raise RuntimeError(
+                f"无法连接到 {self._cdp_endpoint}，请确认 Electron 已带上 "
+                "remote-debugging-port 与 remote-allow-origins 开关"
+            ) from exc
+
+        pages: List[Any] = []
+        for context in self.browser.contexts:
+            pages.extend(context.pages)
+        target = None
+        for page in pages:
+            if self._attach_marker in (page.url or ""):
+                target = page
+                break
+        if target is None:
+            urls = ", ".join((p.url or "(空)")[:60] for p in pages[:5]) or "无"
+            raise RuntimeError(
+                f"内嵌浏览器里没有找到标记为「{self._attach_marker}」的页面"
+                f"（共 {len(pages)} 个页面：{urls}）"
+            )
+
+        self.page = target
+        self.context = target.context
+        self._attached = True
+        self.ctx.log(f"已接管内嵌浏览器视图：{target.url[:60]}", "success")
+
+        # attach 模式下页面已经存在，补一次 cookie 让 UI 里的登录态与配置库对齐
+        cookies = self._load_cookies()
+        if cookies:
+            try:
+                self.context.add_cookies(cookies)
+                self.ctx.log(f"已加载 {len(cookies)} 条 cookie", "success")
+            except Exception as exc:
+                self.ctx.log(f"cookie 加载失败：{exc}", "warn")
+        else:
+            self.ctx.state("waiting_login", "请在右侧浏览器里扫码登录")
+
+    def _bootstrap(self) -> None:
+        """打开个人页完成登录检测，然后停留到空白页等待任务。"""
+        try:
+            # 每一步都用 _safe_goto：抖音页面里的 JS 跳转很常见，
+            # 用裸 goto 的话任何一次跳转都会把整个接管流程打断。
+            self._safe_goto("https://www.douyin.com/user/self", timeout=45)
+            time.sleep(2)
+            if not self._load_cookies():
+                self.ctx.log("请在 60 秒内完成扫码登录与人机验证", "warn")
+                try:
+                    self.page.wait_for_function(
+                        "document.title.includes('- 抖音')", timeout=60000
+                    )
+                except PlaywrightTimeoutError:
+                    raise TimeoutError("登录或人机校验超时，请重试")
+
+            init_url = (self.settings.get("init_url") or "").strip()
+            if init_url:
+                self._safe_goto(init_url, timeout=60)
+                time.sleep(2)
+                try:
+                    self.page.wait_for_function(
+                        "document.title.includes('- 抖音')", timeout=60000
+                    )
+                except PlaywrightTimeoutError:
+                    self.ctx.log("初始页面等待超时，继续执行", "warn")
+
+            self.refresh_cookies()
+            self.page.goto("about:blank")
+            self.ctx.state("idle", "浏览器准备完毕")
+        except Exception as exc:
+            self.ctx.log(f"浏览器初始化失败：{exc}", "error")
+            raise
+
+    def close(self) -> None:
+        """释放资源。
+
+        接管模式下浏览器是 Electron 的，这里**只断开连接**；
+        一旦误关，整个 UI 的黑窗口都没了。
+        """
+        if self._attached:
+            try:
+                if self.playwright:
+                    self.playwright.stop()
+            except Exception:
+                pass
+            self.context = self.browser = self.page = self.playwright = None
+            self._attached = False
+            return
+
+        for closer in (self.context, self.browser):
+            try:
+                if closer:
+                    closer.close()
+            except Exception:
+                pass
+        try:
+            if self.playwright:
+                self.playwright.stop()
+        except Exception:
+            pass
+        self.context = self.browser = self.page = self.playwright = None
+
+    # ---------- 页面操作 ----------
+
+    def goto(self, url: str, wait_keyword: str = "抖音", timeout: int = 30) -> None:
+        self.ensure_ready()
+        self._safe_goto(url, timeout=timeout)
+        if wait_keyword:
+            try:
+                self.page.wait_for_function(
+                    f"document.title.includes('{wait_keyword}')", timeout=timeout * 1000
+                )
+            except PlaywrightTimeoutError:
+                self.ctx.log(f"超过 {timeout} 秒未识别到页面关键字「{wait_keyword}」", "warn")
+
+    def _safe_goto(self, url: str, timeout: float = 30.0) -> str:
+        """打开地址，容忍「跳转把导航打断」，返回当前地址。
+
+        抖音的分享短链（v.douyin.com/xxx）不是 302，而是**页面内用 JS 跳转**。
+        Playwright 会把它看成一次新的导航，于是 goto() 抛
+        "Navigation to ... is interrupted by another navigation to ..."。
+        页面其实已经跳过去了，把它当失败处理会让「接管浏览器」整个失败——
+        实测就是这么被 init_url 里的一条短链搞挂的。
+        """
+        try:
+            self.page.goto(url, wait_until="domcontentloaded",
+                           timeout=int(timeout * 1000))
+        except PlaywrightTimeoutError:
+            self.ctx.log(f"打开 {url} 超时（{timeout:.0f} 秒），继续往下走", "warn")
+        except PlaywrightError as exc:
+            text = str(exc)
+            if "interrupted by another navigation" not in text and "ERR_ABORTED" not in text:
+                raise
+            self.ctx.log(f"地址发生跳转，导航被中断（正常现象）：{self.page.url[:80]}", "warn")
+        return self.page.url
+
+    def current_url(self) -> str:
+        return self.page.url if self.page else ""
+
+    def home(self) -> None:
+        if self.page:
+            try:
+                self.page.goto("about:blank")
+            except Exception:
+                pass
+
+    def scroll(self, wait_seconds: int = 5) -> None:
+        """滚动触发下一批数据：先回到用户信息，再滚到底部。"""
+        if not self.page:
+            return
+        try:
+            user_info = self.page.locator("[data-e2e='user-info']").first
+            if user_info.count() > 0:
+                user_info.evaluate("element => element.scrollIntoView(true)")
+            else:
+                self.page.evaluate("window.scrollTo(0, 0);")
+        except Exception:
+            pass
+        self.page.wait_for_timeout(1000)
+
+        try:
+            footer = self.page.locator(".user-page-footer").first
+            if footer.count() > 0:
+                footer.evaluate("element => element.scrollIntoView(true)")
+            else:
+                self.page.evaluate("window.scrollTo(0, document.body.scrollHeight);")
+        except Exception:
+            pass
+        self.page.wait_for_timeout(int(wait_seconds) * 1000)
+
+    # ---------- 数据抓取 ----------
+
+    def _on_response(self, response: Any) -> None:
+        try:
+            if response.status == 200:
+                self._responses.append(response)
+        except Exception:
+            pass
+
+    def take_responses(self, url_contains: str) -> List[Dict[str, Any]]:
+        """取出匹配 url 的响应并解析为 dict；取完即清空队列。"""
+        matched = [r for r in self._responses if url_contains in r.url]
+        self._responses = []
+        parsed: List[Dict[str, Any]] = []
+        for response in matched:
+            try:
+                parsed.append(json.loads(response.body()))
+            except Exception as exc:
+                self.ctx.log(f"响应解析失败，已跳过：{exc}", "warn")
+        return parsed
+
+    def front_page_data(self) -> Optional[Dict[str, Any]]:
+        """解析首页 SSR 数据。
+
+        抖音把首屏数据放在 script[crossorigin="anonymous"] 里，结构会随版本变化，
+        这里保留原有的切片解析，并追加两种兜底（RENDER_DATA 与通用 _ROUTER_DATA）。
+        """
+        if not self.page:
+            return None
+        try:
+            error_page = self.page.query_selector('div[data-e2e="error-page"]')
+            if error_page:
+                text = error_page.inner_text()
+                for keyword in ("账号已被封禁", "用户不存在", "内容不存在"):
+                    if keyword in text:
+                        self.ctx.log(f"页面提示：{keyword}", "error")
+                        return {"_error": keyword}
+        except Exception:
+            pass
+
+        raw = self.page.evaluate(
+            """() => {
+                const scripts = document.querySelectorAll('script[crossorigin="anonymous"]');
+                if (scripts.length >= 2) return scripts[scripts.length - 2].innerText;
+                return null;
+            }"""
+        )
+        if raw:
+            try:
+                inner = json.loads(raw[19:-1])
+                return json.loads(inner[1][18:-2])
+            except Exception as exc:
+                self.ctx.log(f"SSR 数据切片解析失败（{exc}），尝试其它结构", "warn")
+
+        for script_id in ("RENDER_DATA", "_ROUTER_DATA"):
+            try:
+                text = self.page.evaluate(
+                    f"document.getElementById('{script_id}') ? "
+                    f"document.getElementById('{script_id}').innerText : null"
+                )
+                if text:
+                    return json.loads(urllib.parse.unquote(text))
+            except Exception:
+                continue
+
+        self.ctx.log("首页数据加载异常", "warn")
+        return None
+
+    # ---------- cookie ----------
+
+    def _load_cookies(self) -> List[Dict[str, Any]]:
+        if not self.store:
+            return []
+        try:
+            return list(self.store.get_cookies())
+        except Exception as exc:
+            self.ctx.log(f"读取 cookie 失败：{exc}", "warn")
+            return []
+
+    def refresh_cookies(self) -> int:
+        """把当前会话 cookie 写回存储，返回条数。"""
+        if not self.store or not self.context:
+            return 0
+        try:
+            cookies = self.context.cookies()
+        except Exception as exc:
+            self.ctx.log(f"获取 cookie 失败：{exc}", "warn")
+            return 0
+        for cookie in cookies:
+            cookie.setdefault("domain", ".douyin.com")
+            cookie.setdefault("path", "/")
+        try:
+            count = self.store.save_cookies(cookies)
+            self.ctx.log(f"Cookie 已更新（{count} 条）", "success")
+            return count
+        except Exception as exc:
+            self.ctx.log(f"保存 cookie 失败：{exc}", "error")
+            return 0

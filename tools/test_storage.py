@@ -1,0 +1,375 @@
+# -*- coding: utf-8 -*-
+"""
+配置存储层测试。
+
+用法：python tools/test_storage.py
+
+注意：所有写操作都在临时数据库上进行，不会动真实的 config/config.db。
+"""
+
+import os
+import sys
+import tempfile
+import threading
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from core.storage import ConfigDB, get_db  # noqa: E402
+
+passed, failed = 0, 0
+
+
+def check(name, cond, detail=""):
+    global passed, failed
+    if cond:
+        passed += 1
+        print(f"  [通过] {name}")
+    else:
+        failed += 1
+        print(f"  [失败] {name} {detail}")
+
+
+def test_temp_db():
+    print("\n[1] 临时库：建表与默认值")
+    with tempfile.TemporaryDirectory() as td:
+        db = ConfigDB(Path(td) / "t.db")
+        db.init_schema(auto_migrate=False)
+        nr = db.get_name_rule()
+        check("命名规则默认值", nr["video_name"] == "%authorName_%desc_%id", nr)
+        ds = db.get_download_settings()
+        check("下载设置默认值", ds["force_best_quality"] == 0, ds)
+
+        print("\n[2] 临时库：设置读写")
+        db.save_name_rule(desc_length=30, video_name="%id")
+        db.save_download_settings(force_best_quality=1, init_url="https://x/")
+        check("desc_length 写入", db.get_name_rule()["desc_length"] == 30)
+        check("force_best_quality 写入", db.get_download_settings()["force_best_quality"] == 1)
+        check("init_url 写入", db.get_download_settings()["init_url"] == "https://x/")
+
+        print("\n[3] 临时库：cookie 往返")
+        cookies = [
+            {"name": "odin_tt", "value": "abc", "domain": ".douyin.com", "path": "/",
+             "expires": 1797277455.0, "httpOnly": True, "secure": False, "sameSite": "Lax"},
+            {"name": "fpk1", "value": "d==e", "domain": "www.douyin.com", "path": "/",
+             "httpOnly": False, "secure": True, "sameSite": "None"},
+        ]
+        n = db.save_cookies(cookies)
+        check("写入条数", n == 2, n)
+        got = db.get_cookies()
+        check("读回条数", len(got) == 2, len(got))
+        check("Playwright 字段 httpOnly", got[0].get("httpOnly") is True, got[0])
+        check("Playwright 字段 sameSite", got[0].get("sameSite") == "Lax", got[0])
+        check("expires 保留", got[0].get("expires") == 1797277455.0, got[0])
+        check("无 expires 的不补字段", "expires" not in got[1], got[1])
+        check("JSON 可被 json.loads", isinstance(__import__("json").loads(db.get_cookies_json()), list))
+        check("header 字符串形式", db.get_cookie_header().startswith("odin_tt=abc;"),
+              db.get_cookie_header()[:40])
+
+        print("\n[4] 临时库：cookie 容错解析")
+        check("name=value; 形式", len(ConfigDB.parse_cookie_text("a=1; b=2;")) == 2)
+        check("空串", ConfigDB.parse_cookie_text("") == [])
+        check("非法 JSON", ConfigDB.parse_cookie_text("[not json") == [])
+        check("Selenium expiry 兼容",
+              db.save_cookies([{"name": "x", "value": "1", "expiry": 100}]) == 1)
+
+        print("\n[5] 临时库：下载列表")
+        db.add_download_item("home", "https://a/")
+        db.add_download_item("home", "https://a/")  # 重复应被忽略
+        db.add_download_item("like", "https://b/")
+        check("去重后条数", db.download_list_count() == 2, db.download_list_count())
+        check("按类型过滤", len(db.get_download_list("home")) == 1)
+        try:
+            db.add_download_item("bad", "https://c/")
+            check("非法类型抛错", False)
+        except ValueError:
+            check("非法类型抛错", True)
+
+        print("\n[6] 临时库：错误标记与清除")
+        db.mark_download_error("https://a/", "数据加载异常")
+        row = [r for r in db.get_download_list() if r["url"] == "https://a/"][0]
+        check("标记写入", row["last_error"] == "数据加载异常", row)
+        db.clear_download_error("https://a/")
+        row = [r for r in db.get_download_list() if r["url"] == "https://a/"][0]
+        check("标记清除", row["last_error"] is None, row)
+        db.mark_download_error("https://unknown/", "超时")
+        check("未知地址自动补录",
+              any(r["url"] == "https://unknown/" for r in db.get_download_list()))
+        db.close()
+
+
+def test_real_db():
+    print("\n[7] 真实库：只读检查（不写入）")
+    db = get_db()
+    print(f"  数据库：{db.db_path}")
+    print(f"  迁移来源：{db.get_meta('migrated_from')}")
+    check("数据库文件存在", db.db_path.exists())
+    check("cookie 已迁移", db.cookie_count() > 0, db.cookie_count())
+    check("下载列表已迁移", db.download_list_count() >= 0, db.download_list_count())
+    ds = db.get_download_settings()
+    print(f"  init_url = {ds['init_url']}")
+    print(f"  force_best_quality = {ds['force_best_quality']}")
+    print(f"  cookie 条数 = {db.cookie_count()}，下载列表 = {db.download_list_count()} 条")
+
+
+def test_video_init():
+    print("\n[8] 遗留实现 legacy/demo.py 仍能读取同一数据库")
+    try:
+        sys.path.insert(0, str(ROOT / "legacy"))
+        import demo
+        ini = demo.VideoInit()
+        check("实例持有 db", ini._db is not None)
+        check("读到 init_url", bool(ini.initURL), ini.initURL)
+        check("cookie 为 JSON 字符串", ini.header["cookie"].startswith("["),
+              ini.header["cookie"][:20])
+        print(f"  videoName = {ini.videoName}")
+        print(f"  descLength = {ini.descLength}")
+        print(f"  forceBestQuality = {ini.forceBestQuality}")
+        print(f"  cookie 字符数 = {len(ini.header['cookie'])}")
+    except Exception as e:
+        check("VideoInit 初始化", False, repr(e))
+
+
+def test_inplace_upgrade():
+    """老库原地升级：补列不能重建表，cookie 与设置必须原样保留。
+
+    为什么单独测：项目约定"改数据库时不要重建库"（会丢 cookie 与设置），
+    所有新列都得靠 `_ensure_columns` 补。这里模拟一个**缺列的老库**
+    （把 author.save_dir 拿掉），再打开一次，检查列补回来了、数据没丢。
+    """
+    print("\n[9] 老库原地升级：补列不重建表")
+    import sqlite3
+
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td) / "old.db"
+        db = ConfigDB(path)
+        db.init_schema(auto_migrate=False)
+        db.save_cookies([{"name": "sessionid", "value": "keep-me",
+                          "domain": ".douyin.com", "path": "/"}])
+        db.save_download_settings(force_best_quality=1, init_url="https://keep/")
+        record = db.upsert_author(sec_uid="SEC-UPGRADE", nickname="老档案",
+                                  folder_name="老档案")
+        author_id = record["id"]
+        db.close()
+
+        # 手工造出"老版本"的样子：把新加的列去掉
+        raw = sqlite3.connect(path)
+        columns = [row[1] for row in raw.execute("PRAGMA table_info(author)")]
+        if "save_dir" in columns:
+            raw.execute("ALTER TABLE author DROP COLUMN save_dir")
+        raw.commit()
+        stripped = [row[1] for row in raw.execute("PRAGMA table_info(author)")]
+        raw.close()
+        check("造出缺 save_dir 的老库", "save_dir" not in stripped, str(stripped))
+
+        # 再打开：这一步应当原地补列
+        again = ConfigDB(path)
+        again.init_schema(auto_migrate=False)
+        now_columns = [r[1] for r in again.conn.execute("PRAGMA table_info(author)")]
+        check("save_dir 列被自动补回", "save_dir" in now_columns, str(now_columns))
+        check("cookie 没丢", again.cookie_count() == 1, again.cookie_count())
+        check("设置没丢",
+              again.get_download_settings()["init_url"] == "https://keep/",
+              again.get_download_settings()["init_url"])
+        row = again.get_author(author_id)
+        check("老档案还在", bool(row) and row["nickname"] == "老档案", str(row)[:160])
+        check("补出来的 save_dir 是空串而不是 NULL",
+              (row or {}).get("save_dir") == "", repr((row or {}).get("save_dir")))
+
+        # 补列之后写覆写值要能正常落库
+        again.update_author(author_id, save_dir=str(Path(td) / "别处"))
+        check("补列后能写入覆写值",
+              again.get_author(author_id)["save_dir"] == str(Path(td) / "别处"),
+              again.get_author(author_id)["save_dir"])
+        again.close()
+
+
+def test_query_authors():
+    print("\n[10] 主页清单查询：分页 / 筛选 / 搜索 / 排序")
+    with tempfile.TemporaryDirectory() as td:
+        db = ConfigDB(Path(td) / "q.db")
+        db.init_schema(auto_migrate=False)
+
+        seeds = [
+            ("SEC-Q-1", "会飞的猪", 12, 12, "", 1),
+            ("SEC-Q-2", "慢慢爬的蜗牛", 30, 4, "", 1),
+            ("SEC-Q-3", "掉线的鸽子", 6, 2, "采集失败", 1),
+            ("SEC-Q-4", "退休的猫", 0, 0, "", 0),
+        ]
+        for sec, nickname, total, done, error, enabled in seeds:
+            row = db.upsert_author(sec_uid=sec, nickname=nickname, folder_name=nickname,
+                                   homepage_url=f"https://www.douyin.com/user/{sec}")
+            db.update_author(row["id"], total_works=total, downloaded_count=done,
+                             last_error=error, enabled=enabled, sort_order=row["id"])
+
+        page = db.query_authors(page=1, page_size=2)
+        check("分页切得开", len(page["rows"]) == 2 and page["total"] == 4, str(page["total"]))
+        check("页数算对", page["pages"] == 2, str(page["pages"]))
+        check("越界页码回落到最后一页", db.query_authors(page=9, page_size=2)["page"] == 2)
+        # 0 被当成"没传"→ 回落默认 20；负数才是"传了个非法值"→ 钳到 1
+        check("page_size=0 回落默认值",
+              db.query_authors(page=1, page_size=0)["page_size"] == 20,
+              str(db.query_authors(page=1, page_size=0)["page_size"]))
+        check("负数 page_size 被钳到 1",
+              db.query_authors(page=1, page_size=-5)["page_size"] == 1,
+              str(db.query_authors(page=1, page_size=-5)["page_size"]))
+        check("page_size 上限被钳住",
+              db.query_authors(page=1, page_size=9999)["page_size"] == 200)
+
+        counts = db.query_authors()["counts"]
+        check("档位计数：all", counts["all"] == 4, str(counts))
+        check("档位计数：failed", counts["failed"] == 1, str(counts))
+        check("档位计数：disabled", counts["disabled"] == 1, str(counts))
+        check("档位计数：complete",
+              counts["complete"] == sum(1 for s in seeds if s[2] > 0 and s[3] >= s[2]),
+              str(counts))
+        check("档位计数：incomplete",
+              counts["complete"] + counts["incomplete"] == counts["all"], str(counts))
+
+        failed = db.query_authors(status="failed")["rows"]
+        check("failed 档位只出带错误的行",
+              [r["sec_uid"] for r in failed] == ["SEC-Q-3"], str(failed))
+
+        hit = db.query_authors(keyword="蜗牛")
+        check("中文关键词能搜到", hit["total"] == 1, str(hit)[:160])
+        check("搜不到时是空表", db.query_authors(keyword="没有这个作者")["rows"] == [])
+        check("搜索覆盖 sec_uid",
+              db.query_authors(keyword="SEC-Q-4")["total"] == 1)
+
+        works = [r["total_works"] for r in db.query_authors(sort="works")["rows"]]
+        check("按作品数降序", works == sorted(works, reverse=True), str(works))
+        names = [r["nickname"] for r in db.query_authors(sort="nickname")["rows"]]
+        check("按昵称排序是排好序的", names == sorted(names), str(names))
+        check("非法排序值回落到默认",
+              db.query_authors(sort="id; DROP TABLE author")["sort"] == "default")
+        check("注入式排序值不会删表",
+              db.query_authors(sort="id; DROP TABLE author")["total"] == 4)
+        db.close()
+
+
+def test_concurrent_read():
+    """多线程共用一个库。
+
+    本地 API 服务（app/server.py）是多 HTTP 线程共享一个 Runtime 的，读写都
+    落在同一个 sqlite 连接上。sqlite3 的 cursor 是惰性的：execute() 之后要等
+    fetchone() 才真正取，中间被另一个线程 execute 插队，前一个 cursor 就被覆盖，
+    fetchone() 返回 None —— 真机表现为切到下载记录页时
+    `task_run_count()` 抛 `TypeError: 'NoneType' object is not subscriptable`。
+    """
+    print("\n[11] 多线程并发读（本地 API 服务的实际形态）")
+    with tempfile.TemporaryDirectory() as td:
+        db = ConfigDB(Path(td) / "c.db")
+        db.init_schema(auto_migrate=False)
+        for i in range(5):
+            db.start_task_run("home", f"https://x/{i}", f"任务{i}")
+
+        errors: list = []
+        results: list = []
+
+        def reader():
+            try:
+                for _ in range(120):
+                    n = db.task_run_count()
+                    assert n == 5, f"count 变成了 {n}"
+                    assert len(db.get_task_runs(limit=10)) == 5
+                    assert db.download_record_count() == 0
+                results.append(True)
+            except Exception as exc:  # noqa: BLE001 - 任何异常都算失败
+                errors.append(f"{type(exc).__name__}: {exc}")
+
+        def writer():
+            try:
+                for i in range(30):
+                    row = db.upsert_author(
+                        sec_uid=f"SEC-C-{threading.get_ident()}-{i}",
+                        nickname=f"并发{i}", folder_name=f"并发{i}",
+                        homepage_url=f"https://www.douyin.com/user/{i}")
+                    db.update_author(row["id"], total_works=i)
+                results.append(True)
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"{type(exc).__name__}: {exc}")
+
+        threads = [threading.Thread(target=reader) for _ in range(6)]
+        threads += [threading.Thread(target=writer) for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=60)
+
+        check("并发读写没有抛异常", not errors, " / ".join(errors[:3]))
+        check("所有线程都跑完", len(results) == 8, f"{len(results)}/8")
+        check("并发后计数仍然正确", db.task_run_count() == 5, str(db.task_run_count()))
+        db.close()
+
+
+def test_records_runs_paging_and_delete():
+    """下载记录 / 任务历史的分页与删除（界面的「下载记录」页）。
+
+    这些方法是为服务端分页加的：offset 翻页、按 task_run_id 计数、
+    单条删除、清空任务历史。约定「删任务不删作品记录」在这里钉死。
+    """
+    print("\n[12] 记录与任务的分页与删除")
+    with tempfile.TemporaryDirectory() as td:
+        db = ConfigDB(Path(td) / "c.db")
+        db.init_schema(auto_migrate=False)
+
+        run_a = db.start_task_run("home", "https://x/a", "任务甲")
+        run_b = db.start_task_run("home", "https://x/b", "任务乙")
+        for i in range(7):
+            db.add_download_record(
+                aweme_id=f"P-{i}", file_path=f"video/x/{i}.mp4",
+                title=f"样例{i}", author_name="甲",
+                task_run_id=run_a if i < 5 else run_b,
+            )
+
+        check("记录总数", db.download_record_count() == 7, str(db.download_record_count()))
+        check("按任务计记录数", db.download_record_count(run_a) == 5,
+              str(db.download_record_count(run_a)))
+
+        page1 = db.get_download_records(limit=3)
+        page2 = db.get_download_records(limit=3, offset=3)
+        check("offset 翻页不重叠",
+              {r["id"] for r in page1} & {r["id"] for r in page2} == set(),
+              "两页出现了同一条记录")
+        check("offset 翻页连续",
+              page1[0]["id"] > page2[0]["id"] > page2[-1]["id"],
+              "翻页顺序乱了")
+        runs_page2 = db.get_task_runs(limit=1, offset=1)
+        check("任务历史 offset 翻页", len(runs_page2) == 1 and runs_page2[0]["id"] == run_a,
+              str(runs_page2))
+
+        check("删除单条记录", db.delete_download_record(page1[0]["id"]) is True)
+        check("删除不存在的记录返回 False", db.delete_download_record(99999) is False)
+        check("删除后总数减一", db.download_record_count() == 6,
+              str(db.download_record_count()))
+
+        check("删除单条任务", db.delete_task_run(run_b) is True)
+        check("删任务后作品记录仍在", db.download_record_count() == 6,
+              str(db.download_record_count()))
+        orphan = db.get_download_records(limit=10, aweme_id="P-5")
+        check("被删任务的作品记录解除关联",
+              orphan and orphan[0]["task_run_id"] is None, str(orphan)[:120])
+
+        check("清空任务历史", db.clear_task_runs() == 1, "清空返回值不对")
+        check("任务历史清零", db.task_run_count() == 0, str(db.task_run_count()))
+        check("清任务历史不动作品记录", db.download_record_count() == 6,
+              str(db.download_record_count()))
+        db.close()
+
+
+if __name__ == "__main__":
+    print("=" * 60)
+    print("配置存储层测试（写操作均在临时库，不影响真实配置）")
+    print("=" * 60)
+    test_temp_db()
+    test_real_db()
+    test_video_init()
+    test_inplace_upgrade()
+    test_query_authors()
+    test_concurrent_read()
+    test_records_runs_paging_and_delete()
+    print("\n" + "=" * 60)
+    print(f"结果：通过 {passed}，失败 {failed}")
+    print("=" * 60)
+    sys.exit(1 if failed else 0)

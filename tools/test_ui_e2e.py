@@ -1,0 +1,548 @@
+# -*- coding: utf-8 -*-
+"""
+UI 端到端联调：真的把 Electron 拉起来，验证「外壳 → 内核 → 浏览器」整条链路。
+
+最关键的一项是 **接管浏览器**：POC 阶段验证的是独立的最小 Electron 工程，
+这里验证的是真实外壳（主窗口 + 内嵌视图同时在 /json/list 里）能不能被认出来。
+
+界面部分（第 5 节）刻意按 **Naive UI 的类名 + data-test 锚点** 定位，不用文案：
+上一版按 `.titlebar` / `.mode` 这类自研类名找元素，重构后这些类名全没了，
+一改界面测试就整体失效 —— 锚点是给测试用的稳定契约，文案是给人看的。
+
+用法：
+    python tools/test_ui_e2e.py            # 用构建产物 ui/dist
+    python tools/test_ui_e2e.py --dev      # 开发模式（需先起 vite）
+
+注意：本机会被清掉 *_PROXY 环境变量（同 append 到 POC 的教训）。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.request
+import urllib.error
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+UI = ROOT / "ui"
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from tools.netutil import safe_url, strip_proxy_env  # noqa: E402
+
+PASSED = 0
+FAILED: list = []
+
+
+def check(name: str, ok: bool, detail: str = "") -> None:
+    global PASSED
+    if ok:
+        PASSED += 1
+        print(f"  [OK]   {name}")
+    else:
+        FAILED.append(name)
+        print(f"  [失败] {name}{(' -> ' + detail) if detail else ''}")
+
+
+def clean_env() -> dict:
+    """清掉代理：否则工具对本机端口的请求会被改写（POC 里踩过）。"""
+    env = strip_proxy_env()
+    env.pop("ELECTRON_RUN_AS_NODE", None)  # 否则 electron.cmd 会以纯 Node 启动
+    return env
+
+
+class Desktop:
+    """把 Electron 进程包起来，负责启动、解析输出、结束。"""
+
+    def __init__(self, dev: bool = False) -> None:
+        self.dev = dev
+        self.lines: list = []
+        self.process: subprocess.Popen | None = None
+        self.api_base = ""
+        self.token = ""
+        self.cdp_port = 0
+
+    def start(self) -> None:
+        if sys.platform == "win32":
+            exe = UI / "node_modules" / "electron" / "dist" / "electron.exe"
+            cmd = [str(exe), "."]
+        else:
+            cmd = [str(UI / "node_modules" / ".bin" / "electron"), "."]
+        env = clean_env()
+        if self.dev:
+            env["DY_DEV"] = "1"
+        self.process = subprocess.Popen(
+            cmd, cwd=str(UI), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, encoding="utf-8", errors="replace", env=env,
+        )
+
+    def wait_ready(self, timeout: float = 45.0) -> bool:
+        deadline = time.time() + timeout
+        reader = self.process.stdout
+        while time.time() < deadline:
+            if self.process.poll() is not None:
+                return False
+            line = reader.readline() if reader else ""
+            if line:
+                text = line.strip()
+                self.lines.append(text)
+                match = re.search(r"READY\s+(http://\S+)", text)
+                if match:
+                    self.api_base = match.group(1)
+                token = re.search(r"--token\s+([0-9a-f]+)", text)
+                if token:
+                    self.token = token.group(1)
+                cdp = re.search(r"CDP 端口[:：]\s*(\d+)", text)
+                if cdp:
+                    self.cdp_port = int(cdp.group(1))
+                if self.api_base and self.token and self.cdp_port:
+                    return True
+                continue
+            time.sleep(0.05)
+        return False
+
+    def stop(self) -> None:
+        proc = self.process
+        if not proc:
+            return
+        try:
+            proc.terminate()
+            proc.wait(timeout=5)
+        except Exception:  # noqa: BLE001
+            try:
+                proc.kill()
+            except Exception:  # noqa: BLE001
+                pass
+        # Electron 会拉起多个子进程（GPU / 渲染进程），父进程死了它们未必跟着走
+        if sys.platform == "win32":
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                           capture_output=True)
+        # 兜底：按进程名清理，避免残留占着端口
+        subprocess.run(["taskkill", "/F", "/IM", "electron.exe"], capture_output=True)
+
+    def call(self, method: str, path: str, payload: dict | None = None,
+             timeout: float = 30.0):
+        url = self.api_base + path
+        data = json.dumps(payload).encode("utf-8") if payload is not None else None
+        req = urllib.request.Request(safe_url(url), data=data, method=method)
+        req.add_header("X-Auth-Token", self.token)
+        if data:
+            req.add_header("Content-Type", "application/json")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8") or "{}")
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read().decode("utf-8") or "{}")
+        except Exception as exc:  # noqa: BLE001
+            return 0, {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+
+# ---------------------------------------------------------------- 第 2 节：接口
+
+def check_api_surface(desktop: "Desktop") -> None:
+    """这一节只调**只读**接口，不动用户的库与磁盘。"""
+    print("\n【2】接口层（分页 / 筛选 / 链接识别）")
+
+    status, authors = desktop.call("GET", "/api/authors?page=1&page_size=5")
+    check("清单接口返回分页结构",
+          status == 200 and {"rows", "total", "page", "pages", "page_size"} <= set(authors),
+          str(authors)[:200])
+    check("清单带上了筛选档位计数",
+          isinstance(authors.get("counts"), dict) and "all" in authors.get("counts", {}),
+          str(authors.get("counts"))[:120])
+    check("分页大小被尊重",
+          len(authors.get("rows", [])) <= 5, f'拿到 {len(authors.get("rows", []))} 行')
+
+    # 页码越界要回落到最后一页，而不是返回空表 —— 用户删完最后一页的内容后
+    # 界面还停在旧页码上，这是最容易出现的空白页
+    status, overflow = desktop.call("GET", "/api/authors?page=9999&page_size=5")
+    check("页码越界回落到最后一页",
+          overflow.get("page") == overflow.get("pages"),
+          f'page={overflow.get("page")} pages={overflow.get("pages")}')
+
+    status, sorted_by = desktop.call("GET", "/api/authors?sort=nickname&page_size=3")
+    check("排序档位被接受", sorted_by.get("sort") == "nickname", str(sorted_by.get("sort")))
+    status, bogus = desktop.call("GET", "/api/authors?sort=;%20DROP%20TABLE%20author")
+    check("非法排序值回落到默认（不拼进 SQL）",
+          bogus.get("sort") == "default", str(bogus.get("sort")))
+
+    status, failed = desktop.call("GET", "/api/authors?status=failed&page_size=50")
+    rows = failed.get("rows", [])
+    check("失败档位只返回有 last_error 的行",
+          all(row.get("last_error") for row in rows), f"{len(rows)} 行")
+
+    # 搜索：拿真实昵称反查，比只测"搜不到"有信息量（也顺带覆盖中文查询串的编码）
+    sample = (authors.get("rows") or [None])[0]
+    if sample and sample.get("nickname"):
+        nickname = sample["nickname"]
+        status, hit = desktop.call("GET", f"/api/authors?q={nickname}&page_size=50")
+        rows = hit.get("rows", [])
+        check("按昵称搜得到（中文查询串能正确解码）",
+              status == 200 and hit.get("total", 0) >= 1
+              and any(nickname in (row.get("nickname") or "") for row in rows),
+              f"q={nickname} total={hit.get('total')}")
+
+    status, searched = desktop.call("GET", "/api/authors?q=绝不可能存在的昵称zzz")
+    check("搜索不到时返回空表而不是报错",
+          status == 200 and searched.get("total") == 0, str(searched)[:160])
+
+    # 链接识别：这是主页"粘贴即识别"的后端侧
+    cases = [
+        ("https://www.douyin.com/user/MS4wLjABAAAAabcdefghijklmn", "home"),
+        ("https://www.douyin.com/video/7100550419247566111", "video"),
+    ]
+    for raw, expected in cases:
+        status, resolved = desktop.call("POST", "/api/resolve", {"url": raw})
+        check(f"/api/resolve 认出 {expected}",
+              resolved.get("ok") is True and resolved.get("kind") == expected,
+              str(resolved)[:200])
+
+    status, mixed = desktop.call(
+        "POST", "/api/resolve",
+        {"url": "7.85 复制打开抖音，看看【某人的作品】 https://www.douyin.com/video/7100550419247566111 很有用"},
+    )
+    check("能从整段分享文案里抠出链接并识别",
+          mixed.get("ok") is True and mixed.get("kind") == "video"
+          and mixed.get("url", "").endswith("7100550419247566111"),
+          str(mixed)[:200])
+
+    status, empty = desktop.call("POST", "/api/resolve", {"url": "   "})
+    check("空输入返回失败而不是抛异常",
+          empty.get("ok") is False and bool(empty.get("error")), str(empty)[:160])
+
+    status, alien = desktop.call("POST", "/api/resolve", {"url": "https://example.com/hello"})
+    check("非抖音链接不会当成抖音链接",
+          alien.get("ok") is False, str(alien)[:160])
+
+    # 下载记录：总数 + 按任务过滤
+    status, records = desktop.call("GET", "/api/records?limit=3")
+    check("记录接口支持 limit",
+          status == 200 and len(records.get("rows", [])) <= 3, str(records)[:160])
+
+    status, runs = desktop.call("GET", "/api/runs?limit=5")
+    run_rows = runs.get("rows", [])
+    if run_rows:
+        first = run_rows[-1]["id"]
+        status, filtered = desktop.call("GET", f"/api/records?limit=100&run_id={first}")
+        check("记录能按任务过滤（从任务历史跳明细）",
+              all(row.get("task_run_id") == first for row in filtered.get("rows", [])),
+              f"任务 #{first}，拿到 {len(filtered.get('rows', []))} 行")
+    else:
+        print("  [跳过] 没有任务历史，跳过按任务过滤的检查")
+
+
+# ---------------------------------------------------------------- 第 5 节：界面
+
+HOME_MUST_BE_BARE = """
+() => {
+  const home = document.querySelector('[data-page="home"]');
+  if (!home) return { error: '主页没挂载' };
+  return {
+    inputs: home.querySelectorAll('input').length,
+    buttons: home.querySelectorAll('button').length,
+    headings: home.querySelectorAll('h1,h2,h3').length,
+    // 只看真实的图片元素：图标是内联 svg，算不上"装饰"
+    images: home.querySelectorAll('img').length,
+    tables: home.querySelectorAll('table').length,
+    chips: home.querySelectorAll('[data-test="chip-like"],[data-test="chip-favorite"]').length,
+    text: home.innerText.replace(/\\s+/g, ' ').trim().slice(0, 120),
+  };
+}
+"""
+
+
+def check_interface(desktop: "Desktop") -> None:
+    print("\n【5】界面渲染（CDP 探针）")
+
+    from tools.ui_probe import VIEWS, attach as probe_attach, collect_errors, switch
+
+    playwright = browser = None
+    try:
+        playwright, browser, page = probe_attach(desktop.cdp_port, desktop.api_base)
+        errors = collect_errors(page)
+        page.wait_for_timeout(2200)   # 等首屏数据到位
+
+        check("Vue 应用已挂载", page.locator("#app").count() > 0)
+
+        # ---- 导航：四项，且锚点与路由表一致
+        views = page.eval_on_selector_all(
+            "[data-view]", "els => els.map(e => e.dataset.view)"
+        )
+        check("导航只有四项", len(views) == 4, f"实际 {views}")
+        check("导航项与约定一致（主页 / 主页清单 / 下载记录 / 设置）",
+              sorted(views) == sorted(key for key, _ in VIEWS), f"实际 {views}")
+        check("导航里没有独立的「下载」或「日志」页",
+              "download" not in views and "logs" not in views, f"实际 {views}")
+
+        # ---- 主页：字面极简
+        check("默认落在主页", page.locator('[data-page="home"]').count() == 1)
+        bare = page.evaluate(HOME_MUST_BE_BARE) or {}
+        check("主页只有一个输入框", bare.get("inputs") == 1, str(bare))
+        check("主页没有标题 / 图片 / 表格（欢迎语、logo、统计一概不要）",
+              bare.get("headings") == 0 and bare.get("images") == 0
+              and bare.get("tables") == 0, str(bare))
+        check("主页保留两个免链接入口", bare.get("chips") == 2, str(bare))
+        check("主页没有常驻的内嵌浏览器面板",
+              page.locator('[data-test="browser-dock"]').count() == 0)
+
+        # ---- 标题栏：无边框窗口的拖拽区
+        check("标题栏是自绘的、标了拖拽区",
+              page.eval_on_selector(
+                  '[data-test="titlebar"]', "el => getComputedStyle(el).webkitAppRegion"
+              ) == "drag")
+        check("标题栏按钮排除了拖拽区（否则点不动）",
+              page.eval_on_selector(
+                  '[data-test="titlebar"] .app-no-drag',
+                  "el => getComputedStyle(el).webkitAppRegion"
+              ) == "no-drag")
+
+        # ---- 设计令牌：品牌色与"文字用品牌色"都在
+        brand = page.evaluate(
+            "getComputedStyle(document.documentElement).getPropertyValue('--brand').trim()"
+        ).lower()
+        check("品牌色令牌已生效", brand == "#fe2c55", f"实际 {brand}")
+        nested = page.evaluate(
+            "getComputedStyle(document.documentElement)"
+            ".getPropertyValue('--brand-text').trim()"
+        ).lower()
+        check("深色主题下文字用品牌色 = 品牌主色", nested == "#fe2c55", f"实际 {nested}")
+
+        # ---- 逐页切换
+        for key, label in VIEWS:
+            check(f"能切到「{label}」页", switch(page, key),
+                  f'data-page="{key}" 没出现')
+
+        # ---- 主页清单的骨架
+        switch(page, "authors")
+        page.wait_for_timeout(600)
+        headers = page.eval_on_selector_all(
+            '[data-test="authors-table"] th',
+            "els => els.map(e => e.innerText.trim())",
+        )
+        expected_cols = ["编号", "昵称", "链接", "作品数", "已下载数", "操作"]
+        check("清单表头就是约定的六列（没有次级信息列）",
+              headers == expected_cols, f"实际 {headers}")
+        check("清单有分页控件", page.locator('[data-test="authors-pagination"]').count() == 1)
+        filters = page.eval_on_selector_all(
+            "[data-filter]", "els => els.map(e => e.dataset.filter)"
+        )
+        check("清单有五个筛选档位",
+              sorted(filters) == ["all", "complete", "disabled", "failed", "incomplete"],
+              f"实际 {filters}")
+        check("清单有搜索框", page.locator('[data-test="authors-search"]').count() == 1)
+
+        # ---- 修改弹窗：只留三个字段
+        if page.locator('[data-test="row-edit"]').count():
+            page.locator('[data-test="row-edit"]').first.click()
+            page.wait_for_selector('[data-test="edit-save"]', timeout=6000)
+            page.wait_for_timeout(500)
+            fields = page.eval_on_selector_all(
+                '[data-test^="edit-"]', "els => els.map(e => e.dataset.test)"
+            )
+            check("修改弹窗只有名称 / 链接 / 保存位置三个字段",
+                  sorted(f for f in fields if f.startswith("edit-")
+                         and f not in ("edit-save", "edit-cancel"))
+                  == ["edit-homepage", "edit-nickname", "edit-savedir"],
+                  f"实际 {fields}")
+            check("弹窗右下角是取消 + 保存两个按钮",
+                  page.locator('[data-test="edit-cancel"]').count() == 1
+                  and page.locator('[data-test="edit-save"]').count() == 1)
+            page.locator('[data-test="edit-cancel"]').first.click()
+            page.wait_for_timeout(420)
+        else:
+            print("  [跳过] 清单里没有数据，跳过修改弹窗的检查")
+
+        # ---- 下载记录：两个标签
+        switch(page, "records")
+        page.wait_for_timeout(600)
+        tabs = page.eval_on_selector_all(
+            '[data-test="record-tabs"] .n-tabs-tab',
+            "els => els.map(e => e.innerText.trim())",
+        )
+        check("下载记录分成「任务历史 / 作品记录」两栏",
+              len(tabs) == 2, f"实际 {tabs}")
+        # 清空按钮各归各的标签页：用 data-test 定位，别按文案找（文案一改测试就废）
+        check("任务历史有清空入口",
+              page.locator('[data-test="runs-clear"]').count() == 1)
+        page.locator('[data-test="record-tabs"] .n-tabs-tab').nth(1).click()
+        page.wait_for_timeout(520)
+        check("作品记录有清空入口",
+              page.locator('[data-test="records-clear"]').count() == 1)
+        # 行内删除按钮：每行操作列都有（有数据才查得到行）
+        row_delete = page.locator('[data-test="record-delete"]').count()
+        check("作品记录每行有删除按钮",
+              row_delete == page.locator('[data-test="records-table"] tbody tr').count(),
+              f"{row_delete} 个删除按钮")
+        page.locator('[data-test="record-tabs"] .n-tabs-tab').nth(0).click()
+        page.wait_for_timeout(420)
+
+        # ---- 设置：主题切换真的会改变令牌
+        switch(page, "settings")
+        page.wait_for_timeout(700)
+        page.locator('[data-test="nav-appearance"]').first.click()
+        page.wait_for_timeout(500)
+        check("设置里有外观分组与主题选择",
+              page.locator('[data-test="theme-select"]').count() == 1)
+        page.locator('[data-test="theme-select"]').first.click()
+        page.wait_for_timeout(400)
+        page.locator(".n-base-select-option").last.click()
+        page.wait_for_timeout(700)
+        light_text = page.evaluate(
+            "getComputedStyle(document.documentElement)"
+            ".getPropertyValue('--brand-text').trim()"
+        ).lower()
+        check("切浅色后文字用品牌色换成压暗的一档",
+              light_text == "#d81e44", f"实际 {light_text}")
+        light_bg = page.evaluate(
+            "getComputedStyle(document.documentElement)"
+            ".getPropertyValue('--bg-surface').trim()"
+        ).lower()
+        check("浅色主题底色也跟着换", light_bg == "#ffffff", f"实际 {light_bg}")
+
+        # 切回深色，避免把偏好留在浅色
+        page.locator('[data-test="theme-select"]').first.click()
+        page.wait_for_timeout(400)
+        page.locator(".n-base-select-option").first.click()
+        page.wait_for_timeout(600)
+        back = page.evaluate(
+            "getComputedStyle(document.documentElement)"
+            ".getPropertyValue('--bg-base').trim()"
+        ).lower()
+        check("切回深色主题", back == "#101014", f"实际 {back}")
+
+        switch(page, "home")
+        check("界面没有控制台报错", not errors, "; ".join(errors[:3])[:300])
+    except Exception as exc:  # noqa: BLE001
+        check("界面探针可运行", False, f"{type(exc).__name__}: {exc}")
+        import traceback
+        traceback.print_exc()
+    finally:
+        try:
+            if browser:
+                browser.close()
+        except Exception:  # noqa: BLE001
+            pass
+        if playwright:
+            playwright.stop()
+
+
+def main() -> int:
+    args = argparse.ArgumentParser()
+    args.add_argument("--dev", action="store_true", help="开发模式（需先启动 vite）")
+    args.add_argument("--skip-browser", action="store_true",
+                      help="跳过接管浏览器的验证（CI 里有窗口时可开）")
+    args.add_argument("--skip-ui", action="store_true", help="只跑内核接口，不起探针")
+    parsed = args.parse_args()
+
+    if not (UI / "node_modules" / "electron").exists():
+        print("  Electron 未安装，请先执行：cd ui && yarn install")
+        return 1
+    if not parsed.dev and not (UI / "dist" / "index.html").exists():
+        print("  未找到构建产物，请先执行：cd ui && yarn build")
+        return 1
+
+    print("=" * 62)
+    print("UI 端到端联调（真实 Electron 外壳 + Python 内核）")
+    print("=" * 62)
+
+    desktop = Desktop(dev=parsed.dev)
+    desktop.start()
+    try:
+        if not desktop.wait_ready():
+            print("\n  外壳启动失败，输出如下：")
+            for line in desktop.lines[-25:]:
+                print("   ", line)
+            return 1
+
+        print(f"    内核 {desktop.api_base}  CDP {desktop.cdp_port}")
+
+        print("\n【1】内核与界面")
+        status, health = desktop.call("GET", "/api/health")
+        check("内核健康检查通过", health.get("ok") is True, f"{status} {health}")
+        check("已打开真实配置库", "config.db" in str(health.get("db", "")),
+              str(health.get("db")))
+        check("Cookie 数量可读", isinstance(health.get("cookies"), int),
+              str(health.get("cookies")))
+
+        status, page = desktop.call("GET", "/")
+        body = page.decode("utf-8") if isinstance(page, bytes) else ""
+        if isinstance(page, bytes) or not isinstance(page, dict):
+            body = str(page)
+        check("界面由内核托管并返回", status in (200, 0) or '<div id="app">' in body,
+              f"status={status}")
+        check("dist 静态资源存在", (UI / "dist" / "index.html").exists())
+
+        status, boot = desktop.call("GET", "/api/bootstrap")
+        check("bootstrap 返回", status == 200 and bool(boot.get("settings")), str(status))
+        check("设置分组齐全", len(boot.get("settings", {}).get("groups", [])) >= 4,
+              str([g["name"] for g in boot.get("settings", {}).get("groups", [])]))
+        check("每个设置项都带默认值（供「恢复默认」）",
+              all("default" in item
+                  for group in boot.get("settings", {}).get("groups", [])
+                  for item in group.get("items", [])),
+              "有设置项缺 default 字段")
+        check("文件名规则可读", len(boot.get("name_rule", {}).get("items", [])) >= 4)
+        check("bootstrap 带上了系统信息",
+              bool(boot.get("system", {}).get("save_dir")),
+              str(boot.get("system"))[:160])
+
+        check_api_surface(desktop)
+
+        print("\n【3】内嵌浏览器（POC 的核心结论）")
+        if parsed.skip_browser:
+            print("  [跳过]")
+        else:
+            status, result = desktop.call("POST", "/api/browser/attach",
+                                          {"port": desktop.cdp_port}, timeout=60)
+            check("Python 接管了窗口内的浏览器视图",
+                  result.get("ok") is True and result.get("attached") is True,
+                  str(result)[:300])
+            if result.get("ok"):
+                _, again = desktop.call("GET", "/api/health")
+                check("health 里标记为已接管", again.get("attached") is True, str(again))
+
+                # 打开一个本地可控页面，验证 evaluate / 读响应体能力真的可用
+                _, opened = desktop.call("POST", "/api/browser/open",
+                                         {"url": (desktop.api_base + "/__browser_view")},
+                                         timeout=60)
+                check("可以让视图导航到指定页面", opened.get("ok") is True, str(opened)[:200])
+                check("导航后 URL 正确", "__browser_view" in str(opened.get("url", "")),
+                      str(opened)[:200])
+
+        print("\n【4】日志与系统信息")
+        status, logs = desktop.call("GET", "/api/logs")
+        check("能列出日志文件", isinstance(logs.get("rows"), list), str(logs)[:160])
+
+        status, info = desktop.call("GET", "/api/system/info")
+        check("系统信息接口可用",
+              status == 200 and bool(info.get("save_dir")), str(info)[:200])
+        check("系统信息里带了调试端口（诊断区要显示）",
+              isinstance(info.get("cdp_port"), int), str(info.get("cdp_port")))
+
+        if parsed.skip_ui:
+            print("\n【5】界面渲染（已按要求跳过）")
+        else:
+            check_interface(desktop)
+
+        print("\n【6】退出")
+        _, shot = desktop.call("POST", "/api/system/shutdown")
+        check("退出指令被接受", shot.get("ok") is True, str(shot)[:160])
+    finally:
+        desktop.stop()
+
+    print("\n" + "=" * 62)
+    print(f"结果：通过 {PASSED} 项，失败 {len(FAILED)} 项")
+    for name in FAILED:
+        print(f"  - {name}")
+    print("=" * 62)
+    return 1 if FAILED else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,29 @@
+/**
+ * 桌面能力（Electron 外壳独有的那部分）。
+ *
+ * 界面在纯浏览器里也能打开调试，所以每个函数都必须安全降级，
+ * 不能因为 desktopAPI 不存在就抛异常。
+ */
+
+export const inDesktop = Boolean(window.desktopAPI);
+
+/** 挑目录。返回空串表示用户取消了。 */
+export async function pickDirectory() {
+  const api = window.desktopAPI;
+  if (!api?.pickDirectory) return "";
+  try {
+    return (await api.pickDirectory()) || "";
+  } catch {
+    return "";
+  }
+}
+
+/** 复制到剪贴板。返回是否成功，由调用方决定怎么提示。 */
+export async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(String(text ?? ""));
+    return true;
+  } catch {
+    return false;
+  }
+}

@@ -1,0 +1,184 @@
+/**
+ * 样式入口。
+ *
+ * 刻意**不引 Tailwind 的 preflight**：它会清掉 button / input / table 的浏览器
+ * 默认样式，和 Naive UI 组件内部的样式产生优先级拉锯，典型症状是按钮高度、
+ * 输入框边框莫名消失。这里只引 theme + utilities，另写十余行最小 reset。
+ *
+ * 分层顺序：theme < base < components < utilities。
+ * Naive UI 的样式是运行时注入的**无分层**样式，优先级高于所有 @layer，
+ * 所以"Tailwind 不去覆盖组件外观"这条规则天然成立。
+ */
+
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);
+
+/* ------------------------------------------------------------------ 令牌映射
+   只做映射，值全部来自 theme/tokens.js 注入的 CSS 变量。
+   改颜色/字号请改 tokens.js，不要在业务代码里写色值。 */
+@theme inline {
+  --color-brand: var(--brand);
+  --color-brand-hover: var(--brand-hover);
+  /* 品牌色当文字用时选这个：浅色主题下它会自动换成压暗的一档 */
+  --color-brand-text: var(--brand-text);
+  --color-brand-soft: var(--brand-soft);
+  --color-alt: var(--alt);
+  --color-alt-soft: var(--alt-soft);
+
+  --color-base: var(--bg-base);
+  --color-surface: var(--bg-surface);
+  --color-elevated: var(--bg-elevated);
+  --color-hover: var(--bg-hover);
+  --color-active: var(--bg-active);
+
+  --color-t1: var(--text-1);
+  --color-t2: var(--text-2);
+  --color-t3: var(--text-3);
+
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+
+  --color-ok: var(--ok);
+  --color-warn: var(--warn);
+  --color-err: var(--err);
+  --color-info: var(--info);
+
+  --font-sans: var(--font-family);
+  --font-mono: var(--font-mono);
+
+  --radius-sm: var(--r-sm);
+  --radius-md: var(--r-md);
+  --radius-lg: var(--r-lg);
+  --shadow-light: var(--sh-light);
+  --shadow-heavy: var(--sh-heavy);
+
+  --ease-app: var(--ease);
+}
+
+/* ------------------------------------------------------------------ 最小 reset
+   只做"没有它就会难看"的几件事，不做 preflight 那套全局清零。 */
+@layer base {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
+  html,
+  body,
+  #app {
+    height: 100%;
+    margin: 0;
+  }
+
+  body {
+    font-family: var(--font-family);
+    font-size: var(--fs-body);
+    line-height: var(--lh-body);
+    color: var(--text-1);
+    background: var(--bg-base);
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--scrollbar);
+    border: 3px solid transparent;
+    border-radius: 999px;
+    background-clip: content-box;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--scrollbar);
+    background-clip: content-box;
+  }
+  ::-webkit-scrollbar-track,
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+
+  /* 无边框窗口的拖拽区。按钮等可点元素必须显式 no-drag，否则点不动。 */
+  .app-drag {
+    -webkit-app-region: drag;
+  }
+  .app-no-drag {
+    -webkit-app-region: no-drag;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ 排版助手
+   六档字号只在这里落地（值取自令牌），业务代码不许再写 font-size。
+   tools/test_ui_style.py 会拦住小于 11px 的字号。 */
+@layer components {
+  .t-h1 {
+    font-size: var(--fs-h1);
+    line-height: var(--lh-h1);
+    font-weight: var(--fw-medium);
+  }
+  .t-h2 {
+    font-size: var(--fs-h2);
+    line-height: var(--lh-h2);
+    font-weight: var(--fw-medium);
+  }
+  .t-h3 {
+    font-size: var(--fs-h3);
+    line-height: var(--lh-h3);
+    font-weight: var(--fw-medium);
+  }
+  .t-body {
+    font-size: var(--fs-body);
+    line-height: var(--lh-body);
+  }
+  .t-aux {
+    font-size: var(--fs-aux);
+    line-height: var(--lh-aux);
+  }
+  .t-note {
+    font-size: var(--fs-note);
+    line-height: var(--lh-note);
+  }
+  .t-strong {
+    font-weight: var(--fw-semibold);
+  }
+  .t-mute {
+    color: var(--text-2);
+  }
+  .t-dim {
+    color: var(--text-3);
+  }
+  .mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* 单行截断。链接列只有 124px，没有它就是 tooltip 没有触发场景。 */
+  .clip {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+/* ------------------------------------------------------------------ 页面切换淡入 */
+.page-fade-enter-active,
+.page-fade-leave-active {
+  transition: opacity var(--mo-fast) var(--ease);
+}
+.page-fade-enter-from,
+.page-fade-leave-to {
+  opacity: 0;
+}

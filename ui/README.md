@@ -1,0 +1,69 @@
+# ui — Electron 外壳 + Vue 界面
+
+依赖用 **yarn** 管理（只保留 `yarn.lock`）。
+
+```
+ui/
+├── electron/
+│   ├── main.js       主进程：找 Python、启动/停止内核、窗口、内嵌浏览器视图（WebContentsView）
+│   ├── preload.js    渲染进程桥：只暴露 info / setBrowserBounds / setBrowserVisible
+│   └── security.js   拦外部协议（douyin:// / snssdk1128://），否则 Windows 弹 Microsoft Store
+├── src/
+│   ├── App.vue
+│   ├── api.js        内核客户端：HTTP 控制面 + SSE 数据流（全部状态集中在这里）
+│   ├── layouts/      AppShell（导航 4 项 + 状态栏 + toast）
+│   ├── components/   AppIcon / NProviderBridge / TaskBar / TaskDetailDrawer /
+│   │                 BrowserDock / AuthorEditDialog / LogStream
+│   ├── views/        HomeView / AuthorListView / RecordsView / SettingsView
+│   ├── stores/       data / http / session / task / ui
+│   ├── theme/        tokens.js → apply.js → naive.js（令牌单一来源，业务代码零色值字面量）
+│   └── styles/       index.css（Tailwind v4，只引 theme + utilities，不引 preflight）
+└── dist/             构建产物（由内核托管在 http://127.0.0.1:<port>/）
+```
+
+## 运行
+
+```bash
+cd ui
+yarn install               # 首次；Electron 二进制下载慢时先设
+                           # ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/
+yarn start                 # 自动构建界面并启动
+```
+
+开发模式（界面热更新）：
+
+```bash
+cd ui
+yarn dev:vite              # 终端 1：vite dev server（127.0.0.1:5173）
+yarn start:dev             # 终端 2：Electron 以 DY_DEV=1 启动
+```
+
+## 改完界面后的固定动作
+
+```bash
+cd ui && yarn build
+../.venv/Scripts/python.exe ../tools/ui_probe.py      # 四页 + 7 张交互态截图，顺带报控制台错误
+../.venv/Scripts/python.exe ../tools/test_ui_style.py # 样式守卫（禁止硬编码色值）
+../.venv/Scripts/python.exe ../tools/test_ui_e2e.py   # 端到端
+```
+
+## 与内核的关系
+
+- Electron 启动时把 Python 内核（`app/server.py`）作为子进程拉起，
+  从 stdout 的 `READY http://127.0.0.1:<port>` 行拿到端口，并注入随机 token；
+- 界面所有请求带 `X-Auth-Token`，SSE 用 `?token=`；
+- 窗口内有一块原生 `WebContentsView` 作为内嵌浏览器，位置由 Vue 通过
+  `desktopAPI.setBrowserBounds()` 上报；折叠时挪成窗口内 1×1 像素（**不能 `hide()`**，
+  隐藏会让 Chromium 节流定时器，抖音滚动懒加载会卡在第一批）；
+- Python 侧通过 `--remote-debugging-port` 接管这块视图（`/api/browser/attach`）。
+
+## 容易踩的坑（都是实测踩过的）
+
+1. **Electron 以纯 Node 启动**：环境里有 `ELECTRON_RUN_AS_NODE` 时，`electron.cmd`
+   会静默变成 Node 解释器，报错停在 `app.on(...)` 的 `Cannot read properties of undefined`。
+   `main.js` 顶部会先检测并打印原因，自己起用 `unset ELECTRON_RUN_AS_NODE && yarn start`。
+2. **GPU 进程崩溃**：无 GPU 环境（远程桌面/沙箱）需要 `--disable-gpu`，
+   main.js 已默认关闭硬件加速；真机如需开 GPU 可去掉这两行。
+3. **沙箱会拦批量删除**：`yarn install` 的清理阶段（>50 个文件）与 `vite` 清空 `dist`
+   都可能被 WorkBuddy 的删除守卫拦下。`dist` 已最新时用 `yarn start --ignore-scripts`
+   跳过 prestart 的构建。

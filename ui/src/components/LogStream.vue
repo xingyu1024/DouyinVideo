@@ -1,0 +1,180 @@
+<script setup>
+/**
+ * 实时日志。
+ *
+ * 三条容易被忽略的细节：
+ *  1. **贴底跟随是可关的** —— 用户往上翻看历史时，新日志不能把他拽回底部；
+ *  2. 只渲染筛选后的行，全量 2000 行直接铺进 DOM 会明显掉帧；
+ *  3. 级别色只用功能色，不参与品牌色的那套语义。
+ */
+import { computed, nextTick, ref, watch } from "vue";
+import { NButton, NSelect, NSwitch, NTooltip } from "naive-ui";
+import AppIcon from "./AppIcon.vue";
+import { notify } from "../api";
+
+const props = defineProps({
+  lines: { type: Array, default: () => [] },
+  height: { type: String, default: "320px" },
+  clearable: { type: Boolean, default: false },
+  title: { type: String, default: "运行日志" },
+});
+const emit = defineEmits(["clear"]);
+
+const LEVELS = [
+  { label: "全部级别", value: "all" },
+  { label: "调试", value: "debug" },
+  { label: "信息", value: "info" },
+  { label: "警告", value: "warn" },
+  { label: "错误", value: "error" },
+];
+
+const level = ref("all");
+const follow = ref(true);
+const box = ref(null);
+
+function normalize(value) {
+  const text = String(value || "info").toLowerCase();
+  if (text.startsWith("warn")) return "warn";
+  if (text.startsWith("err")) return "error";
+  if (text.startsWith("debug")) return "debug";
+  return "info";
+}
+
+const filtered = computed(() =>
+  level.value === "all"
+    ? props.lines
+    : props.lines.filter((line) => normalize(line.level) === level.value)
+);
+
+/** 有问题时给一眼可见的计数，省得在一堆 info 里翻。 */
+const problems = computed(
+  () => props.lines.filter((line) => normalize(line.level) !== "info").length
+);
+
+watch(
+  () => filtered.value.length,
+  async () => {
+    if (!follow.value) return;
+    await nextTick();
+    if (box.value) box.value.scrollTop = box.value.scrollHeight;
+  }
+);
+
+async function copyAll() {
+  try {
+    await navigator.clipboard.writeText(
+      filtered.value.map((l) => `${l.ts} [${normalize(l.level)}] ${l.text}`).join("\n")
+    );
+    notify(true, "日志已复制", `共 ${filtered.value.length} 行`);
+  } catch {
+    notify(false, "复制失败", "系统拒绝了剪贴板访问");
+  }
+}
+</script>
+
+<template>
+  <div class="flex min-h-0 flex-col gap-2">
+    <div class="flex flex-wrap items-center gap-2">
+      <span class="t-h3 min-w-0 truncate">{{ title }}</span>
+      <span v-if="problems" class="badge-err">{{ problems }} 条异常</span>
+      <span class="flex-1" />
+      <n-select
+        v-model:value="level" size="small" style="width: 118px" :options="LEVELS"
+        :consistent-menu-width="false"
+      />
+      <n-tooltip trigger="hover">
+        <template #trigger>
+          <div class="flex items-center gap-2 px-1">
+            <n-switch v-model:value="follow" size="small" />
+            <span class="t-aux t-mute whitespace-nowrap">贴底</span>
+          </div>
+        </template>
+        开启后新日志会自动滚到最新；往上翻看历史时把它关掉
+      </n-tooltip>
+      <n-button quaternary size="small" @click="copyAll">
+        <template #icon><AppIcon name="copy" :size="14" /></template>
+        复制
+      </n-button>
+      <n-button v-if="clearable" quaternary size="small" @click="emit('clear')">
+        <template #icon><AppIcon name="delete" :size="14" /></template>
+        清空
+      </n-button>
+    </div>
+
+    <div
+      ref="box" class="log-box" :style="{ height }"
+      data-test="log-stream"
+    >
+      <div v-if="!filtered.length" class="grid h-full place-items-center t-aux t-dim">
+        暂无日志
+      </div>
+      <div
+        v-for="(line, index) in filtered" :key="line.id ?? index"
+        class="log-line" :class="`lv-${normalize(line.level)}`"
+      >
+        <span class="log-ts mono">{{ line.ts }}</span>
+        <span class="log-lv">{{ normalize(line.level) }}</span>
+        <span class="log-tx">{{ line.text }}</span>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.log-box {
+  overflow: auto;
+  padding: var(--sp-sm) 0;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--bg-base);
+  font-family: var(--font-mono);
+  font-size: var(--fs-aux);
+  line-height: 1.55;
+}
+.log-line {
+  display: flex;
+  gap: var(--sp-sm);
+  padding: 0 var(--sp-md);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.log-line:hover {
+  background: var(--bg-hover);
+}
+.log-ts {
+  color: var(--text-3);
+  flex: none;
+}
+.log-lv {
+  flex: none;
+  width: 46px;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+.log-tx {
+  color: var(--text-2);
+}
+.lv-info .log-tx {
+  color: var(--text-1);
+}
+.lv-warn .log-tx,
+.lv-warn .log-lv {
+  color: var(--warn);
+}
+.lv-error .log-tx,
+.lv-error .log-lv {
+  color: var(--err);
+}
+.lv-debug .log-tx {
+  color: var(--text-3);
+}
+
+.badge-err {
+  padding: 0 8px;
+  border: 1px solid var(--err);
+  border-radius: var(--r-sm);
+  color: var(--err);
+  font-size: var(--fs-note);
+  line-height: 18px;
+}
+</style>

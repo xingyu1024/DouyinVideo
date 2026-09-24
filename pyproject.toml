@@ -1,0 +1,19 @@
+[project]
+name = "douyinvideo"
+version = "1.0.0"
+description = "抖音作品下载器：Python 内核 + Electron/Vue 桌面外壳"
+readme = "README.md"
+requires-python = ">=3.11"
+authors = [
+    { name = "maxin" }
+]
+dependencies = [
+  "playwright>=1.57.0",
+  "rich>=14.2.0",
+]
+
+[tool.uv]
+dev-dependencies = []
+
+[tool.poetry]
+package-mode = false

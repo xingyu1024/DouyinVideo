@@ -1,0 +1,287 @@
+/**
+ * 任务 store：SSE 事件流 + 当前任务状态 + 内嵌浏览器可见性。
+ *
+ * 三条约束：
+ *  1. SSE 只推不改 —— 收到的都是内核的事实，这里只做累积与派生；
+ *  2. 任务结束后要刷新聚合数据（记录、历史、档案统计都变了）；
+ *  3. **内嵌浏览器不再常驻**：只在"登录/验证需要人介入"或"用户点了主页链接"时展开，
+ *     用完可收起（见 docs/UI重构方案V2.md §16.1.5 与 §16.5.3）。
+ */
+
+import { computed, reactive } from "vue";
+import { conn, get, post } from "./http";
+import { notify } from "./ui";
+import { data, refreshAuthors, refreshRecords, refreshRuns } from "./data";
+
+const KINDS = ["log", "state", "progress", "stats", "download", "task", "ask", "bye"];
+
+/** 任务与运行态。 */
+export const task = reactive({
+  running: false,
+  label: "",
+  elapsed: 0,
+  state: "idle",
+  detail: "",
+  progress: { completed: 0, total: 0, message: "" },
+  speed: 0,
+  slots: {},
+  stats: {},
+  ask: null,
+  logs: [],
+});
+
+/**
+ * 内嵌浏览器停靠面板。
+ * open 由"需要人介入"驱动，reason 决定提示条文案。
+ */
+export const browser = reactive({ open: false, reason: "", attached: false, busy: false });
+
+let source = null;
+let startedAt = 0;
+let bytesWindow = 0;
+let ticker = null;
+
+// ---------------------------------------------------------------- 事件流
+
+export function bindEvents() {
+  if (source) source.close();
+  const token = conn.value.token ? `?token=${conn.value.token}` : "";
+  source = new EventSource(`${conn.value.base}/api/events${token}`);
+
+  source.onopen = () => {
+    session_.connected = true;
+    session_.connecting = false;
+  };
+  source.onerror = () => {
+    // EventSource 自己会重连，这里只改状态，避免刷屏
+    session_.connected = false;
+  };
+
+  for (const kind of KINDS) {
+    source.addEventListener(kind, (event) => {
+      try {
+        handleEvent(kind, JSON.parse(event.data || "{}"));
+      } catch {
+        /* 单条事件格式异常不该打断整条流 */
+      }
+    });
+  }
+}
+
+/** 由 session.js 注入，避免两个 store 互相 import。 */
+let session_ = { connected: false, connecting: true };
+export function bindSession(target) {
+  session_ = target;
+}
+
+function handleEvent(kind, payload) {
+  if (kind === "log") {
+    task.logs.push({
+      id: payload.id,
+      ts: new Date((payload.ts || 0) * 1000).toTimeString().slice(0, 8),
+      level: payload.level || "info",
+      text: payload.message || "",
+    });
+    // 只留最近 2000 条：长时间运行时日志是主要的显存/内存占用来源
+    if (task.logs.length > 2000) task.logs.splice(0, task.logs.length - 2000);
+    return;
+  }
+
+  if (kind === "state") {
+    task.state = payload.state || "idle";
+    task.detail = payload.detail || "";
+    // 需要人介入的两个状态：把浏览器面板推出来，否则用户只能干等
+    if (payload.state === "waiting_login" || payload.state === "waiting_captcha") {
+      openBrowser(payload.state === "waiting_captcha" ? "captcha" : "login");
+    }
+    return;
+  }
+
+  if (kind === "progress") {
+    task.progress = {
+      completed: payload.completed || 0,
+      total: payload.total || 0,
+      message: payload.message || "",
+    };
+    return;
+  }
+
+  if (kind === "stats") {
+    const next = { ...payload };
+    delete next.kind;
+    delete next.id;
+    delete next.ts;
+    task.stats = next;
+    return;
+  }
+
+  if (kind === "download") {
+    const slot = payload.slot;
+    if (payload.phase === "start") {
+      task.slots[slot] = {
+        title: payload.title, size: payload.size || 0, done: 0, ok: null, error: "",
+      };
+    } else if (payload.phase === "progress") {
+      const current = task.slots[slot];
+      if (current) current.done += payload.delta || 0;
+      bytesWindow += payload.delta || 0;
+    } else if (payload.phase === "finish") {
+      task.slots[slot] = {
+        title: payload.title, size: payload.size || 0, done: payload.size || 0,
+        ok: payload.ok, skipped: payload.skipped, error: payload.error || "",
+      };
+      setTimeout(() => { delete task.slots[slot]; }, 2500);
+    }
+    return;
+  }
+
+  if (kind === "task") {
+    if (payload.phase === "begin") {
+      startedAt = Date.now();
+      task.running = true;
+      task.label = payload.label || task.label;
+      task.elapsed = 0;
+      task.stats = {};
+      task.slots = {};
+      task.progress = { completed: 0, total: 0, message: "" };
+      return;
+    }
+    if (payload.phase === "end") {
+      task.running = false;
+      task.state = payload.ok ? "finished" : "failed";
+      task.detail = payload.error || "";
+      notify(payload.ok, `${payload.label || "任务"}${payload.ok ? "已完成" : "失败"}`,
+             payload.error || "");
+      // 任务结束后聚合数据都变了，一次性刷新
+      refreshRecords();
+      refreshRuns();
+      refreshAuthors();
+      refreshSystemInfo();
+    }
+    return;
+  }
+
+  if (kind === "ask") {
+    task.ask = { key: payload.key, prompt: payload.prompt };
+    return;
+  }
+
+  if (kind === "bye") {
+    session_.connected = false;
+  }
+}
+
+/** 每秒结算下载速度与任务用时。 */
+export function startTicker() {
+  if (ticker) return;
+  ticker = setInterval(() => {
+    task.speed = bytesWindow;
+    bytesWindow = 0;
+    if (task.running && startedAt) {
+      task.elapsed = Math.round((Date.now() - startedAt) / 1000);
+    }
+  }, 1000);
+}
+
+// ---------------------------------------------------------------- 动作
+
+export async function startTask(mode, url = "") {
+  const result = await post("/api/tasks", { mode, url });
+  if (!result.ok) {
+    notify(false, "无法启动", result.error || "");
+    return result;
+  }
+  task.stats = {};
+  task.slots = {};
+  task.progress = { completed: 0, total: 0, message: "" };
+  task.running = true;
+  task.label = result.label || "";
+  task.elapsed = 0;
+  startedAt = Date.now();
+  return result;
+}
+
+export async function cancelTask() {
+  const result = await post("/api/tasks/cancel");
+  if (result.ok) notify(true, "正在停止", "等当前这一步走完就会退出");
+  return result;
+}
+
+export function answerAsk(text) {
+  const key = task.ask?.key;
+  task.ask = null;
+  if (key) post("/api/tasks/answer", { key, text });
+}
+
+export function clearLogs() {
+  task.logs.splice(0, task.logs.length);
+}
+
+/** 识别一段链接属于哪种任务（短链会联网展开）。 */
+export async function resolveUrl(url) {
+  const text = (url || "").trim();
+  if (!text) return { ok: false, error: "链接为空" };
+  return post("/api/resolve", { url: text });
+}
+
+export async function refreshSystemInfo() {
+  const result = await get("/api/system/info");
+  if (result.save_dir !== undefined) session_.system = result;
+  return result;
+}
+
+// ---------------------------------------------------------------- 内嵌浏览器
+
+/** 展开浏览器面板。reason：login / captcha / link / manual。 */
+export function openBrowser(reason = "manual") {
+  browser.open = true;
+  browser.reason = reason;
+  attachBrowser();
+}
+
+export function closeBrowser() {
+  browser.open = false;
+  browser.reason = "";
+}
+
+/** 接管 Electron 内嵌浏览器视图。任务自己也会顺带接管，这里主要给"去登录"用。 */
+export async function attachBrowser() {
+  if (browser.attached || browser.busy) return;
+  browser.busy = true;
+  try {
+    const result = await post("/api/browser/attach", {
+      port: Number(conn.value.cdpPort || 0),
+    });
+    if (result.ok) {
+      browser.attached = true;
+      if (session_.health) session_.health.attached = true;
+    } else {
+      notify(false, "接管浏览器失败", result.error || "");
+    }
+  } finally {
+    browser.busy = false;
+  }
+}
+
+/** 在内嵌浏览器里打开一个地址（主页清单点链接用）。 */
+export async function openInBrowser(url) {
+  if (!url) return { ok: false };
+  openBrowser("link");
+  const result = await post("/api/browser/open", { url });
+  if (!result.ok) notify(false, "打不开", result.error || "请稍后重试");
+  return result;
+}
+
+// ---------------------------------------------------------------- 派生
+
+export const activeSlots = computed(() =>
+  Object.entries(task.slots)
+    .map(([slot, item]) => ({ slot: Number(slot), ...item }))
+    .sort((a, b) => a.slot - b.slot)
+);
+
+export const tasksRunning = computed(() => task.running);
+
+export const needsLogin = computed(
+  () => Boolean(session_.health) && (session_.health.cookies || 0) === 0
+);

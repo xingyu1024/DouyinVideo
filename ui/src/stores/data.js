@@ -1,0 +1,240 @@
+/**
+ * 数据 store：设置、文件名模板、主页清单、下载记录、任务历史、日志文件。
+ *
+ * 这些都是「拉一次放着看」的数据，改动的入口都在这里，
+ * 视图只读 state、调这里的动作，不再各自发请求。
+ */
+
+import { reactive } from "vue";
+import { get, post, del } from "./http";
+import { notify } from "./ui";
+
+export const data = reactive({
+  settings: { groups: [] },
+  nameRule: { items: [], placeholders: [], samples: {} },
+  /** 主页清单：分页 + 筛选 + 搜索的服务端结果 */
+  authors: {
+    rows: [], total: 0, page: 1, pages: 1, page_size: 20,
+    status: "all", keyword: "", sort: "default", counts: {},
+  },
+  /** 下载记录 / 任务历史：都是服务端分页（page 从 1 起） */
+  records: { rows: [], count: 0, page: 1, pages: 1, page_size: 20, run_id: 0 },
+  runs: { rows: [], count: 0, page: 1, pages: 1, page_size: 20 },
+  logs: { rows: [], dir: "", current: "" },
+  /** 待办清单（download_list）。它不再单独成页，"清单批量"任务仍读它。 */
+  list: { rows: [], types: [], count: 0 },
+  modes: [],
+});
+
+export const AUTHOR_STATUS = [
+  { value: "all", label: "全部" },
+  { value: "incomplete", label: "未完整" },
+  { value: "complete", label: "已完整" },
+  { value: "failed", label: "失败" },
+  { value: "disabled", label: "已停用" },
+];
+
+export const AUTHOR_SORTS = [
+  { value: "default", label: "默认顺序" },
+  { value: "works", label: "作品数" },
+  { value: "downloaded", label: "已下载数" },
+  { value: "nickname", label: "昵称" },
+];
+
+// ---------------------------------------------------------------- 读取
+
+export async function refreshSettings() {
+  const result = await get("/api/settings");
+  if (result.groups) data.settings = result;
+  return result;
+}
+
+export async function refreshNameRule() {
+  const result = await get("/api/name-rule");
+  if (result.items) data.nameRule = result;
+  return result;
+}
+
+/**
+ * 主页清单。参数省略时沿用当前条件（分页翻页、筛选切换都靠这一条）。
+ * 服务端会把越界页码回落到最后一页，所以这里不必自己算边界。
+ */
+export async function refreshAuthors(patch = {}) {
+  const query = Object.assign(
+    {
+      page: data.authors.page,
+      page_size: data.authors.page_size,
+      status: data.authors.status,
+      q: data.authors.keyword,
+      sort: data.authors.sort,
+    },
+    patch
+  );
+  const params = new URLSearchParams({
+    page: String(query.page),
+    page_size: String(query.page_size),
+    status: String(query.status),
+    q: String(query.q || ""),
+    sort: String(query.sort || "default"),
+  });
+  const result = await get(`/api/authors?${params.toString()}`);
+  if (result.rows) data.authors = result;
+  return result;
+}
+
+/**
+ * 下载记录：服务端分页。
+ * patch 里传 page/page_size/run_id，不传就沿用当前值（翻页时不用每次都带全参数）。
+ */
+export async function refreshRecords(patch = {}) {
+  const query = Object.assign(
+    {
+      page: data.records.page,
+      page_size: data.records.page_size,
+      run_id: data.records.run_id,
+    },
+    patch
+  );
+  const params = new URLSearchParams({
+    page: String(query.page),
+    page_size: String(query.page_size),
+    run_id: String(query.run_id || 0),
+  });
+  const result = await get(`/api/records?${params.toString()}`);
+  if (result.rows) data.records = result;
+  return result;
+}
+
+/** 任务历史：分页约定与下载记录一致。 */
+export async function refreshRuns(patch = {}) {
+  const query = Object.assign(
+    { page: data.runs.page, page_size: data.runs.page_size },
+    patch
+  );
+  const params = new URLSearchParams({
+    page: String(query.page),
+    page_size: String(query.page_size),
+  });
+  const result = await get(`/api/runs?${params.toString()}`);
+  if (result.rows) data.runs = result;
+  return result;
+}
+
+export async function refreshLogs() {
+  const result = await get("/api/logs");
+  if (result.rows) data.logs = result;
+  return result;
+}
+
+export async function readLog(name, tail = 400) {
+  return get(`/api/logs/${encodeURIComponent(name)}?tail=${tail}`);
+}
+
+export async function refreshList() {
+  const result = await get("/api/list");
+  if (result.rows) data.list = result;
+  return result;
+}
+
+// ---------------------------------------------------------------- 写入
+
+export async function setSetting(key, value) {
+  const result = await post("/api/settings", { key, value });
+  if (result.settings) data.settings = result.settings;
+  if (!result.ok) notify(false, "设置未保存", result.error || "");
+  return result;
+}
+
+export async function setNameRule(key, value) {
+  const result = await post("/api/name-rule", { key, value });
+  if (result.name_rule) data.nameRule = result.name_rule;
+  if (!result.ok) notify(false, "模板无效", result.error || "");
+  else if (result.warning) notify(true, "已保存（有提醒）", result.warning);
+  return result;
+}
+
+/**
+ * 修改主页清单里的一条档案。
+ * 只支持三个字段：昵称、链接、保存位置（另有内嵌的启用开关）。
+ */
+export async function updateAuthor(id, patch) {
+  const result = await post(`/api/authors/${id}`, patch);
+  if (!result.ok) {
+    notify(false, "修改失败", result.error || "");
+    return result;
+  }
+  await refreshAuthors();
+  return result;
+}
+
+export async function removeAuthor(id) {
+  const result = await del(`/api/authors/${id}`);
+  if (result.ok === false) notify(false, "删除失败", result.error || "");
+  return result;
+}
+
+export async function clearRecords() {
+  const result = await post("/api/records/clear");
+  if (result.ok) {
+    notify(true, `已清空 ${result.removed} 条下载记录`, "下次任务会重新下载这些作品");
+    await refreshRecords({ page: 1, run_id: 0 });
+  } else {
+    notify(false, "清空失败", result.error || "");
+  }
+  return result;
+}
+
+/**
+ * 删一条下载记录。只删记录，磁盘文件不动 —— 这是既定约定，
+ * 提示文案必须说清楚，否则用户会以为文件也没了。
+ */
+export async function deleteRecord(id) {
+  const result = await del(`/api/records/${id}`);
+  if (result.ok) await refreshRecords();
+  else notify(false, "删除失败", result.error || "");
+  return result;
+}
+
+/** 删一条任务历史。该任务下的作品记录会解除关联，但不会被删。 */
+export async function deleteRun(id) {
+  const result = await del(`/api/runs/${id}`);
+  if (result.ok) await refreshRuns();
+  else notify(false, "删除失败", result.error || "");
+  return result;
+}
+
+export async function clearRuns() {
+  const result = await del("/api/runs");
+  if (result.ok) {
+    notify(true, `已清空 ${result.removed} 条任务历史`, "作品记录不受影响");
+    await refreshRuns({ page: 1 });
+  } else {
+    notify(false, "清空失败", result.error || "");
+  }
+  return result;
+}
+
+/**
+ * 清空 Cookie：清完需要重新登录，提示里必须讲明白。
+ * 调用方负责刷新 system/info（Cookie 计数在侧栏和诊断区都显示）。
+ */
+export async function clearCookies() {
+  const result = await del("/api/cookies");
+  if (result.ok) notify(true, "已清空 Cookie", "下次运行需要重新登录");
+  else notify(false, "清空失败", result.error || "");
+  return result;
+}
+
+/** 在资源管理器里打开目录/文件。 */
+export async function openPath(path) {
+  const result = await post("/api/system/open-dir", { path: path || "" });
+  if (!result.ok) notify(false, "打不开", result.error || "");
+  return result;
+}
+
+export async function backupDb() {
+  const result = await post("/api/system/backup");
+  if (result.ok) notify(true, "已备份配置库", result.path);
+  else notify(false, "备份失败", result.error || "");
+  return result;
+}

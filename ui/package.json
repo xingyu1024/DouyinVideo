@@ -1,0 +1,29 @@
+{
+  "name": "douyin-downloader-ui",
+  "version": "1.0.0",
+  "private": true,
+  "description": "抖音作品下载器 - Electron 外壳 + Vue 界面",
+  "main": "electron/main.js",
+  "packageManager": "yarn@1.22.22",
+  "scripts": {
+    "dev:vite": "vite",
+    "build": "vite build",
+    "prestart": "vite build",
+    "start": "electron .",
+    "start:dev": "cross-env DY_DEV=1 electron ."
+  },
+  "dependencies": {
+    "@vicons/ionicons5": "^0.13.0",
+    "naive-ui": "^2.45.3",
+    "vue": "^3.5.43",
+    "vue-router": "^4.6.4"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.3",
+    "@vitejs/plugin-vue": "^5.2.1",
+    "cross-env": "^7.0.3",
+    "electron": "^38.8.6",
+    "tailwindcss": "^4.3.3",
+    "vite": "^6.0.7"
+  }
+}

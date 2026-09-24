@@ -1,0 +1,470 @@
+<script setup>
+/**
+ * 应用外壳：自绘标题栏 + 侧边导航 + 全局任务条 + 页面容器 + 内嵌浏览器停靠面板。
+ *
+ * 标题栏是自绘的（Electron 侧 frame: false），所以拖拽区必须用
+ * `-webkit-app-region: drag` 标出来，里面的按钮一律加 `app-no-drag` ——
+ * 少了这一条按钮就点不动，这是无边框窗口最常见的翻车点。
+ *
+ * 内嵌浏览器（Electron 原生层）**不常驻**：折叠时被挪到窗口左上角 1×1 像素处，
+ * 只在需要人工介入（登录 / 人机验证）或用户点主页链接时才占位置。
+ * 之所以是"挪成 1×1"而不是隐藏，是因为隐藏会让页面停止渲染、采集随之卡住。
+ */
+import { computed, onMounted, ref, watch } from "vue";
+import { useRoute, useRouter } from "vue-router";
+import { NButton, NInput, NModal, NTooltip } from "naive-ui";
+import AppIcon from "../components/AppIcon.vue";
+import BrowserDock from "../components/BrowserDock.vue";
+import TaskBar from "../components/TaskBar.vue";
+import TaskDetailDrawer from "../components/TaskDetailDrawer.vue";
+import { browser, data, hasDesktop, openBrowser, session, task, answerAsk, popOverlay, pushOverlay } from "../api";
+import { parkBrowserView } from "../utils/browser-view";
+
+const router = useRouter();
+const route = useRoute();
+const win = window.desktopAPI?.windowControl;
+
+const NAV = [
+  { key: "home", label: "主页", icon: "home", path: "/" },
+  {
+    key: "authors", label: "主页清单", icon: "list", path: "/authors",
+    badge: () => data.authors.total,
+  },
+  {
+    key: "records", label: "下载记录", icon: "history", path: "/records",
+    badge: () => data.records.count,
+  },
+  { key: "settings", label: "设置", icon: "settings", path: "/settings" },
+];
+
+const current = computed(() => route.meta?.view || "home");
+
+function go(item) {
+  if (route.path !== item.path) router.push(item.path);
+}
+
+function badgeOf(item) {
+  const value = item.badge ? item.badge() : 0;
+  return value > 0 ? value : 0;
+}
+
+const STATUS = {
+  idle: { text: "空闲", tone: "" },
+  starting: { text: "启动中", tone: "brand" },
+  waiting_login: { text: "等待登录", tone: "warn" },
+  waiting_captcha: { text: "等待验证", tone: "warn" },
+  collecting: { text: "采集中", tone: "alt" },
+  downloading: { text: "下载中", tone: "alt" },
+  paused: { text: "已暂停", tone: "warn" },
+  finished: { text: "已完成", tone: "ok" },
+  failed: { text: "失败", tone: "err" },
+};
+
+const status = computed(() => {
+  if (session.connecting) return { text: "连接中…", tone: "" };
+  if (!session.connected) return { text: "内核未连接", tone: "err" };
+  return STATUS[task.state] || STATUS.idle;
+});
+
+const showTaskTitle = computed(() => task.running && task.label);
+const detailOpen = ref(false);
+
+// 内核提问：模态开着时把原生浏览器视图挪走（原生层不吃 z-index），输入值本地暂存
+const askValue = ref("");
+const askStyle = { width: "var(--dialog-w)", maxWidth: "var(--dialog-max-vw)" };
+
+watch(
+  () => task.ask,
+  (ask) => {
+    if (ask) {
+      askValue.value = "";
+      pushOverlay();
+    } else {
+      popOverlay();
+    }
+  }
+);
+
+function submitAsk() {
+  answerAsk(askValue.value);
+}
+
+onMounted(() => {
+  // 启动时把原生视图停到角落，保证它不挡界面（停着的视图仍在渲染，采集不受影响）
+  if (!browser.open) parkBrowserView();
+});
+</script>
+
+<template>
+  <div class="flex h-full flex-col overflow-hidden bg-base text-t1">
+    <!-- ---------------------------------------------------------- 标题栏 -->
+    <header
+      class="app-drag flex h-[var(--titlebar-h)] shrink-0 items-center justify-between border-b border-line bg-surface pl-3"
+      data-test="titlebar"
+    >
+      <div class="flex min-w-0 items-center gap-3">
+        <div
+          class="grid size-7 shrink-0 place-items-center rounded-md"
+          :style="{ background: 'var(--brand-soft)', color: 'var(--brand)' }"
+        >
+          <AppIcon name="play" :size="15" />
+        </div>
+        <span class="t-body t-strong whitespace-nowrap">抖音作品下载器</span>
+
+        <span class="h-4 w-px bg-line" />
+
+        <div
+          class="pill"
+          :class="status.tone ? `tone-${status.tone}` : ''"
+          data-test="status-pill"
+        >
+          <span class="dot" :class="task.running ? 'live' : ''" />
+          <span>{{ status.text }}</span>
+          <template v-if="showTaskTitle">
+            <span class="h-3 w-px bg-[var(--line-strong)]" />
+            <span class="t-dim clip max-w-[220px]">{{ task.label }}</span>
+          </template>
+          <template v-else-if="task.detail">
+            <span class="h-3 w-px bg-[var(--line-strong)]" />
+            <span class="t-dim clip max-w-[320px]">{{ task.detail }}</span>
+          </template>
+        </div>
+      </div>
+
+      <div class="app-no-drag flex items-center gap-1 pr-0">
+        <!-- 任务详情常驻：以前只有打开内嵌浏览器才点得到，任务跑完或没开浏览器
+             就彻底没入口了。它看的是实时日志与进度，本来就与浏览器无关。 -->
+        <n-tooltip trigger="hover" placement="bottom">
+          <template #trigger>
+            <n-button
+              quaternary size="small" circle @click="detailOpen = true"
+              data-test="open-detail"
+            >
+              <template #icon><AppIcon name="terminal" :size="15" /></template>
+            </n-button>
+          </template>
+          任务详情与实时日志
+        </n-tooltip>
+
+        <n-tooltip v-if="!browser.open" trigger="hover" placement="bottom">
+          <template #trigger>
+            <n-button quaternary size="small" circle @click="openBrowser('manual')">
+              <template #icon><AppIcon name="globe" :size="15" /></template>
+            </n-button>
+          </template>
+          打开内嵌浏览器（登录 / 查看页面）
+        </n-tooltip>
+
+        <!-- 功能图标（终端/浏览器）与状态图标（cookie/接管）分组 -->
+        <span class="titlebar-divider" />
+
+        <n-tooltip trigger="hover" placement="bottom">
+          <template #trigger>
+            <span class="meta" :class="{ on: (session.health.cookies || 0) > 0 }">
+              <AppIcon name="key" :size="13" />
+              {{ session.health.cookies || 0 }}
+            </span>
+          </template>
+          已保存 {{ session.health.cookies || 0 }} 条 Cookie
+        </n-tooltip>
+
+        <span class="meta" :class="{ on: browser.attached }">
+          <AppIcon name="plug" :size="13" />
+          {{ browser.attached ? "已接管" : "未接管" }}
+        </span>
+
+        <div v-if="hasDesktop" class="ml-1 flex h-[var(--titlebar-h)] items-stretch">
+          <button class="win-btn" title="最小化" @click="win.minimize()">
+            <AppIcon name="minimize" :size="14" />
+          </button>
+          <button class="win-btn" title="最大化 / 还原" @click="win.toggleMaximize()">
+            <AppIcon name="maximize" :size="12" />
+          </button>
+          <button class="win-btn close" title="关闭" @click="win.close()">
+            <AppIcon name="close" :size="14" />
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- ---------------------------------------------------------- 全局任务条 -->
+    <TaskBar v-if="task.running" @detail="detailOpen = true" />
+
+    <!-- ---------------------------------------------------------- 主体 -->
+    <div class="main-row flex min-h-0 flex-1">
+      <nav class="nav" data-test="sidenav">
+        <button
+          v-for="item in NAV" :key="item.key"
+          class="nav-item"
+          :class="{ active: current === item.key }"
+          :data-view="item.key"
+          @click="go(item)"
+        >
+          <AppIcon :name="item.icon" :size="17" />
+          <span class="flex-1 text-left nav-label">{{ item.label }}</span>
+          <span v-if="badgeOf(item)" class="nav-badge">{{ badgeOf(item) }}</span>
+        </button>
+
+        <div class="mt-auto border-t border-line pt-3 nav-foot">
+          <div class="foot-row">
+            <span class="t-dim">配置库</span>
+            <b class="mono t-body">v{{ session.system.schema || "—" }}</b>
+          </div>
+          <div class="foot-row">
+            <span class="t-dim">任务历史</span>
+            <b class="mono t-body">{{ session.system.runs ?? 0 }}</b>
+          </div>
+        </div>
+      </nav>
+
+      <main class="relative min-h-0 min-w-0 flex-1 overflow-hidden">
+        <!--
+          关键：flex 子项必须 min-h-0 才能让 overflow 生效。
+          缺了它窗口缩放时内容会把 flex 容器撑大，表格被底部/底部滚动条遮挡。
+        -->
+        <div class="h-full min-h-0 overflow-auto">
+          <router-view v-slot="{ Component }">
+            <transition name="page-fade" mode="out-in">
+              <component :is="Component" />
+            </transition>
+          </router-view>
+        </div>
+      </main>
+
+      <BrowserDock />
+    </div>
+
+    <!-- 内核提问：需要用户当场输入的情境（例如等待超时后重新索取链接）。
+         走 Naive 的模态而不是自己搭浮层 —— 遮罩、焦点陷阱、Esc 都由组件负责。 -->
+    <n-modal
+      :show="Boolean(task.ask)" preset="card" :style="askStyle" :bordered="false"
+      :mask-closable="false" :closable="false" data-test="ask-modal"
+    >
+      <template #header>
+        <div class="flex items-center gap-2">
+          <AppIcon name="terminal" :size="16" />
+          <span>需要输入</span>
+        </div>
+      </template>
+      <p class="t-body t-mute">{{ task.ask?.prompt }}</p>
+      <n-input
+        v-model:value="askValue" class="mt-3" placeholder="输入后回车提交，留空表示跳过"
+        data-test="ask-input" @keyup.enter="submitAsk"
+      />
+      <div class="mt-3 flex justify-end gap-2">
+        <n-button size="small" data-test="ask-skip" @click="answerAsk('')">跳过</n-button>
+        <n-button size="small" type="primary" data-test="ask-submit" @click="submitAsk">
+          提交
+        </n-button>
+      </div>
+    </n-modal>
+
+    <TaskDetailDrawer v-model:show="detailOpen" />
+  </div>
+</template>
+
+<style scoped>
+/* 状态胶囊：只有需要被注意的状态才着色，空闲时保持中性 */
+.pill {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-sm);
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: var(--fs-aux);
+  line-height: var(--lh-aux);
+  color: var(--text-2);
+  max-width: 520px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.pill .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-3);
+  flex: none;
+}
+.pill .dot.live {
+  background: var(--alt);
+  box-shadow: 0 0 0 3px var(--alt-soft);
+}
+.tone-brand {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+  color: var(--text-1);
+}
+.tone-brand .dot {
+  background: var(--brand);
+}
+.tone-alt {
+  border-color: var(--alt);
+  background: var(--alt-soft);
+  color: var(--text-1);
+}
+.tone-ok {
+  border-color: var(--ok);
+  background: var(--ok-soft);
+  color: var(--text-1);
+}
+.tone-ok .dot {
+  background: var(--ok);
+}
+.tone-warn {
+  border-color: var(--warn);
+  background: var(--warn-soft);
+  color: var(--text-1);
+}
+.tone-warn .dot {
+  background: var(--warn);
+}
+.tone-err {
+  border-color: var(--err);
+  background: var(--err-soft);
+  color: var(--text-1);
+}
+.tone-err .dot {
+  background: var(--err);
+}
+
+.titlebar-divider {
+  width: 1px;
+  height: 18px;
+  background: var(--line);
+  margin: 0 4px;
+  flex: none;
+}
+
+.meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--r-sm);
+  font-size: var(--fs-aux);
+  color: var(--text-3);
+}
+.meta.on {
+  color: var(--alt);
+  background: var(--alt-soft);
+}
+
+.win-btn {
+  width: 44px;
+  border: none;
+  background: transparent;
+  color: var(--text-2);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background var(--mo-fast) var(--ease), color var(--mo-fast) var(--ease);
+}
+.win-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-1);
+}
+.win-btn.close:hover {
+  background: var(--close-hover);
+  color: var(--close-hover-text);
+}
+
+.nav {
+  width: var(--nav-w);
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--sp-md) var(--sp-sm);
+  background: var(--bg-surface);
+  border-right: 1px solid var(--line);
+  overflow-y: auto;
+}
+.nav-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 36px;
+  padding: 0 10px;
+  border: none;
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--text-2);
+  font-family: var(--font-family);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+  transition: background var(--mo-fast) var(--ease), color var(--mo-fast) var(--ease);
+}
+.nav-item:hover {
+  background: var(--bg-hover);
+  color: var(--text-1);
+}
+.nav-item.active {
+  background: var(--brand-soft);
+  color: var(--brand-text);
+}
+.nav-item.active::before {
+  content: "";
+  position: absolute;
+  left: -8px;
+  top: 8px;
+  bottom: 8px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--brand);
+}
+.nav-badge {
+  /* 弱化：只是个计数，不做成未读消息徽章 */
+  color: var(--text-3);
+  font-size: var(--fs-note);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+.nav-item.active .nav-badge {
+  color: var(--brand-text);
+  opacity: 0.7;
+}
+
+.foot-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 10px;
+  font-size: var(--fs-aux);
+}
+
+/* 窄窗：侧栏收成纯图标，标题栏元信息让位给状态胶囊 */
+@media (max-width: 1080px) {
+  /* 主体改成上下布局，dock 从右侧变成底部 */
+  .main-row {
+    flex-direction: column;
+  }
+}
+@media (max-width: 640px) {
+  .nav {
+    width: 52px;
+    padding-inline: 6px;
+  }
+  .nav-item {
+    padding: 0;
+    justify-content: center;
+  }
+  .nav-item.active::before {
+    left: -6px;
+  }
+  .nav-label,
+  .nav-badge,
+  .nav-foot {
+    display: none;
+  }
+}
+@media (max-width: 560px) {
+  .meta {
+    display: none;
+  }
+}
+</style>

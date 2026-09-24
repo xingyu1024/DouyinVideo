@@ -1,0 +1,331 @@
+# -*- coding: utf-8 -*-
+"""
+多线程下载池测试：起一个本地 HTTP 服务，真实下载，验证并发数、跳过、取消、重试。
+
+运行：.venv/Scripts/python.exe tools/test_downloader.py
+"""
+
+from __future__ import annotations
+
+import functools
+import http.server
+import os
+import shutil
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+from typing import Dict, List
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from adapters.fetcher import RequestsFetcher  # noqa: E402
+from core.cancel import CancellationToken  # noqa: E402
+from core.domain import DownloadJob  # noqa: E402
+from core.downloader import DownloadPool, PoolConfig  # noqa: E402
+from core.ports import DownloadObserver, NullContext  # noqa: E402
+
+ROOT = Path(__file__).resolve().parent.parent
+
+PASSED = 0
+FAILED = 0
+
+
+def check(name: str, condition: bool, detail: str = "") -> None:
+    global PASSED, FAILED
+    if condition:
+        PASSED += 1
+        print(f"  [OK] {name}")
+    else:
+        FAILED += 1
+        print(f"  [FAIL] {name} {detail}")
+
+
+class PeakObserver(DownloadObserver):
+    """记录并发峰值：on_start 加一，on_finish 减一。"""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.active = 0
+        self.peak = 0
+        self.starts = 0
+        self.slots: set = set()
+
+    def on_start(self, slot, job, total) -> None:
+        with self._lock:
+            self.active += 1
+            self.starts += 1
+            self.slots.add(slot)
+            self.peak = max(self.peak, self.active)
+
+    def on_progress(self, slot, delta) -> None:
+        pass
+
+    def on_finish(self, slot, result) -> None:
+        with self._lock:
+            self.active -= 1
+
+
+class SlowHandler(http.server.SimpleHTTPRequestHandler):
+    """带延迟的静态文件服务，让并发可被观测到。"""
+
+    def do_GET(self) -> None:
+        if "slow" in self.path:
+            time.sleep(0.4)
+        super().do_GET()
+
+    def do_HEAD(self) -> None:
+        super().do_HEAD()
+
+    def log_message(self, *args) -> None:  # 静音
+        pass
+
+
+def start_server(root: Path):
+    handler = functools.partial(SlowHandler, directory=str(root))
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return httpd, f"http://127.0.0.1:{httpd.server_port}"
+
+
+def make_jobs(base_url: str, dest_dir: str, count: int = 10, slow: bool = True,
+              size: int = 50000) -> List[DownloadJob]:
+    jobs = []
+    for i in range(count):
+        name = f"file_{i:03d}.bin"
+        jobs.append(
+            DownloadJob(
+                url=f"{base_url}/{'slow/' if slow else ''}{name}",
+                dest=os.path.join(dest_dir, name),
+                kind="video",
+                title=name,
+                min_size=1024,
+            )
+        )
+    return jobs
+
+
+def main() -> int:
+    workspace = Path(tempfile.mkdtemp(prefix="dltest_"))
+    source = workspace / "www"
+    (source / "slow").mkdir(parents=True)
+    dest = workspace / "out"
+    dest.mkdir()
+
+    for i in range(10):
+        data = b"x" * 50000
+        (source / f"file_{i:03d}.bin").write_bytes(data)
+        (source / "slow" / f"file_{i:03d}.bin").write_bytes(data)
+
+    httpd, base_url = start_server(source)
+    print(f"本地测试服务：{base_url}\n")
+
+    try:
+        # 1. 并发下载
+        print("[1] 并发下载 10 个文件（workers=4）")
+        observer = PeakObserver()
+        fetcher = RequestsFetcher(timeout=20, retries=1, chunk_size=8192,
+                                  skip_existing=True)
+        pool = DownloadPool(fetcher, NullContext(),
+                            PoolConfig(workers=4, timeout=20, retries=1),
+                            observer)
+        jobs = make_jobs(base_url, str(dest))
+        started = time.time()
+        results = pool.run(jobs)
+        elapsed = time.time() - started
+        ok_count = sum(1 for r in results if r.ok)
+        check("全部下载成功", ok_count == 10, f"实际 {ok_count}")
+        check("文件确实落盘", len(list(dest.glob('*.bin'))) == 10)
+        check("并发峰值 > 1（确实并行）", observer.peak > 1, f"峰值 {observer.peak}")
+        check("并发峰值 <= 线程数 4", observer.peak <= 4, f"峰值 {observer.peak}")
+        check("槽位复用（未超过 4 个）", len(observer.slots) <= 4,
+              f"用到槽位 {sorted(observer.slots)}")
+        check(f"并发耗时应明显短于串行（实测 {elapsed:.2f}s）", elapsed < 3.0)
+        check("统计正确", pool.stats.success == 10 and pool.stats.failed == 0,
+              str(pool.stats.as_dict()))
+        pool.shutdown()
+
+        # 2. 跳过已存在
+        print("\n[2] 重复下载同一批（skip_existing）")
+        pool2 = DownloadPool(RequestsFetcher(retries=0), NullContext(),
+                             PoolConfig(workers=4), PeakObserver())
+        results2 = pool2.run(make_jobs(base_url, str(dest)))
+        skipped = sum(1 for r in results2 if r.skipped)
+        check("全部跳过", skipped == 10, f"实际跳过 {skipped}")
+        check("统计记为 skipped", pool2.stats.skipped == 10, str(pool2.stats.as_dict()))
+        pool2.shutdown()
+
+        # 3. 取消
+        print("\n[3] 取消令牌")
+        token = CancellationToken()
+        pool3 = DownloadPool(RequestsFetcher(retries=0), NullContext(),
+                             PoolConfig(workers=2), PeakObserver(), token)
+        futures = pool3.submit_many(make_jobs(base_url, str(dest / "cancel"), slow=False))
+        token.cancel("测试取消")
+        results3 = pool3.wait()
+        cancelled = sum(1 for r in results3 if "取消" in (r.error or ""))
+        check("取消后有任务被中止", cancelled > 0, f"取消 {cancelled} / 共 {len(results3)}")
+        check("已取消的文件没有落盘",
+              not (dest / "cancel").exists() or len(list((dest / "cancel").glob("*.bin"))) < 10,
+              f"落盘 {len(list((dest / 'cancel').glob('*.bin')))} 个")
+        pool3.shutdown()
+
+        # 4. 失败与重试
+        print("\n[4] 404 地址应记为失败")
+        pool4 = DownloadPool(RequestsFetcher(timeout=10, retries=0), NullContext(),
+                             PoolConfig(workers=2, retries=0), PeakObserver())
+        bad = [DownloadJob(url=f"{base_url}/not_exists.bin",
+                           dest=str(dest / "bad.bin"), title="bad.bin")]
+        results4 = pool4.run(bad)
+        check("返回失败结果", results4 and not results4[0].ok and not results4[0].skipped)
+        check("失败原因非空", bool(results4[0].error), results4[0].error)
+        check("失败计数 +1", pool4.stats.failed == 1, str(pool4.stats.as_dict()))
+        pool4.shutdown()
+
+        # 5. 过小文件视为异常
+        print("\n[5] 小于阈值视为异常文件")
+        pool5 = DownloadPool(RequestsFetcher(timeout=10, retries=0), NullContext(),
+                             PoolConfig(workers=1, retries=0), PeakObserver())
+        tiny = [DownloadJob(url=f"{base_url}/file_000.bin", dest=str(dest / "tiny.bin"),
+                            title="tiny.bin", min_size=10 * 1024 * 1024)]
+        results5 = pool5.run(tiny)
+        check("判定为失败", results5 and not results5[0].ok)
+        check("提示文件异常", "文件异常" in (results5[0].error or ""), results5[0].error)
+        check("未留下 .part 残留", not (dest / "tiny.bin.part").exists())
+        pool5.shutdown()
+
+        # 6. 配置来自数据库设置
+        print("\n[6] PoolConfig 从设置读取")
+        settings: Dict[str, object] = {
+            "thread_count": 8,
+            "request_timeout": 30,
+            "retry_count": 2,
+            "chunk_size_kb": 128,
+            "min_file_size_kb": 2,
+            "skip_existing": 1,
+        }
+        cfg = PoolConfig.from_settings(settings)
+        check("线程数 = 8", cfg.workers == 8, str(cfg.workers))
+        check("超时 = 30", cfg.timeout == 30)
+        check("分块 = 128KB", cfg.chunk_size == 128 * 1024)
+        check("最小体积 = 2KB", cfg.min_file_size == 2 * 1024)
+        check("跳过已存在 = True", cfg.skip_existing is True)
+        cfg2 = PoolConfig.from_settings({"thread_count": 999})
+        check("线程数上限 32", cfg2.workers == 32, str(cfg2.workers))
+
+        # 7. 防盗链请求头（曾因缺失 Referer 导致全部 403）
+        print("\n[7] 请求头与备用地址")
+        from adapters.fetcher import DEFAULT_HEADERS
+        from core.domain import DEFAULT_REFERER
+
+        check("默认头带 Referer", DEFAULT_HEADERS.get("referer") == DEFAULT_REFERER,
+              str(DEFAULT_HEADERS.get("referer")))
+        check("默认头不再发 authority（HTTP/2 伪头）",
+              "authority" not in DEFAULT_HEADERS, str(list(DEFAULT_HEADERS)))
+        check("不再伪装成页面导航（sec-fetch-dest: document）",
+              DEFAULT_HEADERS.get("sec-fetch-dest") != "document")
+
+        job = DownloadJob(url="https://a/1.mp4", dest="1.mp4",
+                          urls=["https://a/1.mp4", "https://b/1.mp4", "https://c/1.mp4"])
+        check("第 1 次用首选地址", job.url_for_attempt(0) == "https://a/1.mp4")
+        check("第 2 次换备用节点", job.url_for_attempt(1) == "https://b/1.mp4")
+        check("第 3 次继续换", job.url_for_attempt(2) == "https://c/1.mp4")
+        check("超出后循环回第一个", job.url_for_attempt(3) == "https://a/1.mp4")
+        single = DownloadJob(url="https://only/1.mp4", dest="1.mp4")
+        check("无备用地址时始终用唯一地址",
+              single.url_for_attempt(5) == "https://only/1.mp4")
+
+        # 8. 架构边界：核心层不得依赖适配器
+        print("\n[8] 架构边界")
+        import pathlib
+
+        violations = []
+        for path in pathlib.Path(ROOT / "core").rglob("*.py"):
+            text = path.read_text(encoding="utf-8")
+            if "from adapters" in text or "import adapters" in text:
+                violations.append(str(path))
+        check("core/ 未 import adapters", not violations, str(violations))
+
+        # 9. 导航容错：抖音短链是页面内 JS 跳转，Playwright 会把它报成
+        #    「被另一个导航打断」。这条回归锁住的是：这种情况不能再让
+        #    「接管浏览器」整体失败（真机上被 init_url 里的一条短链搞挂过）。
+        print("\n[9] 导航容错")
+        from adapters.browser import (  # noqa: E402
+            PlaywrightBrowser, PlaywrightError, PlaywrightTimeoutError,
+        )
+
+        class FakePage:
+            def __init__(self, error=None) -> None:
+                self.url = "about:blank"
+                self._error = error
+                self.calls: List[dict] = []
+
+            def goto(self, url, **kwargs):
+                self.calls.append({"url": url, **kwargs})
+                if self._error:
+                    raise self._error
+                self.url = url
+
+        class LogCtx:
+            def __init__(self) -> None:
+                self.lines: List[tuple] = []
+
+            def log(self, message, level="info"):
+                self.lines.append((level, message))
+
+            def state(self, *_a, **_kw):
+                pass
+
+        browser = PlaywrightBrowser(context=LogCtx())
+        browser.page = FakePage()
+        browser._safe_goto("https://www.douyin.com/user/self")
+        check("正常地址能打开", browser.page.url == "https://www.douyin.com/user/self")
+        check("用 domcontentloaded 等（不等 load 就不容易被跳转打断）",
+              browser.page.calls[0].get("wait_until") == "domcontentloaded",
+              str(browser.page.calls[0]))
+
+        interrupted = PlaywrightError(
+            'Page.goto: Navigation to "https://v.douyin.com/x/" is interrupted by '
+            'another navigation to "https://www.douyin.com/user/self"'
+        )
+        browser.page = FakePage(interrupted)
+        survived = True
+        try:
+            browser._safe_goto("https://v.douyin.com/x/")
+        except Exception:  # noqa: BLE001
+            survived = False
+        check("短链跳转打断被容忍，不再抛出", survived)
+        check("并且留下了警告日志",
+              any(level == "warn" for level, _ in browser.ctx.lines),
+              str(browser.ctx.lines))
+
+        browser.page = FakePage(PlaywrightTimeoutError("Timeout 30000ms exceeded"))
+        survived = True
+        try:
+            browser._safe_goto("https://slow.example/")
+        except Exception:  # noqa: BLE001
+            survived = False
+        check("导航超时不再中断整个流程", survived)
+
+        browser.page = FakePage(PlaywrightError("net::ERR_NAME_NOT_RESOLVED"))
+        raised = False
+        try:
+            browser._safe_goto("https://nope.invalid/")
+        except PlaywrightError:
+            raised = True
+        check("其它类型的导航错误照旧抛出（不掩盖真故障）", raised)
+
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        shutil.rmtree(workspace, ignore_errors=True)
+
+    print("\n" + "=" * 60)
+    print(f"结果：通过 {PASSED}，失败 {FAILED}")
+    print("=" * 60)
+    return 0 if FAILED == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,27 @@
+/**
+ * 预加载脚本：渲染进程与主进程之间唯一的桥。
+ *
+ * 只暴露「桌面能力」，不暴露任何 node API——界面若被注入了恶意脚本，
+ * 它能拿到的也只有这几个无害的方法。
+ */
+
+const { contextBridge, ipcRenderer } = require("electron");
+
+contextBridge.exposeInMainWorld("desktopAPI", {
+  /** API 地址与令牌。界面所有 HTTP 请求都基于它。 */
+  info: () => ipcRenderer.invoke("app:info"),
+  /** 把内嵌浏览器视图摆到指定矩形（坐标相对窗口左上角，CSS 像素）。 */
+  setBrowserBounds: (bounds) => ipcRenderer.invoke("browser:set-bounds", bounds),
+  /** 显示 / 隐藏内嵌浏览器视图。 */
+  setBrowserVisible: (visible) => ipcRenderer.invoke("browser:set-visible", visible),
+  /** 挑选目录（设置页的保存路径用）。 */
+  pickDirectory: () => ipcRenderer.invoke("dialog:directory"),
+  /** 同步窗口底色。无边框窗口在缩放/最大化时会露出底色，换主题后要跟着改，否则闪色。 */
+  setBackgroundColor: (color) => ipcRenderer.invoke("window:background", color),
+  /** 窗口按钮。窗口是无边框自绘的，最小化/最大化/关闭只能走这里。 */
+  windowControl: {
+    minimize: () => ipcRenderer.invoke("window:minimize"),
+    toggleMaximize: () => ipcRenderer.invoke("window:toggle-maximize"),
+    close: () => ipcRenderer.invoke("window:close"),
+  },
+});

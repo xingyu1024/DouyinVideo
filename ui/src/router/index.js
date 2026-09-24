@@ -1,0 +1,47 @@
+import { createRouter, createWebHashHistory } from "vue-router";
+
+/**
+ * 用 hash 模式：界面既可能由内核托管（http://127.0.0.1:<port>/），
+ * 也可能以 file:// 直接打开，hash 是两种情况下都成立的路由方案。
+ *
+ * 四个页面就是用户要的全部：主页 / 主页清单 / 下载记录 / 设置。
+ * 「主页档案」已合并进主页清单，日志并入设置的诊断区。
+ */
+const routes = [
+  {
+    path: "/",
+    name: "home",
+    component: () => import("../views/HomeView.vue"),
+    meta: { title: "主页", view: "home" },
+  },
+  {
+    path: "/authors",
+    name: "authors",
+    component: () => import("../views/AuthorListView.vue"),
+    meta: { title: "主页清单", view: "authors" },
+  },
+  {
+    path: "/records",
+    name: "records",
+    component: () => import("../views/RecordsView.vue"),
+    meta: { title: "下载记录", view: "records" },
+  },
+  {
+    path: "/settings",
+    name: "settings",
+    component: () => import("../views/SettingsView.vue"),
+    meta: { title: "设置", view: "settings" },
+  },
+  { path: "/:pathMatch(.*)*", redirect: "/" },
+];
+
+const router = createRouter({
+  history: createWebHashHistory(),
+  routes,
+});
+
+export const NAV_ITEMS = routes
+  .filter((route) => route.meta?.view)
+  .map((route) => ({ key: route.meta.view, label: route.meta.title, path: route.path }));
+
+export default router;
