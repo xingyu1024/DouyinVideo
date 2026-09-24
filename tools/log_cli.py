@@ -29,11 +29,11 @@ from typing import List, Optional
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from adapters.file_log import (  # noqa: E402
-    PROJECT_ROOT,
     clean_logs,
     latest_run_log,
     list_logs,
 )
+from core.paths import DATA_ROOT  # noqa: E402
 from core.storage import get_db  # noqa: E402
 
 RUN_PATTERN = re.compile(r"^\d{8}_\d{6}_")
@@ -50,7 +50,7 @@ def _log_dir() -> str:
 def _resolve_dir(log_dir: Optional[str]) -> Path:
     directory = Path(log_dir or _log_dir())
     if not directory.is_absolute():
-        directory = PROJECT_ROOT / directory
+        directory = DATA_ROOT / directory
     return directory
 
 

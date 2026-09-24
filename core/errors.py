@@ -9,7 +9,7 @@ import traceback
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+from core.paths import DATA_ROOT
 
 
 class BaseError(ValueError):
@@ -72,7 +72,7 @@ def write_error_log(
     """
     directory = Path(log_dir)
     if not directory.is_absolute():
-        directory = PROJECT_ROOT / log_dir
+        directory = DATA_ROOT / log_dir
     directory.mkdir(parents=True, exist_ok=True)
 
     day = time.strftime("%Y-%m-%d")

@@ -31,9 +31,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-ROOT = Path(__file__).resolve().parent.parent
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # 仅为引导 app.* 可导入
+
+from core.paths import DATA_ROOT  # noqa: E402
 
 from app.api_context import (  # noqa: E402
     ApiContext,
@@ -486,7 +486,7 @@ class ApiApp:
         registry = getattr(self.service, "author_registry", None) if self.runtime else None
         save_path = Path(getattr(registry, "save_dir", "video") or "video")
         if not save_path.is_absolute():
-            save_path = ROOT / save_path
+            save_path = DATA_ROOT / save_path
 
         log_dir = ""
         if self.runtime:
@@ -582,7 +582,7 @@ class ApiApp:
         try:
             path = Path(target)
             if not path.is_absolute():
-                path = ROOT / path
+                path = DATA_ROOT / path
             if path.is_dir():
                 os.startfile(str(path))  # type: ignore[attr-defined]
             elif path.is_file():
@@ -825,7 +825,7 @@ class ApiHandler(BaseHTTPRequestHandler):
         为什么要绕内核而不是 file://：界面是 http 页面（webSecurity 开着），
         Chromium 一律拒绝它加载 file:// 资源，只在控制台留一句
         "Not allowed to load local resource"，界面上就是一片空白。
-        记录里的 file_path 是**相对项目根**存的，这里按同一个基准还原。
+        记录里的 file_path 是**相对数据根**存的，这里按同一个基准还原。
 
         支持 Range：<video> 拖进度条要靠它，没有 Range 就只能从头播到尾。
         """
@@ -838,10 +838,10 @@ class ApiHandler(BaseHTTPRequestHandler):
 
         target = Path(rel)
         if not target.is_absolute():
-            target = ROOT / rel
+            target = DATA_ROOT / rel
         target = target.resolve()
-        # 与 _static 同一套护栏：只允许读项目根以内的文件
-        if not str(target).startswith(str(ROOT)):
+        # 与 _static 同一套护栏：只允许读数据根以内的文件
+        if not str(target).startswith(str(DATA_ROOT)):
             return self._fail("非法路径", 403)
         if not target.is_file():
             return self._fail("文件已不在磁盘上（可能被移动或删除）", 404)

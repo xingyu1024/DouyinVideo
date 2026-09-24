@@ -35,12 +35,14 @@
    `findPython()`（`:79`）找 `projectRoot/.venv/Scripts/python.exe`；
    `spawn(python, [projectRoot/app/server.py], {cwd: projectRoot})`（`:140-164`）。
    打包后 `__dirname` 落进 `app.asar`，这套解析全失效 → **必须按 `app.isPackaged` 分叉**。
-2. **内核有**四份各自独立的 `PROJECT_ROOT`****（M1 之后重新数过，比初稿多三处）：
-   `core/storage.py:31`、`adapters/browser.py:28`、`adapters/file_log.py:33`、`core/errors.py:12`，
-   全都是 `Path(__file__).resolve().parent.parent`。冻结后 `__file__` 落在只读 bundle 内
+2. **内核有五份各自独立的"程序根"**（M1 之后重新数过，比初稿多三处；M2a 实现时又漏出第五处）：
+   `core/storage.py:31`、`adapters/browser.py:28`、`adapters/file_log.py:33`、`core/errors.py:12`
+   都写作 `Path(__file__).resolve().parent.parent` 的具名常量；`app/server.py:34` 的 `ROOT`
+   名字不同、看着像纯引导语句，实际管着 `save_path` / 打开目录 / `/api/media` 三处落点——
+   M2a 只搜 `PROJECT_ROOT` 时一度漏掉它。冻结后 `__file__` 落在只读 bundle 内
    （M1 实测：日志被写进 `_internal\video\Log\`，`find_chromium()` 报「未找到」），
    注释里"打包后也不会失效"是**错的**。
-   `save_dir` 是第五处、但**机制不同**：它保持相对字符串（`download_service.py:864` 拼路径），
+   `save_dir` 不在这五份里，它**机制不同**：保持相对字符串（`download_service.py:864` 拼路径），
    实际按**当前工作目录**解析——外壳现在传 `cwd: projectRoot`，所以源码态恰好看不出来。
    幸而 `ConfigDB(db_path=…)`（`:514`）与 `get_db(db_path=…)`（`:1590`）已有注入缝。
 3. **运行时需一个 Chromium**：`adapters/browser.py:67-69` `find_chromium()` 在
@@ -129,17 +131,24 @@ M1 未覆盖、顺延到后续里程碑：`connect_over_cdp` 接管 Electron 内
 M1 之后重新盘过改动面：**比初稿估的大，且分成风险完全不同的两块**，故拆子步。
 初稿说"改动集中"是不准确的。
 
-**M2a — 统一四份 `PROJECT_ROOT`，接 `DY_DATA_ROOT`**（低风险，源码态应当零行为变化）
+**M2a — 统一五份"程序根"，接 `DY_DATA_ROOT`**  ✅ 已完成（2026-09-25）
 - 新增 `core/paths.py` 作为唯一出口：优先 `DY_DATA_ROOT`，其次冻结态
   （`getattr(sys, "frozen", False)`）回落 `%APPDATA%\DouyinVideo`，都没有则沿用
   `__file__/../..`。放 `core/` 是因为 `adapters → core` 是允许方向，反过来会被
   `test_protocol_guard.py` 拦住。
-- 四处各自算根的地方改为 import：`core/storage.py:31`、`core/errors.py:12`、
-  `adapters/browser.py:28`、`adapters/file_log.py:33`。
+- **实现时把根拆成了两个**：`APP_ROOT`（程序在哪，冻结态是 exe 目录，喂 `find_chromium`）
+  与 `DATA_ROOT`（数据写哪，喂库与日志）。合并成一个会立刻踩到新问题是：
+  随包的 `browsers/` 属只读载荷、不该跟着可写根跑，而旧配置迁移文件同理。
+- 五处各自算根的地方改为 import：`core/storage.py:31`、`core/errors.py:12`、
+  `adapters/browser.py:28`、`adapters/file_log.py:33`、`app/server.py:34`
+  （另 `tools/log_cli.py`、`core/services/download_service.py` 的 `DownloadList.txt` 跟进）。
+  `app/server.py` 那处留存了三处落点：`save_path`、打开目录、`/api/media`——
+  后者原本用 `ROOT` 做越界护栏，现在改为「只允许读数据根以内的文件」。
   顺带修掉 `adapters/file_log.py:46` 那处"默认目录 import storage、相对目录又用自己根"的分裂。
+  日志首屏的「项目根目录」一行换成「冻结 / 程序目录 / 数据目录」三行——M1 排查时就是靠它定位的。
 - 内核**只认这一个环境变量**，不去分辨自己是安装版还是 portable 版。
-- 验收：源码态全量测试（688 项）+ UI 四步结果与改前逐条一致；
-  冻结态不设变量时日志与库不再落 `_internal`。
+- 验收：`tools/test_paths.py` 17 项守住各形态解析；源码态 14 套件全绿 + UI 四步与改前一致。
+  真实冻结包的落点验证顺延到 M3/M4（需要 electron-builder 产物）。
 
 **M2b — `save_dir` 从"跟着 CWD 走"改成"跟着数据根走"**（风险集中在这，单独一步）
 - 现状：`save_dir` 全程是相对字符串，`download_service.py:864` 拼完直接交给 OS 解析，

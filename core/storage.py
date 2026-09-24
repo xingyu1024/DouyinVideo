@@ -3,7 +3,7 @@
 基于 SQLite 的配置存储层，替代 config.ini / config/config.json。
 
 设计要点：
-- 所有路径基于 PROJECT_ROOT 解析，不再依赖当前工作目录（打包后也不会失效）。
+- 所有路径基于 core.paths 的数据根解析，不依赖当前工作目录；打包态由 DY_DATA_ROOT 指定。
 - cookie 结构化存储，对外仍以 Playwright 需要的 JSON 字符串形式提供，
   因此 InitBrowser 无需改动。
 - 下载列表统一为 download_list 表（list_type 区分 home/like/collection），
@@ -27,13 +27,15 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 
 from core.naming import TEMPLATE_SPECS, check_datetime_format, check_template
+from core.paths import APP_ROOT, DATA_ROOT
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-CONFIG_DIR = PROJECT_ROOT / "config"
+# 配置库跟着数据根走：源码态它就是仓库根，打包态由 DY_DATA_ROOT 决定
+CONFIG_DIR = DATA_ROOT / "config"
 DEFAULT_DB_PATH = CONFIG_DIR / "config.db"
 
-LEGACY_JSON = CONFIG_DIR / "config.json"
-LEGACY_INI = PROJECT_ROOT / "config.ini"
+# 旧配置只可能躺在源码树里，是迁移期的读取目标，不该跟着数据根跑
+LEGACY_JSON = APP_ROOT / "config" / "config.json"
+LEGACY_INI = APP_ROOT / "config.ini"
 
 SCHEMA_VERSION = "4"
 

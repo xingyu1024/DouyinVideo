@@ -974,9 +974,9 @@ class DownloadService:
     @staticmethod
     def _legacy_txt_list() -> List[Dict[str, Any]]:
         """兼容旧的 DownloadList.txt（数据库为空时使用）。"""
-        from core.storage import PROJECT_ROOT
+        from core.paths import APP_ROOT
 
-        txt = PROJECT_ROOT / "DownloadList.txt"
+        txt = APP_ROOT / "DownloadList.txt"
         items: List[Dict[str, Any]] = []
         if not txt.exists():
             return items

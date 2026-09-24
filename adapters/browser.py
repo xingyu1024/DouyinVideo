@@ -6,7 +6,8 @@
 因此将来想换成 DrissionPage、Selenium 或纯接口抓取，只要再写一个适配器。
 
 相比旧代码的改进：
-- 浏览器路径基于项目根目录解析，不再依赖当前工作目录（打包后也不会失效）。
+- 浏览器路径基于 core.paths 的 APP_ROOT 解析，不依赖当前工作目录；
+  打包态找不到时，Playwright 会回落到自己的 registry（外壳注入 PLAYWRIGHT_BROWSERS_PATH）。
 - cookie 读写交给注入的 cookie_store（当前是 ConfigDB），适配器不关心存到哪。
 - headless 变成可配置项（默认关闭，扫码登录需要可见窗口）。
 - 支持**接管已有浏览器**（cdp_endpoint）：UI 模式下 Electron 提供一个内嵌页面，
@@ -23,9 +24,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from core.domain import AuthorInfo
+from core.paths import APP_ROOT
 from core.ports import BrowserPort, NullContext, TaskContext
-
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 # Electron 的内嵌浏览器视图会先加载一个带这个标记的本地页面，
 # 本适配器据此从 /json/list 的众多 target 里认出它（UI 窗口本身也在列表里）。
@@ -64,7 +64,7 @@ def strip_proxy_env() -> List[str]:
     return removed
 
 
-def find_chromium(root: Path = PROJECT_ROOT) -> Optional[str]:
+def find_chromium(root: Path = APP_ROOT) -> Optional[str]:
     """在 browsers/ 下找 chromium 可执行文件，取版本号最大的一个。"""
     candidates = sorted((root / "browsers").glob("chromium-*/chrome-win64/chrome.exe"))
     if candidates:

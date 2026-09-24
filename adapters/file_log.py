@@ -28,9 +28,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from core.domain import DownloadJob, DownloadResult
+from core.paths import APP_ROOT, DATA_ROOT, IS_FROZEN
 from core.ports import DownloadObserver, TaskContext
-
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 LEVELS = {"DEBUG": 10, "INFO": 20, "WARN": 30, "ERROR": 40}
 _LEVEL_NAME = {10: "DEBUG", 20: "INFO", 30: "WARN", 40: "ERROR", 50: "ERROR"}
@@ -43,9 +42,7 @@ _PROGRESS_FLUSH_SECONDS = 2.0
 
 
 def _default_log_dir() -> str:
-    from core.storage import PROJECT_ROOT as STORAGE_ROOT
-
-    return str(STORAGE_ROOT / "video" / "Log")
+    return str(DATA_ROOT / "video" / "Log")
 
 
 class FileLog:
@@ -61,7 +58,7 @@ class FileLog:
         self.level = LEVELS.get((level or "INFO").upper(), 20)
         directory = Path(log_dir) if log_dir else Path(_default_log_dir())
         if not directory.is_absolute():
-            directory = PROJECT_ROOT / directory
+            directory = DATA_ROOT / directory
         directory.mkdir(parents=True, exist_ok=True)
         self.dir = directory
 
@@ -138,7 +135,10 @@ class FileLog:
             "工作目录": os.getcwd(),
             "Python": sys.version.split()[0],
             "系统": f"{platform.system()} {platform.release()}",
-            "项目根目录": str(PROJECT_ROOT),
+            "冻结": "是" if IS_FROZEN else "否",
+            # 源码态这两个根重合；打包态分开了，排查"东西写哪去了"全靠这两行
+            "程序目录": str(APP_ROOT),
+            "数据目录": str(DATA_ROOT),
         }
         for key, value in info.items():
             self.write(f"{key}：{value}", "INFO")
@@ -299,7 +299,7 @@ def list_logs(log_dir: Optional[str] = None) -> List[Path]:
     """列出日志文件，新的在前。"""
     directory = Path(log_dir) if log_dir else Path(_default_log_dir())
     if not directory.is_absolute():
-        directory = PROJECT_ROOT / directory
+        directory = DATA_ROOT / directory
     if not directory.exists():
         return []
     files = [p for p in directory.glob("*.log") if p.is_file()]
