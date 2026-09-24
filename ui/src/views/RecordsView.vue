@@ -502,7 +502,7 @@ onMounted(() => {
   max-width: 100%;
   max-height: 70vh;
   border-radius: var(--r-md);
-  background: #000;
+  background: var(--media-bg);
 }
 .preview-audio {
   width: 100%;

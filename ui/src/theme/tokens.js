@@ -49,6 +49,17 @@ export const chrome = {
   closeHoverText: "#FFFFFF",
 };
 
+/**
+ * 不随主题变的固定色。和 chrome 同理 —— 它们表达的不是"主题色"，
+ * 而是物理/习惯语义，浅色主题下反着来反而错：
+ *   scrim  浮层遮罩：语义是"后面被压住了"，浅色下改成浅灰就失去层级
+ *   media  媒体底衬：视频/图片留白处的底色，纯黑是播放器惯例
+ */
+export const fixed = {
+  scrim: "rgba(0, 0, 0, 0.45)",
+  media: "#000000",
+};
+
 /** 深色（默认主题）。 */
 export const dark = {
   name: "dark",
@@ -57,6 +68,8 @@ export const dark = {
   bgElevated: "#1F1F24",
   bgHover: "rgba(255, 255, 255, 0.06)",
   bgActive: "rgba(255, 255, 255, 0.10)",
+  // 中性弱填充：头像占位、进度条轨道这类"没有交互、只是垫一层"的底
+  fillSoft: "rgba(255, 255, 255, 0.07)",
   text1: "#F2F2F7",
   text2: "#A1A1A6",
   text3: "#6E6E73",
@@ -77,6 +90,7 @@ export const dark = {
   brandAltSoft: "rgba(37, 244, 238, 0.12)",
   ...semantic.dark,
   ...chrome,
+  ...fixed,
   successSoft: "rgba(50, 215, 75, 0.12)",
   warningSoft: "rgba(255, 214, 10, 0.12)",
   errorSoft: "rgba(255, 69, 58, 0.12)",
@@ -91,6 +105,7 @@ export const light = {
   bgElevated: "#FFFFFF",
   bgHover: "rgba(0, 0, 0, 0.04)",
   bgActive: "rgba(0, 0, 0, 0.07)",
+  fillSoft: "rgba(0, 0, 0, 0.06)",
   text1: "#1C1C1E",
   text2: "#5A5A5F",
   text3: "#8E8E93",
@@ -110,6 +125,7 @@ export const light = {
   brandAltSoft: "rgba(0, 124, 121, 0.12)",
   ...semantic.light,
   ...chrome,
+  ...fixed,
   successSoft: "rgba(27, 138, 50, 0.14)",
   warningSoft: "rgba(138, 97, 0, 0.14)",
   errorSoft: "rgba(199, 54, 44, 0.12)",
@@ -138,6 +154,9 @@ export const shadow = {
   none: "none",
   light: "0 1px 2px rgba(0, 0, 0, 0.24)",
   heavy: "0 8px 24px rgba(0, 0, 0, 0.36)",
+  // 右侧停靠面板专用：阴影必须往左落。直接用 heavy 的话方向朝下，
+  // 而面板是通高的，阴影会掉到视口外面，等于没有分隔感。
+  side: "-8px 0 24px rgba(0, 0, 0, 0.35)",
 };
 
 /** 动效（§4.2）：只用于状态变更与层级切换。 */
@@ -152,8 +171,9 @@ export const motion = {
 export const layout = {
   titlebar: 44,
   taskbar: 40,
-  nav: 200,
-  navNarrow: 60,
+  // 宽窗的完整侧栏 / 窄窗的纯图标栏。窄窗只收宽度，侧栏位置不变。
+  nav: 186,
+  navNarrow: 52,
   // 对话框宽度。Naive 的卡片式模态不会被 scoped 样式选中（内容被 teleport 到 body），
   // 只能走内联 style，所以这个值必须从令牌来，不能散在组件里。
   dialog: 520,

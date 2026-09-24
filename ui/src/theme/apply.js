@@ -24,6 +24,9 @@ export function themeVars(mode = "dark") {
     "--bg-elevated": t.bgElevated,
     "--bg-hover": t.bgHover,
     "--bg-active": t.bgActive,
+    "--fill-soft": t.fillSoft,
+    "--scrim": t.scrim,
+    "--media-bg": t.media,
     "--text-1": t.text1,
     "--text-2": t.text2,
     "--text-3": t.text3,
@@ -63,6 +66,7 @@ export function themeVars(mode = "dark") {
 
     "--sh-light": shadow.light,
     "--sh-heavy": shadow.heavy,
+    "--sh-side": shadow.side,
 
     "--mo-fast": motion.fast,
     "--mo-normal": motion.normal,

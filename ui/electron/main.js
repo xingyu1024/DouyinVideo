@@ -245,7 +245,7 @@ function createMainWindow() {
   const win = new BrowserWindow({
     width: 1320,
     height: 880,
-    minWidth: 1080,
+    minWidth: 900,
     minHeight: 700,
     // 与界面底色一致（WINDOW_BG）：最大化/还原的瞬间不会闪一下白底
     backgroundColor: WINDOW_BG,

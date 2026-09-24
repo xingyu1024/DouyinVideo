@@ -437,16 +437,15 @@ onMounted(() => {
   font-size: var(--fs-aux);
 }
 
-/* 窄窗：侧栏收成纯图标，标题栏元信息让位给状态胶囊 */
+/* 窄窗：侧栏收成纯图标栏，标题栏元信息逐级让位。
+
+   这里**绝不能**把 .main-row 改成 column。.nav 是 width + flex:none 的定宽列，
+   一旦主轴变纵向，它就退化成顶部块级元素，main 只能顺延到它下方 ——
+   表格被整个挤到下面就是这么来的（Electron 的 minWidth 正好是 1080px，
+   于是"最窄窗口"必然踩中）。侧栏恒在左侧，只收宽度。 */
 @media (max-width: 1080px) {
-  /* 主体改成上下布局，dock 从右侧变成底部 */
-  .main-row {
-    flex-direction: column;
-  }
-}
-@media (max-width: 640px) {
   .nav {
-    width: 52px;
+    width: var(--nav-narrow);
     padding-inline: 6px;
   }
   .nav-item {
@@ -461,10 +460,17 @@ onMounted(() => {
   .nav-foot {
     display: none;
   }
+  .pill {
+    max-width: 300px;
+  }
 }
-@media (max-width: 560px) {
-  .meta {
+@media (max-width: 900px) {
+  .meta,
+  .pill .t-dim {
     display: none;
+  }
+  .pill {
+    max-width: 200px;
   }
 }
 </style>

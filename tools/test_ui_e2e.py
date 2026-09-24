@@ -325,8 +325,8 @@ def check_interface(desktop: "Desktop") -> None:
             '[data-test="authors-table"] th',
             "els => els.map(e => e.innerText.trim())",
         )
-        expected_cols = ["编号", "昵称", "链接", "作品数", "已下载数", "操作"]
-        check("清单表头就是约定的六列（没有次级信息列）",
+        expected_cols = ["", "编号", "昵称", "链接", "作品数", "已下载", "操作"]
+        check("清单表头就是约定的七列（头像 + 六项，没有次级信息列）",
               headers == expected_cols, f"实际 {headers}")
         check("清单有分页控件", page.locator('[data-test="authors-pagination"]').count() == 1)
         filters = page.eval_on_selector_all(

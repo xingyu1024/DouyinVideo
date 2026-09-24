@@ -423,10 +423,10 @@ onMounted(() => {
   width: 26px;
   height: 26px;
   border-radius: 50%;
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--fill-soft);
   display: grid;
   place-items: center;
-  font-size: 12px;
+  font-size: var(--fs-aux);
   font-weight: 600;
   line-height: 1;
   color: var(--text-2);
@@ -445,7 +445,7 @@ onMounted(() => {
   width: 56px;
   height: 4px;
   border-radius: 2px;
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--fill-soft);
   overflow: hidden;
   flex: none;
 }

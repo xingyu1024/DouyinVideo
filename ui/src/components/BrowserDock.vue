@@ -136,7 +136,7 @@ onBeforeUnmount(() => {
 .dock-mask {
   position: absolute;
   inset: 0;
-  background: rgba(0, 0, 0, 0.45);
+  background: var(--scrim);
   pointer-events: auto;
 }
 .dock {
@@ -155,22 +155,22 @@ onBeforeUnmount(() => {
   border-left: 1px solid var(--line);
   min-height: 0;
   pointer-events: auto;
-  box-shadow: -8px 0 24px rgba(0, 0, 0, 0.35);
+  box-shadow: var(--sh-side);
 }
-/* 窄窗：dock 改成底部面板，不再占右侧空间 */
+/* 窄窗：dock 恒在右侧，只逐级压缩宽度。
+   不改成底部面板 —— 它和内容区抢的是同一段纵向空间，一旦落到底部，
+   表格就只剩一条缝（这正是之前"表格被挤到下面"的帮凶）。 */
 @media (max-width: 1080px) {
   .dock {
-    top: auto;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    width: 100%;
-    min-width: 0;
+    width: 50%;
+    min-width: 320px;
+  }
+}
+@media (max-width: 900px) {
+  .dock {
+    width: 58%;
+    min-width: 260px;
     max-width: none;
-    height: 62vh;
-    border-left: none;
-    border-top: 1px solid var(--line);
-    box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.35);
   }
 }
 .dock-head {
