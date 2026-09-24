@@ -8,7 +8,7 @@
  * 「诊断」是从原来的独立日志页降级来的：内核版本、路径、数据库备份、
  * 日志文件与内容都在这里，属于"出问题时才看"的内容。
  */
-import { computed, h, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, h, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { NButton, NInput, NInputNumber, NMenu, NSelect, NSwitch } from "naive-ui";
 import AppIcon from "../components/AppIcon.vue";
 import LogStream from "../components/LogStream.vue";
@@ -78,17 +78,102 @@ const heading = computed(() => {
   }[active.value] || "";
 });
 
-/** 设置项的控件类型由后端给的 type 决定，界面不自作判断。 */
-function onSettingChange(item, value) {
-  setSetting(item.key, value).then((result) => {
-    if (result.ok) {
-      item.value = result.value;
-      notify(true, "已保存", item.label);
-    } else {
-      refreshSettings();
-      notify(false, "保存失败", result?.error || "");
+/* —— 草稿态 ——
+   控件不再"改一下就写库"：先改本地草稿，点「保存」才提交。
+   否则改错了没法反悔，而且用户根本不知道到底存没存上。 */
+const settingDraft = reactive({});
+const ruleDraft = reactive({});
+const saving = ref(false);
+
+const has = (source, key) => Object.prototype.hasOwnProperty.call(source, key);
+
+function settingValue(item) {
+  return has(settingDraft, item.key) ? settingDraft[item.key] : item.value;
+}
+
+function ruleValue(item) {
+  return has(ruleDraft, item.key) ? ruleDraft[item.key] : item.value;
+}
+
+/** 控件类型由后端给的 type 决定，界面不自作判断；这里只记草稿，不发请求。 */
+function stageSetting(item, value) {
+  settingDraft[item.key] = value;
+}
+
+function stageRule(item, value) {
+  ruleDraft[item.key] = value;
+}
+
+const groupDirty = computed(() => {
+  const group = activeGroup.value;
+  if (!group) return [];
+  return group.items.filter((item) => has(settingDraft, item.key)).map((item) => item.key);
+});
+
+const ruleDirty = computed(
+  () => data.nameRule.items.filter((item) => has(ruleDraft, item.key)).map((item) => item.key)
+);
+
+const canSave = computed(() => Boolean(activeGroup.value) || active.value === "naming");
+const hasDirty = computed(() =>
+  activeGroup.value ? groupDirty.value.length > 0 : ruleDirty.value.length > 0
+);
+
+function dropGroupDraft(group) {
+  for (const item of group.items) delete settingDraft[item.key];
+}
+
+function dropRuleDraft() {
+  for (const item of data.nameRule.items) delete ruleDraft[item.key];
+}
+
+/** 保存当前分组的改动。逐项提交，失败的项留在草稿里等用户改。 */
+async function saveGroup() {
+  const group = activeGroup.value;
+  if (!group || saving.value) return;
+  const keys = groupDirty.value;
+  if (!keys.length) return;
+  saving.value = true;
+  let failed = 0;
+  try {
+    for (const item of group.items) {
+      if (!has(settingDraft, item.key)) continue;
+      const result = await setSetting(item.key, settingDraft[item.key]);
+      if (result.ok) delete settingDraft[item.key];
+      else failed += 1;
     }
-  });
+    await refreshSettings();
+  } finally {
+    saving.value = false;
+  }
+  if (failed) notify(false, "没有全部保存", `${failed} 项有问题，已保留在输入框里`);
+  else notify(true, "已保存", `${group.name} · ${keys.length} 项`);
+}
+
+/** 保存文件名模板。模板要过服务端的校验，失败时错误留在草稿上。 */
+async function saveRules() {
+  if (saving.value) return;
+  const keys = ruleDirty.value;
+  if (!keys.length) return;
+  saving.value = true;
+  let failed = 0;
+  try {
+    for (const item of data.nameRule.items) {
+      if (!has(ruleDraft, item.key)) continue;
+      const result = await setNameRule(item.key, ruleDraft[item.key]);
+      if (result.ok) delete ruleDraft[item.key];
+      else failed += 1;
+    }
+    await refreshNameRule();
+  } finally {
+    saving.value = false;
+  }
+  if (failed) notify(false, "没有全部保存", `${failed} 项有问题，已保留在输入框里`);
+  else notify(true, "已保存", `文件名模板 · ${keys.length} 项`);
+}
+
+function saveAll() {
+  return activeGroup.value ? saveGroup() : saveRules();
 }
 
 async function resetGroup() {
@@ -96,30 +181,12 @@ async function resetGroup() {
   if (!group) return;
   const ok = await confirmAction(
     `把「${group.name}」恢复成默认值？`,
-    `${group.items.length} 项都会被改回出厂设置。`,
+    `${group.items.length} 项会填回出厂设置，还要点「保存」才真正生效。`,
     "恢复默认",
     false
   );
   if (!ok) return;
-  for (const item of group.items) {
-    await setSetting(item.key, item.default);
-  }
-  await refreshSettings();
-  notify(true, "已恢复默认", group.name);
-}
-
-// ---------------------------------------------------------------- 文件名模板
-
-function onNameRuleChange(item, value) {
-  setNameRule(item.key, value).then((result) => {
-    if (result.ok) {
-      item.value = result.value;
-      notify(true, "已保存", item.label);
-    } else {
-      refreshNameRule();
-      notify(false, "保存失败", result?.error || "");
-    }
-  });
+  for (const item of group.items) settingDraft[item.key] = item.default;
 }
 
 // ---------------------------------------------------------------- 诊断
@@ -235,7 +302,49 @@ async function autoLoadLatestLog() {
   await loadLog(data.logs.current || rows[0].name);
 }
 
-watch(active, (value) => {
+/** 离开当前分区时，草稿里的改动会被丢弃 —— 必须问一句，别让用户白改。 */
+let reverting = false;
+
+function labelOf(key) {
+  if (key === "naming") return "文件名模板";
+  const matched = /^group:(\d+)$/.exec(key);
+  const group = matched ? data.settings.groups[Number(matched[1])] : null;
+  return group ? group.name : "当前分区";
+}
+
+function pendingOf(key) {
+  if (key === "naming") return ruleDirty.value.length;
+  const matched = /^group:(\d+)$/.exec(key);
+  const group = matched ? data.settings.groups[Number(matched[1])] : null;
+  return group ? group.items.filter((item) => has(settingDraft, item.key)).length : 0;
+}
+
+watch(active, async (value, prev) => {
+  if (reverting) {
+    // 刚刚拒绝了离开，这次是回滚触发的一次，不再重复追问
+    reverting = false;
+  } else if (prev && prev !== value) {
+    const pending = pendingOf(prev);
+    if (pending) {
+      const leave = await confirmAction(
+        "有改动没有保存",
+        `「${labelOf(prev)}」还有 ${pending} 项没保存，离开会丢弃。`,
+        "丢弃改动",
+        true
+      );
+      if (!leave) {
+        reverting = true;
+        active.value = prev;
+        return;
+      }
+      if (prev === "naming") dropRuleDraft();
+      else {
+        const matched = /^group:(\d+)$/.exec(prev);
+        if (matched) dropGroupDraft(data.settings.groups[Number(matched[1])]);
+      }
+    }
+  }
+
   if (value === "diagnostics") {
     refreshLogs();
     refreshSystemInfo();
@@ -263,7 +372,7 @@ onUnmounted(stopUptimeTimer);
   <div class="page" data-page="settings">
     <div class="head">
       <h1 class="t-h2">设置</h1>
-      <span class="t-aux t-dim">改动即时生效并写入配置库</span>
+      <span class="t-aux t-dim">改动先存在本地，点「保存」才写入配置库</span>
     </div>
 
     <div class="body">
@@ -277,10 +386,20 @@ onUnmounted(stopUptimeTimer);
       <section class="panel">
         <div class="panel-head">
           <span class="t-h3">{{ heading }}</span>
-          <n-button v-if="activeGroup" quaternary size="small" @click="resetGroup">
-            <template #icon><AppIcon name="refresh" :size="14" /></template>
-            恢复默认
-          </n-button>
+          <div class="head-ops">
+            <span v-if="hasDirty" class="dirty-hint">有未保存的改动</span>
+            <n-button
+              v-if="canSave" size="small" type="primary" :disabled="!hasDirty"
+              :loading="saving" data-test="settings-save" @click="saveAll"
+            >
+              <template #icon><AppIcon name="save" :size="14" /></template>
+              保存
+            </n-button>
+            <n-button v-if="activeGroup" quaternary size="small" @click="resetGroup">
+              <template #icon><AppIcon name="refresh" :size="14" /></template>
+              恢复默认
+            </n-button>
+          </div>
         </div>
 
         <!-- 普通设置分组 -->
@@ -293,34 +412,34 @@ onUnmounted(stopUptimeTimer);
             <div class="item-control">
               <n-switch
                 v-if="item.type === 'bool'"
-                :value="Boolean(item.value)" size="small"
-                @update:value="(value) => onSettingChange(item, value ? 1 : 0)"
+                :value="Boolean(settingValue(item))" size="small"
+                @update:value="(value) => stageSetting(item, value ? 1 : 0)"
               />
               <n-input-number
                 v-else-if="item.type === 'integer'"
-                :value="Number(item.value)" size="small" style="width: 140px"
+                :value="Number(settingValue(item))" size="small" style="width: 140px"
                 :min="item.min ?? undefined" :max="item.max ?? undefined"
                 :show-button="false"
-                @update:value="(value) => value !== null && onSettingChange(item, value)"
+                @update:value="(value) => value !== null && stageSetting(item, value)"
               />
               <div v-else-if="item.key === 'save_dir'" class="flex gap-2">
                 <n-input
-                  :value="String(item.value ?? '')" size="small" style="width: 300px"
+                  :value="String(settingValue(item) ?? '')" size="small" style="width: 300px"
                   :spellcheck="false"
-                  @update:value="(value) => onSettingChange(item, value)"
+                  @update:value="(value) => stageSetting(item, value)"
                 />
                 <n-button
                   size="small"
-                  @click="async () => { const p = await pickDirectory(); if (p) onSettingChange(item, p); }"
+                  @click="async () => { const p = await pickDirectory(); if (p) stageSetting(item, p); }"
                 >
                   选择
                 </n-button>
               </div>
               <n-input
                 v-else
-                :value="String(item.value ?? '')" size="small" style="width: 300px"
+                :value="String(settingValue(item) ?? '')" size="small" style="width: 300px"
                 :spellcheck="false"
-                @update:value="(value) => onSettingChange(item, value)"
+                @update:value="(value) => stageSetting(item, value)"
               />
             </div>
           </div>
@@ -338,12 +457,13 @@ onUnmounted(stopUptimeTimer);
             </div>
             <div class="flex items-center gap-2">
               <n-input
-                :value="String(item.value ?? '')" size="small" class="flex-1"
-                :status="item.error ? 'error' : item.warning ? 'warning' : undefined"
+                :value="String(ruleValue(item) ?? '')" size="small" class="flex-1"
+                :status="has(ruleDraft, item.key) ? undefined
+                  : item.error ? 'error' : item.warning ? 'warning' : undefined"
                 :spellcheck="false"
-                @update:value="(value) => onNameRuleChange(item, value)"
+                @update:value="(value) => stageRule(item, value)"
               />
-              <n-button size="small" quaternary @click="onNameRuleChange(item, item.default)">
+              <n-button size="small" quaternary @click="stageRule(item, item.default)">
                 恢复默认
               </n-button>
             </div>
@@ -351,7 +471,11 @@ onUnmounted(stopUptimeTimer);
               <span class="t-dim">效果预览</span>
               <span class="mono">{{ item.preview || "—" }}</span>
             </div>
-            <div v-if="item.error" class="msg err">{{ item.error }}</div>
+            <!-- 校验与预览都在服务端，草稿态下这两样都还是"上次保存的结果" -->
+            <div v-if="has(ruleDraft, item.key)" class="msg warn">
+              改动还没保存，上面的预览与校验要等保存后才更新
+            </div>
+            <div v-else-if="item.error" class="msg err">{{ item.error }}</div>
             <div v-else-if="item.warning" class="msg warn">{{ item.warning }}</div>
           </div>
         </div>
@@ -505,8 +629,19 @@ onUnmounted(stopUptimeTimer);
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: var(--sp-md);
   padding-bottom: var(--sp-sm);
   border-bottom: 1px solid var(--line);
+}
+.head-ops {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-sm);
+}
+/* 「有未保存的改动」：保存按钮已经置灰，这行字负责说清为什么 */
+.dirty-hint {
+  font-size: var(--fs-note);
+  color: var(--warn);
 }
 .items {
   display: flex;

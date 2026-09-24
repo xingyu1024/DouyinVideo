@@ -82,6 +82,7 @@ class FakeBrowser(BrowserPort):
         self.listened: List[str] = []
         self.ready = False
         self.cookie_calls = 0
+        self.self_profile: Optional[Dict[str, str]] = None
 
     def ensure_ready(self) -> None:
         self.ready = True
@@ -95,9 +96,12 @@ class FakeBrowser(BrowserPort):
     def front_page_data(self) -> Optional[Dict[str, Any]]:
         return self.front_data
 
-    def refresh_cookies(self) -> int:
+    def refresh_cookies(self, quiet: bool = False) -> int:
         self.cookie_calls += 1
         return 0
+
+    def read_self_profile(self) -> Optional[Dict[str, str]]:
+        return self.self_profile
 
     def take_responses(self, url_contains: str) -> List[Dict[str, Any]]:
         self.listened.append(url_contains)

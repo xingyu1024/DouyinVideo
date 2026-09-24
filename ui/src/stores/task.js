@@ -237,11 +237,13 @@ export function openBrowser(reason = "manual") {
   browser.open = true;
   browser.reason = reason;
   attachBrowser();
+  startCookieSync();
 }
 
 export function closeBrowser() {
   browser.open = false;
   browser.reason = "";
+  stopCookieSync();
 }
 
 /** 接管 Electron 内嵌浏览器视图。任务自己也会顺带接管，这里主要给"去登录"用。 */
@@ -254,13 +256,59 @@ export async function attachBrowser() {
     });
     if (result.ok) {
       browser.attached = true;
-      if (session_.health) session_.health.attached = true;
+      // 内核顺手回了最新 health（含 cookie 条数），别丢 —— 丢了侧栏就一直显示旧的
+      if (result.health) session_.health = result.health;
+      else if (session_.health) session_.health.attached = true;
     } else {
       notify(false, "接管浏览器失败", result.error || "");
     }
   } finally {
     browser.busy = false;
   }
+}
+
+// ---------------------------------------------------------------- cookie 同步
+
+let cookieTimer = null;
+let cookieBaseline = 0;
+let cookieTicks = 0;
+
+/**
+ * 面板打开期间轮询：把浏览器里的 cookie 同步回配置库。
+ *
+ * 内嵌浏览器是 Electron 的持久化 session —— 用户在里面扫码登录后，cookie 只住在
+ * 浏览器里，配置库仍是空的。而界面判断"是否登录"读的是配置库的计数，于是
+ * "明明登录成功了却还显示去登录"。这里每 3 秒同步一次。
+ */
+function startCookieSync() {
+  if (cookieTimer) return;
+  cookieBaseline = (session_.health && session_.health.cookies) || 0;
+  cookieTicks = 0;
+  cookieTimer = setInterval(syncCookies, 3000);
+  syncCookies();
+}
+
+function stopCookieSync() {
+  if (!cookieTimer) return;
+  clearInterval(cookieTimer);
+  cookieTimer = null;
+}
+
+async function syncCookies() {
+  if (!browser.attached) return; // 还没接管，同步也没得同步
+  const result = await post("/api/cookies/sync");
+  if (!result.ok || !result.health) return;
+  session_.health = result.health;
+  if ((result.cookies || 0) <= 0) return;
+
+  if (cookieBaseline === 0 && cookieTicks === 0) {
+    notify(true, "已登录", "Cookie 已同步到配置库");
+    refreshSystemInfo();
+  }
+  // 昵称要等个人页 SSR 就绪才读得到，多试几轮；一直读不到就不再打扰
+  cookieTicks += 1;
+  const named = Boolean(result.health.account && result.health.account.nickname);
+  if (named || cookieTicks >= 10) stopCookieSync();
 }
 
 /** 在内嵌浏览器里打开一个地址（主页清单点链接用）。 */

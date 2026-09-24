@@ -392,9 +392,20 @@ class ApiApp:
             "db": str(self.db.db_path) if self.db else "",
             "schema": self.db.get_meta("schema_version") if self.db else "",
             "cookies": self.db.cookie_count() if self.db else 0,
+            "account": self.account(),
             "attached": bool(getattr(self.runtime.browser, "is_attached", False))
                         if self.runtime else False,
         }
+
+    def account(self) -> Dict[str, str]:
+        """当前登录账号（目前只有昵称）。界面侧栏的账号卡用它。
+
+        昵称是登录时从个人页顺手记下来的 —— 没登录或读不到就是空串，
+        界面据此显示"未登录"，不该当错误。
+        """
+        if not self.db:
+            return {"nickname": ""}
+        return {"nickname": self.db.get_meta("account_nickname") or ""}
 
     def system_info(self) -> Dict[str, Any]:
         """运行时信息：路径、计数、版本。设置页与「关于」区用它，免得散落各处。"""
@@ -567,6 +578,37 @@ class ApiApp:
             detail += "，浏览器里那份等当前任务结束后清掉"
         self.api_context.log(f"已清空 Cookie（{detail}），下次需要重新登录", "warn")
         return {"ok": True, "cookies": 0, "cleared": before, "live": live}
+
+    def sync_cookies(self) -> Dict[str, Any]:
+        """把活着的浏览器 cookie 同步回配置库，返回条数与最新 health。
+
+        内嵌浏览器是 Electron 的持久化 session：用户在里面扫码登录后，cookie 只住在
+        浏览器里，配置库仍是空的。界面读的是配置库的计数，于是"明明登录成功了却还
+        显示去登录"。前端在浏览器面板打开期间轮询这个接口，登录一到就停。
+
+        内核正忙（有任务在跑，worker 线程被占）时同步会排队超时 —— 这不是错误，
+        返回 busy 让前端下次轮询再来。
+        """
+        if not self.db:
+            return {"ok": False, "error": "内核未就绪"}
+        browser = self.runtime.browser if self.runtime else None
+        if browser is None or getattr(browser, "context", None) is None:
+            return {"ok": True, "cookies": self.db.cookie_count(),
+                    "skipped": True, "health": self.health()}
+
+        def action() -> Dict[str, Any]:
+            # 两件事都碰 Playwright，必须一起排到内核线程，省一次往返
+            count = browser.refresh_cookies(quiet=True)
+            profile = browser.read_self_profile() or {}
+            if profile.get("nickname"):
+                self.db.set_meta("account_nickname", profile["nickname"])
+            return {"cookies": count}
+
+        result = self.in_kernel_thread(action, timeout=8)
+        if "cookies" not in result:
+            return {"ok": True, "cookies": self.db.cookie_count(),
+                    "busy": True, "health": self.health()}
+        return {"ok": True, "cookies": result["cookies"], "health": self.health()}
 
 
 # ---------------- HTTP 层 ----------------
@@ -958,6 +1000,9 @@ class ApiHandler(BaseHTTPRequestHandler):
         if path == "/api/browser/init":
             return self._browser_init()
 
+        if path == "/api/cookies/sync":
+            return app.sync_cookies()
+
         if path == "/api/cookies":
             text = str(payload.get("text", ""))
             cookies = db.parse_cookie_text(text)
@@ -1290,9 +1335,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     server = ApiServer(app)
     server.serve_background()
 
+    # 先把内核真正拉起来再宣告 READY：宿主一看到这行就会加载界面，而界面首屏的
+    # /api/bootstrap 要求内核已就绪（未就绪会回 500，界面拿到就静默放弃，首屏成空壳）。
+    # 抢在 boot 前打印 READY 是个掷硬币的竞态 —— boot 实测不到 0.1 秒，宿主多半赢，
+    # 但机器一忙就会输。Electron 的等待超时是 15 秒，同步 boot 完全来得及。
+    app.boot()
     print(f"READY http://{app.host}:{app.port}", flush=True)
     try:
-        threading.Thread(target=app.boot, name="boot", daemon=True).start()
         while True:
             time.sleep(0.5)
     except KeyboardInterrupt:

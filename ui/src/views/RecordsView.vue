@@ -105,6 +105,7 @@ async function openDetail(row) {
 }
 
 const PAGE_SIZES = [
+  { label: "10 条 / 页", value: 10 },
   { label: "20 条 / 页", value: 20 },
   { label: "50 条 / 页", value: 50 },
   { label: "100 条 / 页", value: 100 },

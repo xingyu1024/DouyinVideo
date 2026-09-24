@@ -69,6 +69,24 @@ const status = computed(() => {
 const showTaskTitle = computed(() => task.running && task.label);
 const detailOpen = ref(false);
 
+/* —— 侧栏底部的账号卡 ——
+   登录态与主页的「去登录」同一个口径（配置库 cookie 条数）。昵称是登录时
+   从个人页顺手记下来的，读不到就只显示登录状态，不显示昵称。 */
+const loggedIn = computed(() => (session.health.cookies || 0) > 0);
+const accountName = computed(() => session.health.account?.nickname || "");
+
+/** 头像占位：取昵称首个字符，与主页清单同一套做法；没昵称时用「抖」。 */
+const avatarChar = computed(() => {
+  const name = accountName.value.trim();
+  if (!name) return "抖";
+  const ch = Array.from(name)[0];
+  return /\p{Extended_Pictographic}/u.test(ch) ? ch : ch.toUpperCase();
+});
+
+function openAccount() {
+  openBrowser(loggedIn.value ? "manual" : "login");
+}
+
 // 内嵌浏览器停靠面板的顶边。它和它的遮罩都必须让开应用自己的"外壳"
 // （标题栏 + 任务条）—— 遮罩是 position:fixed + inset:0 + z-index:100，
 // 一旦盖住外壳，标题栏和任务条上的按钮就全被它吃掉：点"任务详情"只会
@@ -219,14 +237,24 @@ onMounted(() => {
         </button>
 
         <div class="mt-auto border-t border-line pt-3 nav-foot">
-          <div class="foot-row">
-            <span class="t-dim">配置库</span>
-            <b class="mono t-body">v{{ session.system.schema || "—" }}</b>
-          </div>
-          <div class="foot-row">
-            <span class="t-dim">任务历史</span>
-            <b class="mono t-body">{{ session.system.runs ?? 0 }}</b>
-          </div>
+          <n-tooltip trigger="hover" placement="right">
+            <template #trigger>
+              <button
+                class="account" :class="{ on: loggedIn }"
+                data-test="account-card" @click="openAccount"
+              >
+                <span class="account-avatar">{{ avatarChar }}</span>
+                <span class="account-text">
+                  <b class="account-name clip">
+                    {{ accountName || (loggedIn ? "已登录" : "未登录") }}
+                  </b>
+                  <i class="account-state">{{ loggedIn ? "已登录" : "点此扫码登录" }}</i>
+                </span>
+              </button>
+            </template>
+            {{ loggedIn ? "打开内嵌浏览器" : "打开内嵌浏览器扫码登录" }}
+            · 配置库 v{{ session.system.schema || "—" }}
+          </n-tooltip>
         </div>
       </nav>
 
@@ -442,12 +470,64 @@ onMounted(() => {
   opacity: 0.7;
 }
 
-.foot-row {
+/* 账号卡：把原来两行「配置库 / 任务历史」的调试式信息换成"我是谁、登没登录"。
+   版本号降级进 tooltip —— 它是排查时才看的东西，不该占导航区最显眼的一行。 */
+.account {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 2px 10px;
+  gap: 9px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--text-2);
+  font-family: var(--font-family);
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--mo-fast) var(--ease), border-color var(--mo-fast) var(--ease);
+}
+.account:hover {
+  background: var(--bg-hover);
+  border-color: var(--line-strong);
+}
+.account-avatar {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--bg-hover);
+  color: var(--text-3);
+  font-size: var(--fs-note);
+  font-weight: var(--fw-medium);
+  line-height: 1;
+}
+.account.on .account-avatar {
+  background: var(--brand-soft);
+  color: var(--brand-text);
+}
+.account-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.account-name {
   font-size: var(--fs-aux);
+  font-weight: var(--fw-medium);
+  color: var(--text-1);
+  line-height: 1.3;
+}
+.account-state {
+  font-style: normal;
+  font-size: var(--fs-note);
+  color: var(--text-3);
+  line-height: 1.3;
+}
+.account.on .account-state {
+  color: var(--ok);
 }
 
 /* 窄窗：侧栏收成纯图标栏，标题栏元信息逐级让位。
@@ -469,8 +549,15 @@ onMounted(() => {
     left: -6px;
   }
   .nav-label,
-  .nav-badge,
-  .nav-foot {
+  .nav-badge {
+    display: none;
+  }
+  /* 账号卡不藏起来：登录态是必须一眼可见的，收成只剩头像 */
+  .account {
+    justify-content: center;
+    padding: 6px 0;
+  }
+  .account-text {
     display: none;
   }
   .pill {

@@ -247,8 +247,12 @@ class BrowserPort(abc.ABC):
         """解析首页 SSR 数据（作者信息等）。"""
 
     @abc.abstractmethod
-    def refresh_cookies(self) -> int:
-        """把当前会话 cookie 写回配置库，返回条数。"""
+    def refresh_cookies(self, quiet: bool = False) -> int:
+        """把当前会话 cookie 写回配置库，返回条数。quiet 见实现说明。"""
+
+    @abc.abstractmethod
+    def read_self_profile(self) -> Optional[Dict[str, str]]:
+        """读当前登录账号的昵称（只在个人页有效），读不到返回 None。"""
 
     @abc.abstractmethod
     def take_responses(self, url_contains: str) -> List[Dict[str, Any]]:

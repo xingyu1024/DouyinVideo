@@ -22,6 +22,7 @@ import urllib.parse
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from core.domain import AuthorInfo
 from core.ports import BrowserPort, NullContext, TaskContext
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -450,8 +451,12 @@ class PlaywrightBrowser(BrowserPort):
             self.ctx.log(f"清空浏览器 cookie 失败：{exc}", "warn")
             return 0
 
-    def refresh_cookies(self) -> int:
-        """把当前会话 cookie 写回存储，返回条数。"""
+    def refresh_cookies(self, quiet: bool = False) -> int:
+        """把当前会话 cookie 写回存储，返回条数。
+
+        quiet=True 给前端轮询用（浏览器面板打开期间每隔几秒同步一次）——
+        那种高频调用不该每次都往实时日志里塞一行。
+        """
         if not self.store or not self.context:
             return 0
         try:
@@ -464,8 +469,30 @@ class PlaywrightBrowser(BrowserPort):
             cookie.setdefault("path", "/")
         try:
             count = self.store.save_cookies(cookies)
-            self.ctx.log(f"Cookie 已更新（{count} 条）", "success")
+            if not quiet:
+                self.ctx.log(f"Cookie 已更新（{count} 条）", "success")
             return count
         except Exception as exc:
             self.ctx.log(f"保存 cookie 失败：{exc}", "error")
             return 0
+
+    def read_self_profile(self) -> Optional[Dict[str, str]]:
+        """读当前登录账号的昵称，只在页面停在个人页时有效。
+
+        登录流程里浏览器恰好停在 /user/self，而这一页的 SSR 数据描述的就是账号本人 ——
+        直接复用主页那套解析（AuthorInfo.from_ssr），不另写一份脆弱的 DOM 选择器。
+
+        读不到就返回 None：页面不在个人页、抖音改版、没登录都会走到这里，
+        调用方不该把它当错误（界面上只是"还没有昵称可显示"）。
+        """
+        if not self.page:
+            return None
+        try:
+            if "/user/self" not in (self.page.url or ""):
+                return None
+            author = AuthorInfo.from_ssr(self.front_page_data() or {})
+        except Exception:
+            return None
+        if author is None or not author.nickname or author.nickname == "Unknown":
+            return None
+        return {"nickname": author.nickname}

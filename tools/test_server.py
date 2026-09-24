@@ -669,6 +669,29 @@ def scenario_records_runs(client: Client, app: ApiApp) -> None:
     check("Cookie 清零", db.cookie_count() == 0 and cookies_before >= 0,
           f"{cookies_before} -> {db.cookie_count()}")
 
+    # ---- Cookie 同步（界面在内嵌浏览器打开期间每 3 秒轮询这个接口）
+    # 这里的浏览器从未接管（context 为 None），走的是「跳过」分支：
+    # 界面刚打开面板、浏览器还没挂上时就是这个状态，必须不报错。
+    _, synced = client.request("POST", "/api/cookies/sync")
+    check("Cookie 同步接口可用", synced.get("ok") is True, str(synced)[:160])
+    check("没有活着的浏览器时同步跳过而不是报错",
+          synced.get("skipped") is True, str(synced)[:160])
+    check("同步带回了最新 health",
+          isinstance(synced.get("health"), dict) and "cookies" in synced["health"],
+          str(synced.get("health"))[:160])
+
+    # 昵称是登录时从个人页记进 meta 的，界面侧栏的账号卡读它
+    db.set_meta("account_nickname", "测试昵称")
+    _, named = client.request("GET", "/api/health")
+    check("health 带上了账号昵称",
+          (named.get("account") or {}).get("nickname") == "测试昵称",
+          str(named.get("account"))[:160])
+    db.set_meta("account_nickname", "")
+    _, unnamed = client.request("GET", "/api/health")
+    check("没昵称时给空串而不是报错",
+          (unnamed.get("account") or {}).get("nickname") == "",
+          str(unnamed.get("account"))[:160])
+
 
 def main() -> int:
     tmp = Path(tempfile.mkdtemp(prefix="api_test_"))

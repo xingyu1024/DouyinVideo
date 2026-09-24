@@ -18,9 +18,9 @@ export const data = reactive({
     rows: [], total: 0, page: 1, pages: 1, page_size: 20,
     status: "all", keyword: "", sort: "default", counts: {},
   },
-  /** 下载记录 / 任务历史：都是服务端分页（page 从 1 起） */
-  records: { rows: [], count: 0, page: 1, pages: 1, page_size: 20, run_id: 0 },
-  runs: { rows: [], count: 0, page: 1, pages: 1, page_size: 20 },
+  /** 下载记录 / 任务历史：都是服务端分页（page 从 1 起），默认每页 10 条 */
+  records: { rows: [], count: 0, page: 1, pages: 1, page_size: 10, run_id: 0 },
+  runs: { rows: [], count: 0, page: 1, pages: 1, page_size: 10 },
   logs: { rows: [], dir: "", current: "" },
   /** 待办清单（download_list）。它不再单独成页，"清单批量"任务仍读它。 */
   list: { rows: [], types: [], count: 0 },
