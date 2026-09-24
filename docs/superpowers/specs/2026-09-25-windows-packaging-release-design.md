@@ -35,9 +35,13 @@
    `findPython()`（`:79`）找 `projectRoot/.venv/Scripts/python.exe`；
    `spawn(python, [projectRoot/app/server.py], {cwd: projectRoot})`（`:140-164`）。
    打包后 `__dirname` 落进 `app.asar`，这套解析全失效 → **必须按 `app.isPackaged` 分叉**。
-2. **内核自己也算 PROJECT_ROOT**：`core/storage.py:31-33` `PROJECT_ROOT = __file__/../..`，
-   `DEFAULT_DB_PATH = PROJECT_ROOT/config/config.db`（`:33`），`save_dir` 默认 `"video"`（`:146`）。
-   冻结后 `__file__` 在只读 bundle 内，写库会失败——注释里"打包后也不会失效"是**错的**。
+2. **内核有**四份各自独立的 `PROJECT_ROOT`****（M1 之后重新数过，比初稿多三处）：
+   `core/storage.py:31`、`adapters/browser.py:28`、`adapters/file_log.py:33`、`core/errors.py:12`，
+   全都是 `Path(__file__).resolve().parent.parent`。冻结后 `__file__` 落在只读 bundle 内
+   （M1 实测：日志被写进 `_internal\video\Log\`，`find_chromium()` 报「未找到」），
+   注释里"打包后也不会失效"是**错的**。
+   `save_dir` 是第五处、但**机制不同**：它保持相对字符串（`download_service.py:864` 拼路径），
+   实际按**当前工作目录**解析——外壳现在传 `cwd: projectRoot`，所以源码态恰好看不出来。
    幸而 `ConfigDB(db_path=…)`（`:514`）与 `get_db(db_path=…)`（`:1590`）已有注入缝。
 3. **运行时需一个 Chromium**：`adapters/browser.py:67-69` `find_chromium()` 在
    `browsers/chromium-*/chrome-win64/chrome.exe` 里取版本最高者，喂给
@@ -121,17 +125,38 @@ M1 未覆盖、顺延到后续里程碑：`connect_over_cdp` 接管 Electron 内
 只读安装位置的可写性回落（M2）。
 
 ### M2 — 数据目录与路径注入
-- 内核：新增 `DY_DATA_ROOT` 环境变量；`storage.py` 在冻结/设了该变量时，把
-  `CONFIG_DIR` / `save_dir` / `log_dir` 解析到该根下。
-  用现成的 `get_db(db_path=…)` 缝，改动集中。**内核只认这一个变量**，不去分辨自己是安装版还是 portable 版。
-  **M1 实测确认这一步是必须的、且范围比原估的大**：`adapters/browser.py` 的 `PROJECT_ROOT`
-  在冻结态指向 `_internal`，`find_chromium()` 直接报「未找到」，`save_dir` / `log_dir`
-  也会写进程序目录——所以 `DY_DATA_ROOT` 要同时喂给 `storage.py` **和** `browser.py`，不只库路径。
-- 外壳：`app.isPackaged` 时算出数据根并传给内核 env。**根的选择就是安装版 / portable 版唯一的差异**：
+
+M1 之后重新盘过改动面：**比初稿估的大，且分成风险完全不同的两块**，故拆子步。
+初稿说"改动集中"是不准确的。
+
+**M2a — 统一四份 `PROJECT_ROOT`，接 `DY_DATA_ROOT`**（低风险，源码态应当零行为变化）
+- 新增 `core/paths.py` 作为唯一出口：优先 `DY_DATA_ROOT`，其次冻结态
+  （`getattr(sys, "frozen", False)`）回落 `%APPDATA%\DouyinVideo`，都没有则沿用
+  `__file__/../..`。放 `core/` 是因为 `adapters → core` 是允许方向，反过来会被
+  `test_protocol_guard.py` 拦住。
+- 四处各自算根的地方改为 import：`core/storage.py:31`、`core/errors.py:12`、
+  `adapters/browser.py:28`、`adapters/file_log.py:33`。
+  顺带修掉 `adapters/file_log.py:46` 那处"默认目录 import storage、相对目录又用自己根"的分裂。
+- 内核**只认这一个环境变量**，不去分辨自己是安装版还是 portable 版。
+- 验收：源码态全量测试（688 项）+ UI 四步结果与改前逐条一致；
+  冻结态不设变量时日志与库不再落 `_internal`。
+
+**M2b — `save_dir` 从"跟着 CWD 走"改成"跟着数据根走"**（风险集中在这，单独一步）
+- 现状：`save_dir` 全程是相对字符串，`download_service.py:864` 拼完直接交给 OS 解析，
+  所以真正的根是 **CWD**（外壳传 `cwd: projectRoot`）。源码态两者重合，问题被掩盖。
+- 难点不在写入而在**读取侧**：`author_service` 的旧文件扫描/去重要拿同一套根去比对
+  （`author.save_dir` 还能按作者覆写，见 `download_service.py:863`），
+  根一挪，250 条历史记录指向的文件位置判定就可能整批失配 → 重复下载。
+- 因此这一步必须自带"历史 `file_path` 兼容"验证，不能跟 M2a 一起提。
+- 验收：改动前后对同一份真实库跑采集，`skipped` 计数不变。
+
+**M2c — 外壳算出数据根并注入**
+- `app.isPackaged` 时：**根的选择就是安装版 / portable 版唯一的差异**——
   - 探测 exe 所在目录是否**可写**（试建一个临时子目录再删）；
   - 可写 → 用 `<exe 目录>\data`（portable 语义：配置跟着文件夹走）；
   - 不可写 → 回落 `app.getPath('userData')`（即 `%APPDATA%\DouyinVideo`）；
   - 同步 `app.setPath('userData', 同一个根)`，让 Electron 自己的缓存/日志也落一处。
+  判定结果写进日志首屏，且**同一次运行内不得改变**。
 - 下载产物默认 `<数据根>\video`，首装允许用户改到别处。
 - 验收：装到 `Program Files` 这种只读位置能正常写库、下载、看日志；
   **同一份解压目录**拷到桌面（可写）时，`config.db` 落在它旁边的 `data\` 里。
@@ -148,7 +173,7 @@ M1 未覆盖、顺延到后续里程碑：`connect_over_cdp` 接管 Electron 内
   `kernel/` 与 `browsers/`；`asar: true`；`perMachine: false`。
 - portable 产物：`dir` 输出目录用脚本压成 `DouyinVideo-<ver>-portable.zip`。
   **明确不用 electron-builder 的 `portable` target**（单文件每次启动自解压到 `%TEMP%`，
-  与 M1 否决 onefile 的理由冲突）。
+  与 §2 否决 onefile 的理由冲突）。
 - `ui/package.json` 加 `dist` 脚本与 devDep；一键脚本 `packaging/build_release.ps1`：
   `yarn build` → PyInstaller → 备 browsers → `electron-builder --win` → 压 portable zip。
 - 验收：干净 Windows VM 上**两条都测**——Setup.exe 双击装好能用；
@@ -192,7 +217,7 @@ win:
   # signAndEditExecutable: false          # 暂不签名
 nsis: { oneClick: false, perMachine: false, allowToChangeInstallationDirectory: true }
 publish: { provider: "github", owner: "<you>", repo: "DouyinVideo" }
-# 不配 portable target：单文件每次启动自解压到 %TEMP%，与 M1 否决 onefile 的理由冲突
+# 不配 portable target：单文件每次启动自解压到 %TEMP%，与 §2 否决 onefile 的理由冲突
 ```
 `dir` 产物随后由 `packaging/build_release.ps1` 压成 `DouyinVideo-<ver>-portable.zip`。
 
@@ -269,10 +294,14 @@ portable 版（`DouyinVideo-1.0.0-portable.zip`）
 
 - ~~M1 内核冻结：**最重**，Playwright 坑点，1–3 天迭代~~  **已完成（2026-09-25）**：
   半天出结论，且一次通过、没动用 Nuitka 回退方案。剩余估时里的最大不确定性已消除。
-- M2 数据目录（含可写性判定与回落）：0.5–1 天，**范围按 M1 实测略增**（要同时管 `browser.py` 的根）；
+- M2 拆成三子步后重估（M1 之后发现范围比初稿大）：
+  **M2a** 统一四份 `PROJECT_ROOT` + `DY_DATA_ROOT`：0.5 天，低风险；
+  **M2b** `save_dir` 改跟数据根 + 历史记录兼容：0.5–1 天，**M2 的风险都在这一格**；
+  **M2c** 外壳算根与可写性回落：0.5 天；
   M3 外壳分叉：0.5 天（`--noconsole` 握手已验，省掉一次往返）；
 - M4 builder 出包 + portable zip：1 天；M5 发布 + 更新：0.5 天（含建远端）；
-- 合计剩余约 **2.5–3 天**（原 3.5–6.5 天）。portable 只在 M2/M4 各加一小块，不动主干。
+- 合计剩余约 **3.5–4 天**（原 3.5–6.5 天；M1 提前收工，但 M2 变宽）。
+  portable 只在 M2c/M4 各加一小块，不动主干。
 
 ---
 
