@@ -516,6 +516,37 @@ def check_interface(desktop: "Desktop") -> None:
         ).lower()
         check("切回深色主题", back == "#101014", f"实际 {back}")
 
+        # ---- 设置保存：改输入框必须能把「保存」点亮。
+        #      曾因草稿判脏用 hasOwnProperty（走 getOwnPropertyDescriptor，
+        #      Vue 不拦截），脏标记计算属性永不失效 → 「保存」永久禁用。
+        page.locator('[data-test="nav-group-2"]').first.click()   # 并发与网络：全输入框
+        page.wait_for_timeout(500)
+        save_btn = page.locator('[data-test="settings-save"]')
+        check("输入框分组渲染出「保存」按钮", save_btn.count() == 1)
+        thread_input = page.locator('[data-key="thread_count"] input')
+        original = (thread_input.input_value() or "4").strip()
+        check("未改动时「保存」是禁用的", not save_btn.is_enabled())
+        target = "9" if original != "9" else "10"
+        thread_input.click()
+        thread_input.fill(target)
+        page.wait_for_timeout(300)
+        check("改完输入框「保存」立刻可点", save_btn.is_enabled())
+        check("改动后出现「有未保存的改动」提示",
+              page.locator(".dirty-hint").count() == 1)
+        thread_input.fill(original)          # 改回原值应自动撤销脏标记
+        page.wait_for_timeout(300)
+        check("改回原值后「保存」重新禁用", not save_btn.is_enabled())
+
+        # ---- 纯开关分组：切换本就即时生效，不该再挂「保存 / 恢复默认」
+        page.locator('[data-test="nav-group-0"]').first.click()   # 下载内容：6 项全开关
+        page.wait_for_timeout(400)
+        check("纯开关分组不给「保存」按钮",
+              page.locator('[data-test="settings-save"]').count() == 0)
+        check("纯开关分组不给「恢复默认」按钮",
+              page.locator('[data-test="settings-reset"]').count() == 0)
+        check("纯开关分组仍是每项一个开关",
+              page.locator('[data-page="settings"] .n-switch').count() == 6)
+
         switch(page, "home")
         check("界面没有控制台报错", not errors, "; ".join(errors[:3])[:300])
     except Exception as exc:  # noqa: BLE001

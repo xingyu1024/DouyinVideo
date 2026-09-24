@@ -89,7 +89,9 @@ const settingDraft = reactive({});
 const ruleDraft = reactive({});
 const saving = ref(false);
 
-const has = (source, key) => Object.prototype.hasOwnProperty.call(source, key);
+// 必须用 `in`（触发 Proxy 的 has 陷阱，被 Vue 追踪）：hasOwnProperty 走
+// getOwnPropertyDescriptor，Vue 不拦截它，会导致脏标记计算属性永不失效。
+const has = (source, key) => key in source;
 const sameValue = (a, b) => String(a) === String(b);
 
 function settingValue(item) {
@@ -121,7 +123,15 @@ const ruleDirty = computed(
   () => data.nameRule.items.filter((item) => has(ruleDraft, item.key)).map((item) => item.key)
 );
 
-const canSave = computed(() => Boolean(activeGroup.value) || active.value === "naming");
+// 「保存」「恢复默认」只对含可编辑输入项（非纯开关）的分组有意义：
+// 纯开关分组（如「下载内容」6 项全是 0/1）切换即写库、永不进草稿，
+// 两个按钮点了也没东西可存，留着只会让人以为开关也得点保存。
+const groupHasInputs = computed(() => {
+  if (activeGroup.value) return activeGroup.value.items.some((item) => item.type !== "bool");
+  return active.value === "naming";
+});
+const canSave = computed(() => groupHasInputs.value);
+const canReset = computed(() => Boolean(activeGroup.value) && groupHasInputs.value);
 const hasDirty = computed(() =>
   activeGroup.value ? groupDirty.value.length > 0 : ruleDirty.value.length > 0
 );
@@ -447,7 +457,7 @@ onUnmounted(() => {
               <template #icon><AppIcon name="save" :size="14" /></template>
               保存
             </n-button>
-            <n-button v-if="activeGroup" quaternary size="small" @click="resetGroup">
+            <n-button v-if="canReset" quaternary size="small" data-test="settings-reset" @click="resetGroup">
               <template #icon><AppIcon name="refresh" :size="14" /></template>
               恢复默认
             </n-button>
