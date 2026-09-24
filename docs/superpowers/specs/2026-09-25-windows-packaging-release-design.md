@@ -2,15 +2,16 @@
 
 > **性质**：前瞻规划，不是现役手册。实现落地后，"怎么打包"并入 `docs/运行与排查.md`，
 > 本稿归档或退 `history/`。在此之前它是"准备这么做"的单一事实源。
-> 日期：2026-09-25　状态：待评审
+> 日期：2026-09-25　状态：已确认（含 portable 修订），待开工
 
 ## 1. 目标与范围
 
 把这个"Electron 外壳 + 独立 Python 内核 + Playwright Chromium"的桌面工具，
-做成**普通 Windows 用户双击即装即用**的安装包，并建立可迭代的发布 / 自动更新通道。
+做成**普通 Windows 用户双击即装即用**的产物，并建立可迭代的发布 / 自动更新通道。
 
 - 交付对象：**公开分发**（目标机不预装 Python / Node / 任何依赖）
 - 平台：**仅 Windows**（x64；ARM64 暂不）
+- 交付形态：**两种并行**——NSIS 安装程序（走自动更新）+ 免安装 portable 目录 zip（拷走即用）
 - 内核交付：**PyInstaller 冻结成 exe**
 - 浏览器：**内置 Playwright Chromium**（离线可用）
 - 签名：**暂不签**（内测阶段，先吃 SmartScreen 蓝条）
@@ -21,10 +22,12 @@
 | 维度 | 选择 | 理由 / 代价 |
 |---|---|---|
 | 内核冻结 | PyInstaller **onedir**（非 onefile） | onefile 每次启动解压到 temp（慢数秒）+ 更易被杀软误报；onedir 启动快、误报低、隐藏导入可控。代价：产物是一个目录而非单文件 |
+| Portable 形态 | **`dir` 产物压成 zip**，不用 electron-builder 的 `portable` 单文件 target | 单文件 portable 每次启动把整个应用（含 ~280MB Chromium + 内核）自解压到 `%TEMP%`，**与上面否决 onefile 的理由完全冲突**。代价：portable 是"一个文件夹"而非"一个 exe" |
+| Portable 数据位置 | 优先 exe 旁边的 `data\`，**目录不可写则回落 `%APPDATA%`** | 保留便携版"配置跟着走"的预期，同时不至于被丢进 `Program Files` 就跑不起来。判定在外壳做，内核仍只认 `DY_DATA_ROOT` 一条缝 |
 | Chromium | 打进包，`PLAYWRIGHT_BROWSERS_PATH` 指向 resources | 离线、可预测。代价：安装包 +~280MB |
-| 数据目录 | 迁到 `%APPDATA%\DouyinVideo\` | 只读安装目录写不进 cookie 库，硬约束 |
+| 数据目录 | 迁到 `%APPDATA%\DouyinVideo\`（安装版） | 只读安装目录写不进 cookie 库，硬约束 |
 | 签名 | 暂不做 | 零成本内测；正式对外前需补（见 §7 升级路径） |
-| 更新 | GitHub Releases + electron-updater | 免费、现成；需先建远端仓库（当前无） |
+| 更新 | GitHub Releases + electron-updater | 免费、现成；需先建远端仓库（当前无）。**自动更新只覆盖 NSIS 版**，portable 版靠重新下载 zip |
 
 ## 3. 现状与硬约束（均已核对代码）
 
@@ -45,20 +48,36 @@
 
 ## 4. 交付物组成
 
+两种交付物**共用同一份应用目录**（electron-builder 的 `dir` 产物），只是一个被安装程序包装、
+一个直接压成 zip：
+
 ```
-DouyinVideo-Setup-1.0.0.exe   （NSIS 安装程序，per-user）
-└── 安装到 %LOCALAPPDATA%\Programs\DouyinVideo\
-    ├── DouyinVideo.exe            Electron 外壳（electron-builder 产物）
-    ├── resources/
-    │   ├── app.asar               前端 ui/dist + electron/ 主/预加载
-    │   ├── kernel/                PyInstaller onedir 冻结内核
-    │   │   ├── douyin-kernel.exe
-    │   │   └── _internal/         playwright driver、greenlet、rich、core/adapters 数据…
-    │   └── browsers/              Playwright Chromium（chrome-win64/…）
-    │
-    └── 运行时写入（不在安装目录）：
-        %APPDATA%\DouyinVideo\config.db          配置库（含 cookie）
-        %USERPROFILE%\Videos\DouyinVideo\        下载产物（首装可让用户选）
+DouyinVideo/                     ← 共用载荷（`dir` 产物）
+├── DouyinVideo.exe                  Electron 外壳
+├── resources/
+│   ├── app.asar                     前端 ui/dist + electron/ 主/预加载
+│   ├── kernel/                      PyInstaller onedir 冻结内核
+│   │   ├── douyin-kernel.exe
+│   │   └── _internal/               playwright driver、greenlet、rich、core/adapters 数据…
+│   └── browsers/                    Playwright Chromium（chrome-win64/…）
+```
+
+发布时产出三个文件到 GitHub Releases：
+
+| 产物 | 由什么生成 | 用途 | 自动更新 |
+|---|---|---|---|
+| `DouyinVideo-Setup-1.0.0.exe` | NSIS 包装上面的载荷 | 普通用户双击安装到 `%LOCALAPPDATA%\Programs\DouyinVideo\` | ✅ electron-updater |
+| `DouyinVideo-1.0.0-portable.zip` | 直接把载荷压成 zip | 解压到任意目录，双击里面的 `DouyinVideo.exe` 即用 | ❌ 重新下载 zip |
+| `latest.yml` | electron-builder 一并产出 | electron-updater 的清单 | — |
+
+运行时写入位置（**都不在安装/解压目录内，除非可写**）：
+
+```
+安装版      %APPDATA%\DouyinVideo\config.db            配置库（含 cookie）
+            %USERPROFILE%\Videos\DouyinVideo\          下载产物（首装可让用户选）
+
+portable 版 <解压目录>\data\config.db                  若该目录可写 → 配置跟着 U 盘走
+            否则回落到 %APPDATA%\DouyinVideo\          若被丢进只读位置也能跑
 ```
 
 ## 5. 分阶段实施（每阶段可独立验收，按顺序推进）
@@ -75,31 +94,42 @@ DouyinVideo-Setup-1.0.0.exe   （NSIS 安装程序，per-user）
 
 ### M2 — 数据目录与路径注入
 - 内核：新增 `DY_DATA_ROOT` 环境变量；`storage.py` 在冻结/设了该变量时，把
-  `CONFIG_DIR` / `save_dir` / `log_dir` 解析到该根下（`%APPDATA%\DouyinVideo`）。
-  用现成的 `get_db(db_path=…)` 缝，改动集中。
-- 外壳：`app.isPackaged` 时 `app.getPath('userData')` → 传给内核 env；
-  首跑建空库、`video` 落到用户可写目录。
-- 验收：装到 `Program Files` 这种只读位置也能正常写库、下载、看日志。
+  `CONFIG_DIR` / `save_dir` / `log_dir` 解析到该根下。
+  用现成的 `get_db(db_path=…)` 缝，改动集中。**内核只认这一个变量**，不去分辨自己是安装版还是 portable 版。
+- 外壳：`app.isPackaged` 时算出数据根并传给内核 env。**根的选择就是安装版 / portable 版唯一的差异**：
+  - 探测 exe 所在目录是否**可写**（试建一个临时子目录再删）；
+  - 可写 → 用 `<exe 目录>\data`（portable 语义：配置跟着文件夹走）；
+  - 不可写 → 回落 `app.getPath('userData')`（即 `%APPDATA%\DouyinVideo`）；
+  - 同步 `app.setPath('userData', 同一个根)`，让 Electron 自己的缓存/日志也落一处。
+- 下载产物默认 `<数据根>\video`，首装允许用户改到别处。
+- 验收：装到 `Program Files` 这种只读位置能正常写库、下载、看日志；
+  **同一份解压目录**拷到桌面（可写）时，`config.db` 落在它旁边的 `data\` 里。
 
 ### M3 — 外壳按打包态分叉
 - `main.js`：`findPython()` / `spawn` 增一条打包分支——不找 `.venv`，
-  直接 spawn `process.resourcesPath/kernel/douyin-kernel.exe`，`cwd` 与路径改走 userData；
+  直接 spawn `process.resourcesPath/kernel/douyin-kernel.exe`，`cwd` 与路径改走数据根；
   `PLAYWRIGHT_BROWSERS_PATH` 指 `resourcesPath/browsers`。
 - 源码态（`yarn start`）保持原样，两条路共存，用 `app.isPackaged` 判定。
 - 验收：打包版外壳能拉起冻结内核、四页正常、内嵌浏览器与采集都工作。
 
-### M4 — electron-builder 出安装包
-- 加 `electron-builder.yml`（win / NSIS / per-machine=false、`extraResources` 挂
-  `kernel/` 与 `browsers/`、`asar: true`）；`ui/package.json` 加 `dist` 脚本与 devDep。
-- 一键脚本 `packaging/build_release.ps1`：`yarn build` → PyInstaller → 备 browsers →
-  `electron-builder --win`。
-- 验收：干净 Windows VM 双击装好、能启动到主页、扫码登录、下一次完整下载。
+### M4 — electron-builder 出安装包 + portable
+- 加 `electron-builder.yml`：win targets 同时给 `nsis` 与 `dir`；`extraResources` 挂
+  `kernel/` 与 `browsers/`；`asar: true`；`perMachine: false`。
+- portable 产物：`dir` 输出目录用脚本压成 `DouyinVideo-<ver>-portable.zip`。
+  **明确不用 electron-builder 的 `portable` target**（单文件每次启动自解压到 `%TEMP%`，
+  与 M1 否决 onefile 的理由冲突）。
+- `ui/package.json` 加 `dist` 脚本与 devDep；一键脚本 `packaging/build_release.ps1`：
+  `yarn build` → PyInstaller → 备 browsers → `electron-builder --win` → 压 portable zip。
+- 验收：干净 Windows VM 上**两条都测**——Setup.exe 双击装好能用；
+  解压 zip 到任意文件夹，双击里面的 exe 也能用且配置落在旁边。
 
 ### M5 — 发布与自动更新
-- 建 GitHub 仓库（当前无远端）；`electron-updater` generic provider 指向 Releases；
+- 建 GitHub 仓库（当前无远端）；`electron-updater` 指向 Releases；
   `publish` 配置 + `gh release upload` 或 CI。
-- 版本策略：单一版本源（建议 `pyproject.toml`），构建时同步进 `package.json` / 安装包。
-- 验收：发一个 1.0.1，老客户端能收到更新提示并升级。
+- 每个 Release 传三样：`Setup.exe`、`*-portable.zip`、`latest.yml`。
+- **自动更新只覆盖安装版**；portable 版在应用内提示"有新版本，请重新下载 zip"，不自我替换。
+- 版本策略：单一版本源（建议 `pyproject.toml`），构建时同步进 `package.json` / 安装包 / zip 文件名。
+- 验收：发一个 1.0.1，1.0.0 安装版能收到更新提示并升级；portable 版能正确提示新版本。
 
 ### M6 — （正式对外前）签名
 - 升级路径见 §7。内测阶段跳过。
@@ -122,11 +152,15 @@ extraResources:
   - { from: "kernel",     to: "kernel" }
   - { from: "browsers",   to: "browsers" }
 win:
-  target: [{ target: "nsis", arch: ["x64"] }]
-  # signAndEditExecutable: false   # 暂不签名
+  target:
+    - { target: "nsis", arch: ["x64"] }
+    - { target: "dir",  arch: ["x64"] }   # portable 的底稿，构建后自己压 zip
+  # signAndEditExecutable: false          # 暂不签名
 nsis: { oneClick: false, perMachine: false, allowToChangeInstallationDirectory: true }
 publish: { provider: "github", owner: "<you>", repo: "DouyinVideo" }
+# 不配 portable target：单文件每次启动自解压到 %TEMP%，与 M1 否决 onefile 的理由冲突
 ```
+`dir` 产物随后由 `packaging/build_release.ps1` 压成 `DouyinVideo-<ver>-portable.zip`。
 
 **外壳分叉**（`main.js`，示意）
 ```js
@@ -134,9 +168,19 @@ const packaged = app.isPackaged;
 const kernelExe = path.join(process.resourcesPath, "kernel", "douyin-kernel.exe");
 const pythonCmd = packaged ? kernelExe : findPython();
 const scriptArgs = packaged ? kernelArgs : [path.join(projectRoot, "app", "server.py"), ...];
+
+// 数据根：可写就用 exe 旁边的 data\（portable 语义），否则回落 %APPDATA%
+function resolveDataRoot() {
+  const sidecar = path.join(path.dirname(app.getPath("exe")), "data");
+  if (writable(sidecar)) return sidecar;              // 试建临时子目录再删来判定
+  return app.getPath("userData");                     // %APPDATA%\DouyinVideo
+}
+const dataRoot = packaged ? resolveDataRoot() : projectRoot;
+if (packaged) app.setPath("userData", dataRoot);      // Electron 缓存也落同一处
+
 const env = { ...process.env, PYTHONUTF8: "1",
   ...(packaged && {
-    DY_DATA_ROOT: app.getPath("userData"),
+    DY_DATA_ROOT: dataRoot,
     PLAYWRIGHT_BROWSERS_PATH: path.join(process.resourcesPath, "browsers"),
   }) };
 ```
@@ -152,31 +196,46 @@ const env = { ...process.env, PYTHONUTF8: "1",
   走 `channel="msedge"`），省掉 browsers/。
 - **签名升级**：内测 → 正式，推荐 **Azure Trusted Signing**（~$9.99/月，个人/OSS 友好），
   在 `electron-builder.yml` 的 `win.certificateStore` / signtool 接上即可，不动架构。
+- **portable 版专属**：
+  - 可写性判定若出错，会出现"配置一会儿跟着文件夹走、一会儿在 `%APPDATA%`"的分裂体验——
+    判定结果要写进日志首屏，且**同一次运行内不得改变**；
+  - portable 目录被复制多份 = 多份独立 `config.db`（各自要重新登录），属预期但需写进说明；
+  - portable 版不参与自动更新，只提示版本，避免它去改写自己所在的解压目录。
 
 ## 8. 验收标准（Definition of Done）
 
-1. 一台**没装过 Python/Node/Chromium** 的干净 Windows 11 VM；
-2. 下载 `DouyinVideo-Setup-1.0.0.exe` → 双击安装 → 桌面出图标；
-3. 启动进主页、扫码登录成功、cookie 落 `%APPDATA%\DouyinVideo\config.db`；
-4. 粘贴一个主页链接跑完整下载，产物落用户可写目录、日志正常；
-5. 内嵌浏览器展开/折叠、四页、设置保存全部工作；
-6. 发 1.0.1 后，1.0.0 客户端能收到更新并完成升级。
+**两条产物各跑一遍**，都在一台**没装过 Python/Node/Chromium** 的干净 Windows 11 VM 上：
+
+安装版（`DouyinVideo-Setup-1.0.0.exe`）
+1. 双击安装 → 桌面出图标；
+2. 启动进主页、扫码登录成功、cookie 落 `%APPDATA%\DouyinVideo\config.db`；
+3. 粘贴一个主页链接跑完整下载，产物落用户可写目录、日志正常；
+4. 内嵌浏览器展开/折叠、四页、设置保存全部工作；
+5. 发 1.0.1 后，1.0.0 能收到更新提示并完成升级。
+
+portable 版（`DouyinVideo-1.0.0-portable.zip`）
+6. 解压到桌面文件夹，双击里面的 `DouyinVideo.exe` 直接可用，**无需安装**；
+7. 配置落在该文件夹的 `data\config.db`（可写场景）；
+8. 把同一个文件夹放进只读位置时，能回落到 `%APPDATA%` 且正常启动；
+9. 检测到新版本时给出"请重新下载 zip"的提示，不尝试自更新。
 
 ## 9. 明确不做（本期）
 
 - macOS / Linux 打包；Windows ARM64；
 - 代码签名与公证（内测跳过，M6 再议）；
 - Microsoft Store 上架；
-- 安装即自动后台更新（先做"提示 + 一键升级"）。
+- 安装即自动后台更新（先做"提示 + 一键升级"）；
+- **electron-builder 的 `portable` 单文件 target**（理由见 §2）；portable 版不做自动更新。
 
 ## 10. 工作量粗估
 
 - M1 内核冻结：**最重**，Playwright 坑点，1–3 天迭代；
-- M2 数据目录：0.5 天；M3 外壳分叉：0.5 天；
-- M4 builder 出包：0.5–1 天；M5 发布 + 更新：0.5 天（含建远端）；
-- 合计约 **3–6 天**，风险集中在 M1。建议先单做 M1 验证可行性，再决定是否全线推进。
+- M2 数据目录（含可写性判定与回落）：0.5–1 天；M3 外壳分叉：0.5 天；
+- M4 builder 出包 + portable zip：1 天；M5 发布 + 更新：0.5 天（含建远端）；
+- 合计约 **3.5–6.5 天**，风险集中在 M1。portable 只在 M2/M4 各加一小块，不动主干。
+- 建议先单做 M1 验证可行性，再决定是否全线推进。
 
 ---
 
-**下一步**：本稿评审通过后，若要开工，从 **M1（PyInstaller 冻结内核 + 命令行验证）** 起，
-它是整条链的地基，且是唯一可能推翻整体方案的一步。
+**下一步**：方案已确认。开工从 **M1（PyInstaller 冻结内核 + 命令行验证）** 起——
+它是整条链的地基，也是唯一可能推翻整体方案的一步；M1 通了再往下推 M2–M5。
