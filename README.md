@@ -163,10 +163,11 @@ ui/           Electron 外壳 + Vue3 界面（Naive UI + Tailwind v4）
   src/views/    四个页面
 legacy/       旧实现 demo.py，仅作对照，不再作为入口
 tools/        命令行工具与测试
-docs/         设计文档
+docs/         文档：架构 / 数据层 / 界面 / 运行与排查 / 决策记录 / notes 踩坑笔记
+  history/      已归档的旧方案与旧进度流水（事实以现役文档为准）
 ```
 
-详见 `docs/新架构说明.md`；界面的设计依据在 `docs/UI重构方案V2.md`。
+详见 `docs/架构.md`；界面约定在 `docs/界面.md`，全部文档的入口是 `docs/README.md`。
 
 ## 测试
 
@@ -206,7 +207,8 @@ python tools/test_ui_e2e.py
 python tools/diagnose_download.py --url "https://v.douyin.com/xxxxx/"
 ```
 
-结论记录在 `docs/系统设计方案.md` 第九节。**改下载器前先读那一节。**
+结论记录在 `docs/运行与排查.md` §5（事故全程见 `docs/notes/踩坑笔记.md` N1）。
+**改下载器前先读那一节。**
 
 ## 环境
 

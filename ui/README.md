@@ -1,21 +1,24 @@
 # ui — Electron 外壳 + Vue 界面
 
-依赖用 **yarn** 管理（只保留 `yarn.lock`）。
+> 界面的**约定与理由**写在 [docs/界面.md](../docs/界面.md)（四页信息架构、设计令牌三边同源、
+> 布局铁律、内嵌浏览器与 Cookie 桥、测试锚点）；本文件只留本地的目录速查与命令。
+> 依赖用 **yarn** 管理（只保留 `yarn.lock`）。
 
 ```
 ui/
 ├── electron/
-│   ├── main.js       主进程：找 Python、启动/停止内核、窗口、内嵌浏览器视图（WebContentsView）
+│   ├── main.js       主进程：找 Python、启动/停止内核、窗口、内嵌浏览器视图（WebContentsView）、Cookie 桥
 │   ├── preload.js    渲染进程桥：只暴露 info / setBrowserBounds / setBrowserVisible
 │   └── security.js   拦外部协议（douyin:// / snssdk1128://），否则 Windows 弹 Microsoft Store
 ├── src/
 │   ├── App.vue
-│   ├── api.js        内核客户端：HTTP 控制面 + SSE 数据流（全部状态集中在这里）
+│   ├── api.js        内核客户端：HTTP 控制面 + SSE 数据流
 │   ├── layouts/      AppShell（导航 4 项 + 状态栏 + toast）
-│   ├── components/   AppIcon / NProviderBridge / TaskBar / TaskDetailDrawer /
-│   │                 BrowserDock / AuthorEditDialog / LogStream
+│   ├── components/   AppIcon / NProviderBridge / TaskBar / TaskDetailDrawer / TaskDetailPanels /
+│   │                 BrowserDock / AuthorEditDialog / LogStream / MediaPreview / Pager
 │   ├── views/        HomeView / AuthorListView / RecordsView / SettingsView
 │   ├── stores/       data / http / session / task / ui
+│   ├── utils/        format / recognize / errors / desktop / browser-view
 │   ├── theme/        tokens.js → apply.js → naive.js（令牌单一来源，业务代码零色值字面量）
 │   └── styles/       index.css（Tailwind v4，只引 theme + utilities，不引 preflight）
 └── dist/             构建产物（由内核托管在 http://127.0.0.1:<port>/）
@@ -42,7 +45,7 @@ yarn start:dev             # 终端 2：Electron 以 DY_DEV=1 启动
 
 ```bash
 cd ui && yarn build
-../.venv/Scripts/python.exe ../tools/ui_probe.py      # 四页 + 7 张交互态截图，顺带报控制台错误
+../.venv/Scripts/python.exe ../tools/ui_probe.py      # 四页 + 8 张交互态截图，顺带报控制台错误
 ../.venv/Scripts/python.exe ../tools/test_ui_style.py # 样式守卫（禁止硬编码色值）
 ../.venv/Scripts/python.exe ../tools/test_ui_e2e.py   # 端到端
 ```

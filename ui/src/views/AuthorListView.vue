@@ -322,7 +322,7 @@ onMounted(() => {
   .page 的父级是 AppShell 里的**块级滚动容器**（main > div.h-full.overflow-auto），
   不是 flex 容器 —— 所以这里的 flex: 1 是无效的，高度只能靠 height: 100% 取到。
   有了确定高度，下面的表格卡片 flex:1 才撑得开，滚动才只发生在卡片内。
-  （同理于设置页，见附 J.19；踩这个坑的表现是卡片只剩表头、行全没了。）
+  （同理于设置页，见 docs/界面.md §4 与笔记 N22；踩这个坑的表现是卡片只剩表头、行全没了。）
 */
 .page {
   display: flex;

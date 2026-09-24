@@ -3,7 +3,7 @@
  * 全局任务条。任务运行时常驻在标题栏下方，任何页面都能看见进度。
  *
  * 上一版进度只存在于下载页，用户切到别的页面就不知道任务跑到哪了 ——
- * 这条 32px 的细条就是修那个问题的（见 docs/UI重构方案V2.md §8.2）。
+ * 这条 32px 的细条就是修那个问题的（见 docs/界面.md §6）。
  */
 import { computed } from "vue";
 import { NButton, NProgress } from "naive-ui";
