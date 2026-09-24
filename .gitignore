@@ -8,19 +8,12 @@ config/config.db.bak.*
 *.db-shm
 *.db-wal
 
-# 归档的旧配置：config.ini / config.json 内含明文 cookie，禁止提交
-archive/config-old/
-
 # 下载产物与运行日志
 video/
 
 # 依赖与浏览器二进制（体积大、可重建）
 node_modules/
 browsers/
-
-# 归档区：只留索引，内容不进版本控制（含 1GB POC 与两份 ui 整目录备份，约 2.3GB）
-archive/*
-!archive/README.md
 
 # 工具与 IDE 的本地状态
 .workbuddy/
@@ -189,6 +182,3 @@ cython_debug/
 #  and can be added to the global gitignore or merged into this file.  For a more nuclear
 #  option (not recommended) you can uncomment the following to ignore the entire idea folder.
 #.idea/
-
-# Flet
-storage/
