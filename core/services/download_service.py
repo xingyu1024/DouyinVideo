@@ -572,6 +572,8 @@ class DownloadService:
                 media_type=self._media_type_of(job),
                 file_path=job.dest,
                 file_size=size,
+                width=int(getattr(job, "width", 0) or 0),
+                height=int(getattr(job, "height", 0) or 0),
                 title=getattr(job, "title", "") or "",
                 author_sec_uid=str(record.get("sec_uid", "") or ""),
                 author_name=self.author_display_name or "",
@@ -780,6 +782,8 @@ class DownloadService:
                         aweme_id=item.aweme_id,
                         is_primary=True,     # 视频本体：下载记录以它为准
                         min_size=int(self.settings.get("min_file_size_kb", 1) or 1) * 1024,
+                        width=item.width,
+                        height=item.height,
                     )
                 )
             if self.settings.get("video_cover_download") and item.cover_url:
@@ -821,7 +825,9 @@ class DownloadService:
                                 kind="image", title=f"{name}.jpeg",
                                 aweme_id=item.aweme_id,
                                 is_primary=(index == 1),  # 首图代表整个图集
-                                min_size=0)
+                                min_size=0,
+                                width=image.width,
+                                height=image.height)
                 )
             if self.settings.get("image_music_download") and item.music_url:
                 music_name = f"{sanitize(item.music_name)}.mp3"
@@ -849,7 +855,7 @@ class DownloadService:
 
         根目录优先取档案自己的覆写值（主页清单里「修改 → 保存位置」写进去的），
         没有覆写才回落到全局 save_dir。覆写只影响**后续**下载写到哪里，
-        已经下好的文件不会被搬动（见 docs/UI重构方案V2.md §16.2）。
+        已经下好的文件不会被搬动（见 docs/界面.md §2「修改对话框」与 docs/数据层.md §5）。
         """
         record = self.last_author_record
         override = ""

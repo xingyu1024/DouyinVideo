@@ -165,6 +165,13 @@ export async function setSetting(key, value) {
   return result;
 }
 
+/** 批量保存设置：一次请求写整组，后端一个事务、任一非法整批拒绝。 */
+export async function setSettings(items) {
+  const result = await post("/api/settings/batch", { items });
+  if (result.settings) data.settings = result.settings;
+  return result;
+}
+
 export async function setNameRule(key, value) {
   const result = await post("/api/name-rule", { key, value });
   if (result.name_rule) data.nameRule = result.name_rule;

@@ -42,7 +42,7 @@ LIST_TYPES = ("home", "like", "collection")
 
 # 下载记录与任务历史的白名单。
 # 刻意不写成 SQL 的 CHECK 约束：约束写进表结构后想扩充就得重建表，
-# 而 list_type 已经吃过一次这个亏（见 docs/系统设计方案.md 5.1 的待办）。
+# 而 list_type 已经吃过一次这个亏（见 docs/数据层.md §3.2、笔记 N21）。
 RECORD_MEDIA_TYPES = ("video", "image_album", "image", "music", "cover", "avatar")
 RECORD_STATUSES = ("success", "failed", "partial", "skipped")
 RUN_STATUSES = ("running", "completed", "cancelled", "failed")
@@ -259,7 +259,7 @@ EXTRA_COLUMNS: Dict[str, Dict[str, str]] = {
         # 保存位置的覆写值（v4 追加）。
         # 默认空字符串 = 按 save_dir/模式目录/folder_name 推导；
         # 非空时优先用它，只影响**后续**下载的落盘位置，已有文件不动
-        # （见 docs/UI重构方案V2.md §16.5 第 2 条）。
+        # （见 docs/数据层.md §5 与 docs/界面.md §2）。
         "save_dir": "TEXT DEFAULT ''",
     },
 }
@@ -1297,6 +1297,8 @@ class ConfigDB:
                     title = excluded.title,
                     media_type = excluded.media_type,
                     file_size = excluded.file_size,
+                    width = excluded.width,
+                    height = excluded.height,
                     status = excluded.status,
                     error_message = excluded.error_message,
                     downloaded_at = excluded.downloaded_at

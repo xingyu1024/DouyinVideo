@@ -235,6 +235,11 @@ const recordColumns = [
     render: (row) => h("span", { class: "mono t-aux" }, fmt.fmtBytes(row.file_size)),
   },
   {
+    title: "分辨率", key: "width", width: 116, align: "right",
+    render: (row) => h("span", { class: "mono t-aux" },
+      row.width && row.height ? `${row.width}×${row.height}` : "—"),
+  },
+  {
     title: "时间", key: "downloaded_at", width: 172,
     render: (row) => h("span", { class: "mono t-aux t-mute" }, row.downloaded_at || "—"),
   },

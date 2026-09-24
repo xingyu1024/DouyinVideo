@@ -328,6 +328,8 @@ class DownloadJob:
     is_primary: bool = False
     headers: Optional[Dict[str, str]] = None
     urls: List[str] = field(default_factory=list)  # 备用地址，首个失败时轮换
+    width: int = 0                 # 媒体宽高，写下载记录用（0 = 未知）
+    height: int = 0
 
     def __post_init__(self) -> None:
         if not self.title:

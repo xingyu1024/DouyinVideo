@@ -9,6 +9,7 @@
  * 日志文件与内容都在这里，属于"出问题时才看"的内容。
  */
 import { computed, h, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import { onBeforeRouteLeave } from "vue-router";
 import { NButton, NInput, NInputNumber, NMenu, NSelect, NSwitch } from "naive-ui";
 import AppIcon from "../components/AppIcon.vue";
 import LogStream from "../components/LogStream.vue";
@@ -27,6 +28,7 @@ import {
   refreshSystemInfo,
   session,
   setSetting,
+  setSettings,
   setNameRule,
   setTheme,
 } from "../api";
@@ -78,14 +80,17 @@ const heading = computed(() => {
   }[active.value] || "";
 });
 
-/* —— 草稿态 ——
-   控件不再"改一下就写库"：先改本地草稿，点「保存」才提交。
-   否则改错了没法反悔，而且用户根本不知道到底存没存上。 */
+/* —— 两类控件两种保存方式 ——
+   开关：0/1 本身就是原子决定，反悔就是再切一下，所以切换立即写库生效。
+   输入框（数字/文本）：打字过程中间值是临时的，先存本地草稿，
+   点「保存」走批量接口整组一次写入。草稿只保留与当前值不同的项：
+   改回原值就自动撤销脏标记，不会出现「看起来改了其实没改」。 */
 const settingDraft = reactive({});
 const ruleDraft = reactive({});
 const saving = ref(false);
 
 const has = (source, key) => Object.prototype.hasOwnProperty.call(source, key);
+const sameValue = (a, b) => String(a) === String(b);
 
 function settingValue(item) {
   return has(settingDraft, item.key) ? settingDraft[item.key] : item.value;
@@ -97,11 +102,13 @@ function ruleValue(item) {
 
 /** 控件类型由后端给的 type 决定，界面不自作判断；这里只记草稿，不发请求。 */
 function stageSetting(item, value) {
-  settingDraft[item.key] = value;
+  if (sameValue(value, item.value)) delete settingDraft[item.key];
+  else settingDraft[item.key] = value;
 }
 
 function stageRule(item, value) {
-  ruleDraft[item.key] = value;
+  if (sameValue(value, item.value)) delete ruleDraft[item.key];
+  else ruleDraft[item.key] = value;
 }
 
 const groupDirty = computed(() => {
@@ -127,27 +134,39 @@ function dropRuleDraft() {
   for (const item of data.nameRule.items) delete ruleDraft[item.key];
 }
 
-/** 保存当前分组的改动。逐项提交，失败的项留在草稿里等用户改。 */
+/** 开关切换：立即写库，成功后在该项旁闪一下「已生效」。失败时 setSetting 已弹提示。 */
+const flashedKey = ref("");
+let flashTimer = 0;
+
+async function saveSwitch(item, on) {
+  const result = await setSetting(item.key, on ? 1 : 0);
+  if (result.ok) {
+    flashedKey.value = item.key;
+    clearTimeout(flashTimer);
+    flashTimer = setTimeout(() => { flashedKey.value = ""; }, 1600);
+  }
+}
+
+/** 保存当前分组的草稿：批量接口一次写完整组，失败时整组改动都保留。 */
 async function saveGroup() {
   const group = activeGroup.value;
   if (!group || saving.value) return;
-  const keys = groupDirty.value;
-  if (!keys.length) return;
+  const dirty = group.items.filter((item) => has(settingDraft, item.key));
+  if (!dirty.length) return;
   saving.value = true;
-  let failed = 0;
   try {
-    for (const item of group.items) {
-      if (!has(settingDraft, item.key)) continue;
-      const result = await setSetting(item.key, settingDraft[item.key]);
-      if (result.ok) delete settingDraft[item.key];
-      else failed += 1;
+    const items = Object.fromEntries(dirty.map((item) => [item.key, settingDraft[item.key]]));
+    const result = await setSettings(items);
+    if (result.ok) {
+      for (const item of dirty) delete settingDraft[item.key];
+      notify(true, "已保存", `${group.name} · ${dirty.length} 项`);
+    } else {
+      notify(false, "没有保存", result.error || "");
     }
-    await refreshSettings();
   } finally {
     saving.value = false;
   }
-  if (failed) notify(false, "没有全部保存", `${failed} 项有问题，已保留在输入框里`);
-  else notify(true, "已保存", `${group.name} · ${keys.length} 项`);
+  await refreshSettings();
 }
 
 /** 保存文件名模板。模板要过服务端的校验，失败时错误留在草稿上。 */
@@ -179,14 +198,25 @@ function saveAll() {
 async function resetGroup() {
   const group = activeGroup.value;
   if (!group) return;
+  // 只处理「当前值 ≠ 默认值」的项：与默认一致的项不碰，免得凭空造出脏标记
+  const changed = group.items.filter((item) => !sameValue(item.value, item.default));
+  const switches = changed.filter((item) => item.type === "bool");
+  const inputs = changed.filter((item) => item.type !== "bool");
+  if (!changed.length) return;
   const ok = await confirmAction(
     `把「${group.name}」恢复成默认值？`,
-    `${group.items.length} 项会填回出厂设置，还要点「保存」才真正生效。`,
+    `${switches.length ? `${switches.length} 个开关会立即改回默认并生效；` : ""}` +
+    `${inputs.length ? `${inputs.length} 项输入框会填回出厂设置，还要点「保存」才真正生效。` : ""}`,
     "恢复默认",
     false
   );
   if (!ok) return;
-  for (const item of group.items) settingDraft[item.key] = item.default;
+  if (switches.length) {
+    const items = Object.fromEntries(switches.map((item) => [item.key, item.default]));
+    const result = await setSettings(items);
+    if (!result.ok) notify(false, "开关未恢复", result.error || "");
+  }
+  for (const item of inputs) settingDraft[item.key] = item.default;
 }
 
 // ---------------------------------------------------------------- 诊断
@@ -365,14 +395,36 @@ onMounted(async () => {
   autoLoadLatestLog();
 });
 
-onUnmounted(stopUptimeTimer);
+/* 从左侧导航离开设置页：与页内切分区同一套拦截，别让用户白改。 */
+onBeforeRouteLeave(async () => {
+  const pending = pendingOf(active.value);
+  if (!pending) return true;
+  const leave = await confirmAction(
+    "有改动没有保存",
+    `「${labelOf(active.value)}」还有 ${pending} 项没保存，离开会丢弃。`,
+    "丢弃改动",
+    true
+  );
+  if (!leave) return false;
+  if (active.value === "naming") dropRuleDraft();
+  else {
+    const matched = /^group:(\d+)$/.exec(active.value);
+    if (matched) dropGroupDraft(data.settings.groups[Number(matched[1])]);
+  }
+  return true;
+});
+
+onUnmounted(() => {
+  stopUptimeTimer();
+  clearTimeout(flashTimer);
+});
 </script>
 
 <template>
   <div class="page" data-page="settings">
     <div class="head">
       <h1 class="t-h2">设置</h1>
-      <span class="t-aux t-dim">改动先存在本地，点「保存」才写入配置库</span>
+      <span class="t-aux t-dim">开关改完立即生效；输入框改动点「保存」才写入配置库</span>
     </div>
 
     <div class="body">
@@ -413,11 +465,13 @@ onUnmounted(stopUptimeTimer);
               <span class="item-hint">{{ item.hint || item.key }}</span>
             </div>
             <div class="item-control">
-              <n-switch
-                v-if="item.type === 'bool'"
-                :value="Boolean(settingValue(item))" size="small"
-                @update:value="(value) => stageSetting(item, value ? 1 : 0)"
-              />
+              <template v-if="item.type === 'bool'">
+                <span v-if="flashedKey === item.key" class="applied-hint">已生效</span>
+                <n-switch
+                  :value="Boolean(item.value)" size="small"
+                  @update:value="(value) => saveSwitch(item, value)"
+                />
+              </template>
               <n-input-number
                 v-else-if="item.type === 'integer'"
                 :value="Number(settingValue(item))" size="small" style="width: 140px"
@@ -663,6 +717,16 @@ onUnmounted(stopUptimeTimer);
 .dirty-hint {
   font-size: var(--fs-note);
   color: var(--warn);
+}
+/* 开关立即写库成功后闪一下，明确告诉用户不用再去点「保存」 */
+.applied-hint {
+  margin-right: var(--sp-sm);
+  font-size: var(--fs-note);
+  color: var(--ok);
+}
+.item-control {
+  display: inline-flex;
+  align-items: center;
 }
 .item {
   display: flex;

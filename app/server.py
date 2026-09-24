@@ -122,6 +122,12 @@ def setting_error(key: str, value: Any) -> str:
     if spec[0] != "INTEGER":
         if key == "log_level" and str(value).strip().upper() not in LOG_LEVELS:
             return f"日志级别只能是 {' / '.join(LOG_LEVELS)}，收到：{value}"
+        label = SETTING_LABELS.get(key, key)
+        text = str(value if value is not None else "").strip()
+        if key in ("save_dir", "log_dir") and not text:
+            return f"{label}不能为空"
+        if key == "init_url" and text and not text.lower().startswith(("http://", "https://")):
+            return f"{label}要以 http:// 或 https:// 开头，不用就留空"
         return ""
     if isinstance(value, bool):
         return ""
@@ -433,7 +439,7 @@ class ApiApp:
         默认上下文（主窗口那份），不是 `persist:douyin` 分区 —— 实测那里 0 条，
         而真正的分区里有 50 条（含 sessionid）。也就是说内核自己根本读不到
         登录态，只能由拥有 session 的外壳送过来（详见 adapters/browser.py
-        refresh_cookies 的注释与 docs 附 J.18）。
+        refresh_cookies 的注释与 docs/notes/踩坑笔记.md N10）。
 
         登录态发生变化时推一条 `health` 事件：界面侧栏的账号卡、主页的登录引导
         条都靠它自动翻转，不用等用户去点什么。
@@ -1026,6 +1032,23 @@ class ApiHandler(BaseHTTPRequestHandler):
         app, db = self.app, self.app.db
         if not app.ready:
             return {"ok": False, "error": "内核尚未就绪"}
+
+        if path == "/api/settings/batch":
+            # 整组一次提交：任何一项非法就全批拒绝，避免出现"存了一半"的状态
+            items = payload.get("items")
+            if not isinstance(items, dict) or not items:
+                return {"ok": False, "error": "items 要是一个非空的 {键: 值} 字典"}
+            problems = [msg for key, value in items.items()
+                        if (msg := setting_error(key, value))]
+            if problems:
+                return {"ok": False, "error": "；".join(problems)}
+            try:
+                db.save_download_settings(**items)
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+            app.service.apply_settings()
+            return {"ok": True, "saved": len(items),
+                    "settings": app.settings_payload()}
 
         if path == "/api/settings":
             key, value = payload.get("key", ""), payload.get("value")

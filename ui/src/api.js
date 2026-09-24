@@ -32,6 +32,7 @@ export {
   refreshList,
   readLog,
   setSetting,
+  setSettings,
   setNameRule,
   updateAuthor,
   removeAuthor,
