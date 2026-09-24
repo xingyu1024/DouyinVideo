@@ -1,195 +1,109 @@
 # DouyinVideo
 
-抖音作品下载工具。终端交互 + 命令行双入口，配置全部保存在 SQLite。
+抖音作品下载器 —— **Python 内核 + Electron/Vue 桌面外壳**，另有终端交互与命令行两种入口。
+所有设置与下载记录都保存在一个 SQLite 库里，无外部服务依赖。
 
-## 运行
+## 能做什么
 
-```bash
-# 交互菜单
-python main.py
+五类采集任务，GUI 与 CLI 共用同一内核：
 
-# 命令行
-python main.py home --url "https://v.douyin.com/xxxxx/"
-python main.py like  --url "长按复制此条消息… https://v.douyin.com/xxxxx/"
-python main.py collection --url "https://www.douyin.com/collection/xxx"
-python main.py favorite
-python main.py batch --threads 8
+| 功能 | 输入 | 落盘目录 |
+|---|---|---|
+| 主页作品 | 用户主页链接 | `video/主页/作者` |
+| 喜欢作品 | 用户主页链接（自动跳喜欢页） | `video/喜欢/作者` |
+| 作品合集 | 合集链接 | `video/合集/作者/合集名` |
+| 我的收藏 | 无（登录后自动） | `video/收藏/作者` |
+| 批量下载 | 库里的下载清单 | 各自目录 |
 
-# 配置
-python main.py show                 # 查看全部设置
-python main.py set thread_count 8   # 设置并发线程数
-```
+链接支持直接粘贴整段分享文案，程序会自动提取网址。**首次运行需扫码登录**，cookie 存进库。
 
-也可以直接 `python app/main.py ...`（根目录 main.py 只是薄启动器）。
+> GUI 主页只保留「粘贴链接即识别」一个入口；「我的喜欢 / 我的收藏」的免链接按钮已撤下
+> （见 [docs/决策记录.md](docs/决策记录.md) D29），但 `like` / `favorite` 两个 CLI 命令仍然可用。
 
-链接支持直接粘贴整段分享文案，程序会自动提取网址。**命令行里不加引号也可以**——
-shell 会把文案按空格拆成多个参数，程序会把 `--url` 之后的内容拼回一整段再识别：
+## 快速开始
 
-```bash
-python main.py home --url 长按复制此条消息，打开抖音搜索，查看TA的更多作品。 https://v.douyin.com/xxxxx/
-```
-
-## 图形界面
-
-界面是 **Electron 外壳 + Vue3 前端 + Python 内核**：外壳启动时会自己拉起
-`app/server.py`（REST + SSE，随机端口 + token 鉴权），关窗口时一起收掉，
-不需要先单独开服务。
-
-依赖用 **yarn** 管理（仓库里只保留 `yarn.lock`，不再有 `package-lock.json`）：
+### 图形界面（Electron + Vue3）
 
 ```bash
 cd ui
-yarn install         # 仅第一次；Electron 二进制下载慢时先设
-                     # ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/
-yarn start           # 自动 build 后打开窗口
+yarn install      # 仅第一次；Electron 二进制下载慢时先设
+                  # ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/
+yarn start        # 自动 vite build 后打开窗口，外壳自己拉起内核（不用先单开服务）
 ```
 
-改了前端源码后：
+界面共四页：**主页 / 主页清单 / 下载记录 / 设置**（深色·浅色双主题）。
+只改前端时：`yarn build` 后重新 `yarn start`。热更新开发：两个终端 `yarn dev:vite` + `yarn start:dev`。
+
+### 命令行
 
 ```bash
-cd ui && yarn build        # 只重新打包，秒级
-yarn start                 # 再开窗口
+python main.py                                   # 交互菜单（界面起不来时的回归基准）
+python main.py home --url "https://v.douyin.com/xxxxx/"
+python main.py like  --url "长按复制此条消息… https://v.douyin.com/xxxxx/"
+python main.py collection --url "https://www.douyin.com/collection/xxx"
+python main.py favorite                          # 我的收藏，无需链接
+python main.py batch --threads 8                 # 按清单批量，仅本次生效不写库
+python main.py show                              # 查看全部设置
+python main.py set thread_count 8                # 持久化改设置
 ```
 
-内核会自动找 `.venv/Scripts/python.exe`；想指定别的解释器就设 `DY_PYTHON`。
-前端热更新（不打包、走 vite 5173）用两个终端：`yarn dev:vite` + `yarn start:dev`。
+`--url` 后可以不加引号——shell 会把分享文案按空格拆开，程序再拼回一整段识别。
+根目录 `main.py` 只是薄启动器，等价于 `python app/main.py ...`。
 
-**启动不了先看这里**：某些以 Electron 为外壳的 IDE / 终端会注入 `ELECTRON_RUN_AS_NODE=1`，
-electron 会退化成纯 Node 执行，界面起不来。程序会直接告诉你这个原因；清掉即可：
+## 环境要求
+
+- **Python ≥ 3.11**（仓库 `.venv` 是 3.14），依赖 `playwright` + `rich`，用 uv 管理（`pyproject.toml` / `uv.lock`）
+- **Node.js + yarn**：`ui/` 依赖只认 `yarn.lock`，不要引入 npm 锁文件
+- **Playwright Chromium 装在项目内**：`$Env:PLAYWRIGHT_BROWSERS_PATH = "$PWD\browsers"`
+- Git Bash / PowerShell 均可；**采集过程中浏览器窗口不能最小化**
+
+> 当前从源码运行，**未配置安装包工具链**（没有 electron-builder 之类），交付即拉仓库 + `yarn start`。
+
+**界面起不来先看这条**：某些以 Electron 为外壳的 IDE / 终端会注入 `ELECTRON_RUN_AS_NODE=1`，
+会让外壳静默退化成纯 Node、窗口打不开。清掉即可：
 
 ```powershell
-$Env:ELECTRON_RUN_AS_NODE = ""   # PowerShell
+$Env:ELECTRON_RUN_AS_NODE = ""     # PowerShell
 ```
-
 ```bash
-unset ELECTRON_RUN_AS_NODE        # bash / Git Bash
+unset ELECTRON_RUN_AS_NODE          # Git Bash
 ```
 
-界面共四页：
+## 配置与数据
 
-| 页面 | 用途 |
-|---|---|
-| 主页 | 粘贴链接即识别类型（作品 / 主页 / 合集 / 短链），或直接点「我的喜欢」「我的收藏」 |
-| 主页清单 | 编号 / 昵称 / 链接 / 作品数 / 已下载数 / 操作，带筛选与分页；链接左键在内嵌浏览器打开、右键复制 |
-| 下载记录 | 任务历史与作品明细，可从某次任务跳到该次的明细 |
-| 设置 | 全部设置项、文件名模板、外观（深色 / 浅色）、日志与诊断 |
+全部设置与记录在 `config/config.db`（SQLite，WAL 模式，schema v4，**已 gitignore，含明文 cookie**）。
+23 项设置分 5 组、6 项文件名模板、9 张表——这些细节只在 docs 里维护一份，别在 README 抄：
 
-内嵌浏览器**不常驻**：只在点主页链接或登录验证需要时展开，折叠时缩成 1×1 像素
-（不能用 `hide()`——隐藏会被 Chromium 当不可见而节流定时器，抖音滚动加载会卡住）。
+- 设置项、计数与去重口径、改名流程 → [docs/数据层.md](docs/数据层.md)
+- 库结构现照（**自动生成**，改库后跑 `python tools/export_db_doc.py`）→ [docs/数据库.md](docs/数据库.md)
+- 备份配置库用 `db.backup_to()`，**不要 `cp`**——WAL 模式下直接复制拿到的是旧快照
 
-## 五个功能
+## 文档
 
-| 序号 | 功能 | 输入 | 保存目录 |
-|---|---|---|---|
-| 1 | 主页作品 | 用户主页链接 | `video/主页/作者` |
-| 2 | 喜欢作品 | 用户主页链接（自动跳喜欢页） | `video/喜欢/作者` |
-| 3 | 作品合集 | 合集链接 | `video/合集/作者/合集名` |
-| 4 | 我的收藏 | 无（登录后自动） | `video/收藏/作者` |
-| 5 | 批量下载 | 数据库里的清单 | 各自目录 |
-
-采集过程中浏览器窗口不能最小化；首次运行需要扫码登录，cookie 会存进数据库。
-
-## 配置
-
-所有设置保存在 `config/config.db`（已加入 .gitignore，含明文 cookie），
-不再有 `config.ini` / `config/config.json`。两种改法：
-
-- 交互菜单第 6 项，输入 `键=值`，例如 `thread_count=8`
-- 命令行：`python main.py set <键> <值>` 或 `python tools/config_cli.py ...`
-
-主要设置项：
-
-| 分组 | 设置项 |
-|---|---|
-| 下载内容 | `user_avatar_download` `video_cover_download` `video_music_download` `video_desc_download` `image_music_download` `image_desc_download` |
-| 采集策略 | `quick_download` `frontpage_only` `force_best_quality` `skip_existing` `scroll_wait` |
-| 并发与网络 | `thread_count`(1~32) `request_timeout` `retry_count` `chunk_size_kb` `min_file_size_kb` |
-| 路径与浏览器 | `save_dir` `init_url` `headless` |
-| 日志 | `log_level`(DEBUG/INFO/WARN/ERROR) `log_dir` `log_keep_days`(0=不清理) |
-
-下载清单也在数据库里：
-
-```bash
-python tools/config_cli.py list-add home https://v.douyin.com/xxxxx/ --remark 作者名
-python tools/config_cli.py list
-python tools/config_cli.py export backup.json
-```
-
-## 日志
-
-每次运行都会写两份日志，都在 `video/Log/`（可用 `log_dir` 改目录）：
-
-| 文件 | 用途 |
-|---|---|
-| `20260923_191310_home.log` | **本次运行**的完整日志，文件名带时间戳与任务类型 |
-| `2026-09-23.log` | 当天汇总（所有运行追加在一起，含错误报告） |
-
-日志开头是「运行信息头」：命令行、工作目录、Python/系统版本、配置库路径、
-线程数、Cookie 条数、清单条数、浏览器路径、**全部设置项**——排查问题时最先要看的就是这些。
-
-级别用 `log_level` 控制，默认 INFO。改成 DEBUG 会额外记录每个下载的 URL、
-保存路径、响应状态码与 content-type、字节级进度（每 2 秒一条）。
-
-```bash
-python main.py logs              # 最近一次运行的末尾 200 行
-python main.py logs show 500     # 末尾 500 行
-python main.py logs errors       # 只看 WARN / ERROR
-python main.py logs find 403     # 在所有日志里搜关键词
-python main.py logs list         # 列出所有日志文件
-python main.py logs last         # 只打印最近一次运行的日志路径
-python main.py logs today        # 今天的汇总日志
-python main.py logs clean 7      # 删除 7 天前的运行日志
-python main.py logs open         # 用默认编辑器打开
-```
-
-失败时的诊断信息：下载失败会记 `HTTP 状态码 + 响应类型 + 域名`；
-如果本该是视频却返回 `text/html`，会额外警告「多半是 cookie 失效或触发风控」。
-
-## 目录结构
-
-```
-app/          入口与依赖装配（main.py / container.py / server.py 内核 API）
-core/         核心层，不依赖任何具体 UI / 浏览器 / 网络库
-  domain.py     领域实体
-  ports.py      端口（抽象接口）
-  services/     用例编排
-  downloader.py 多线程下载池
-  storage.py    SQLite 配置库
-adapters/     适配器：终端界面 / Playwright 浏览器 / requests 下载 / 文件日志
-ui/           Electron 外壳 + Vue3 界面（Naive UI + Tailwind v4）
-  electron/     外壳：拉起内核、原生浏览器视图、窗口控制
-  src/theme/    设计令牌（唯一色值来源）与 Naive UI 主题覆盖
-  src/stores/   按领域拆的状态（session / task / data / ui）
-  src/views/    四个页面
-legacy/       旧实现 demo.py，仅作对照，不再作为入口
-tools/        命令行工具与测试
-docs/         文档：架构 / 数据层 / 界面 / 运行与排查 / 决策记录 / notes 踩坑笔记
-  history/      已归档的旧方案与旧进度流水（事实以现役文档为准）
-```
-
-详见 `docs/架构.md`；界面约定在 `docs/界面.md`，全部文档的入口是 `docs/README.md`。
+完整文档入口在 **[docs/README.md](docs/README.md)**：架构 / 数据层 / 数据库 / 界面 /
+运行与排查 / 决策记录 / 踩坑笔记。想知道项目现在是怎么回事，看那一页；本页只是门面。
 
 ## 测试
 
+13 个套件、共 **688 项**，全部离线可跑（下载 / 服务端测试起本地 HTTP，e2e 真起 Electron）：
+
 ```bash
-python tools/test_storage.py      # 配置库（77 项）
-python tools/test_url_parser.py   # 链接识别（35 项）
-python tools/test_naming.py       # 文件名模板（52 项）
-python tools/test_downloader.py   # 多线程下载（38 项，起本地 HTTP 服务）
-python tools/test_service.py      # 五个功能的编排（38 项，假浏览器）
-python tools/test_record.py       # 数据层去重与任务历史（40 项）
-python tools/test_author.py       # 主页档案与改名（92 项）
-python tools/test_server.py       # 内核 REST 接口（159 项）
-python tools/test_cli.py          # 命令行参数拼装（11 项）
-python tools/test_logging.py      # 日志系统（29 项）
-python tools/test_protocol_guard.py  # 架构边界：core 不许依赖 adapters（13 项）
-python tools/test_ui_style.py     # 界面样式守卫：禁色值字面量 / 对比度（19 项）
-python tools/test_ui_e2e.py       # 界面端到端：真起 Electron（77 项）
+python tools/test_storage.py         #  77   配置库
+python tools/test_url_parser.py      #  35   链接识别
+python tools/test_naming.py          #  52   文件名模板
+python tools/test_downloader.py      #  38   多线程下载（起本地 HTTP 服务）
+python tools/test_service.py         #  38   五功能编排（假浏览器）
+python tools/test_record.py          #  40   数据层去重与任务历史
+python tools/test_author.py          #  92   主页档案与改名
+python tools/test_server.py          # 159   内核 REST 接口
+python tools/test_cli.py             #  11   命令行参数拼装
+python tools/test_logging.py         #  29   日志系统
+python tools/test_protocol_guard.py  #  13   架构边界：core 不许依赖 adapters
+python tools/test_ui_style.py        #  19   样式守卫：禁色值字面量 / 对比度
+python tools/test_ui_e2e.py          #  85   界面端到端（真起 Electron）
 ```
 
-共 680 项。
-
-改界面后按这个顺序走：
+改界面后按固定四步验证：
 
 ```bash
 cd ui && yarn build
@@ -200,18 +114,26 @@ python tools/test_ui_e2e.py
 
 ## 下载失败排查
 
-抖音 CDN 靠 Referer 防盗链，缺了就是 `HTTP 403`。改过请求头或抖音改风控后，
-先跑诊断工具——它复用真实采集路径取直链，再对多组请求头与并发模型做对照：
+抖音 CDN 靠 Referer 防盗链，缺了就是 `HTTP 403`。改过请求头或抖音改风控后，先跑诊断工具——
+它复用真实采集路径取直链，再对多组请求头与并发模型做对照：
 
 ```bash
 python tools/diagnose_download.py --url "https://v.douyin.com/xxxxx/"
 ```
 
-结论记录在 `docs/运行与排查.md` §5（事故全程见 `docs/notes/踩坑笔记.md` N1）。
-**改下载器前先读那一节。**
+结论记录在 [docs/运行与排查.md](docs/运行与排查.md) §5（事故全程见
+[docs/notes/踩坑笔记.md](docs/notes/踩坑笔记.md) N1）。**改下载器前先读那一节。**
 
-## 环境
+## 目录结构
 
-```powershell
-$Env:PLAYWRIGHT_BROWSERS_PATH = "$PWD\browsers"
+```
+app/        入口与依赖装配（main.py / container.py / server.py 内核 REST+SSE API）
+core/       核心层：domain / ports / services / downloader / storage，不依赖任何具体 IO 库
+adapters/   适配器：终端界面 / Playwright 浏览器 / requests 下载 / 文件日志
+ui/         Electron 外壳 + Vue3 界面（Naive UI + Tailwind v4）
+tools/      命令行工具与测试
+docs/       文档（入口 docs/README.md）；history/ 是已归档的旧方案
+legacy/     旧实现 demo.py，仅作对照，不再作为入口
+config/     SQLite 配置库（gitignore，含明文 cookie）
+video/      下载产物与日志（gitignore）
 ```
