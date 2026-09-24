@@ -15,6 +15,9 @@ import { notify } from "../api";
 const props = defineProps({
   lines: { type: Array, default: () => [] },
   height: { type: String, default: "320px" },
+  // 宿主高度不定（比如内嵌浏览器下方那条）时用 fill：日志区自己撑满剩余空间，
+  // 而不是吃一个写死的高度 —— 写死的话容器一矮就溢出。
+  fill: { type: Boolean, default: false },
   clearable: { type: Boolean, default: false },
   title: { type: String, default: "运行日志" },
 });
@@ -73,7 +76,7 @@ async function copyAll() {
 </script>
 
 <template>
-  <div class="flex min-h-0 flex-col gap-2">
+  <div class="flex min-h-0 flex-col gap-2" :class="fill ? 'h-full' : ''">
     <div class="flex flex-wrap items-center gap-2">
       <span class="t-h3 min-w-0 truncate">{{ title }}</span>
       <span v-if="problems" class="badge-err">{{ problems }} 条异常</span>
@@ -102,7 +105,8 @@ async function copyAll() {
     </div>
 
     <div
-      ref="box" class="log-box" :style="{ height }"
+      ref="box" class="log-box" :class="fill ? 'min-h-0 flex-1' : ''"
+      :style="fill ? undefined : { height }"
       data-test="log-stream"
     >
       <div v-if="!filtered.length" class="grid h-full place-items-center t-aux t-dim">

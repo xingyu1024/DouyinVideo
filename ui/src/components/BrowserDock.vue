@@ -10,11 +10,15 @@
  *
  * 这里只做三件事：量矩形、上报矩形、把地址栏的导航请求转给内核。
  * 真正的页面在 Electron 的原生层里，Vue 碰不到它。
+ *
+ * 任务运行中时，下方再挂一条任务详情与实时日志（TaskDetailPanels）——
+ * 等待登录/验证本来就是任务跑起来才会发生的事，两件事一起看才有意义。
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { NButton, NInput, NTooltip } from "naive-ui";
 import AppIcon from "./AppIcon.vue";
-import { browser, closeBrowser, openInBrowser, overlayOpen } from "../api";
+import TaskDetailPanels from "./TaskDetailPanels.vue";
+import { browser, closeBrowser, openInBrowser, overlayOpen, task } from "../api";
 import { parkBrowserView, syncBrowserBounds } from "../utils/browser-view";
 
 const holder = ref(null);
@@ -30,6 +34,10 @@ const REASONS = {
 };
 
 const notice = computed(() => REASONS[browser.reason] || REASONS.manual);
+
+// 任务详情与实时日志跟着浏览器一起带出，但只在任务真的在跑的时候。
+// 点主播链接进来看看（reason === "link"）时底下压一大块日志纯属干扰。
+const showDetail = computed(() => task.running);
 
 function sync() {
   // 模态打开期间原生层会盖住对话框，先把它挪走，关掉后再量一次
@@ -63,8 +71,18 @@ watch(overlayOpen, async (open) => {
   else setTimeout(sync, 60);
 });
 
+// holder 在 v-if 里，会随 browser.open 反复挂载/卸载，观察对象得跟着换。
+// 只靠 window.resize 不够：任务条出现或消失（--dock-top 变）、下方详情区展开
+// 收起，都会让占位区移动或变高而窗口尺寸没变 —— 不盯着它，原生视图就会停在
+// 旧位置，和 Vue 画的框错开。
+watch(holder, (el, prev) => {
+  if (prev) observer?.unobserve(prev);
+  if (el) observer?.observe(el);
+});
+
 onMounted(() => {
   observer = new ResizeObserver(sync);
+  if (holder.value) observer.observe(holder.value);
   window.addEventListener("resize", sync);
   window.addEventListener("scroll", sync, true);
   if (browser.open) nextTick(sync);
@@ -120,6 +138,15 @@ onBeforeUnmount(() => {
           <AppIcon name="globe" :size="22" />
           <span>在 Electron 客户端里，这里会显示真正的浏览器</span>
         </div>
+      </div>
+
+      <!-- 任务详情与实时日志：任务运行中随浏览器一起带出，占下方约 40% -->
+      <div v-if="showDetail" class="dock-detail">
+        <div class="dock-detail-head">
+          <AppIcon name="terminal" :size="14" />
+          <span class="clip">任务详情与实时日志</span>
+        </div>
+        <TaskDetailPanels fill />
       </div>
     </aside>
   </div>
@@ -194,14 +221,32 @@ onBeforeUnmount(() => {
   gap: var(--sp-sm);
   flex: none;
 }
+/* 浏览器与下方详情区按 3:2 分（约 60% / 40%）。详情区不在时它独自撑满。 */
 .dock-view {
   position: relative;
-  flex: 1;
-  min-height: 160px;
+  flex: 3 1 0;
+  min-height: 120px;
   border: 1px solid var(--line);
   border-radius: var(--r-md);
   background: var(--bg-base);
   overflow: hidden;
+}
+.dock-detail {
+  flex: 2 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-xs);
+  padding-top: var(--sp-sm);
+  border-top: 1px solid var(--line);
+}
+.dock-detail-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-sm);
+  flex: none;
+  color: var(--text-2);
+  font-size: var(--fs-aux);
 }
 .placeholder {
   position: absolute;
