@@ -238,7 +238,8 @@ class UrlFrontBrowser(FakeBrowser):
 
 
 def make_service(tmp: Path, browser: FakeBrowser, fetcher: FakeFetcher,
-                 ask_text: str = "", progress: Optional[List] = None) -> DownloadService:
+                 ask_text: str = "", progress: Optional[List] = None,
+                 steps: Optional[List] = None) -> DownloadService:
     db = ConfigDB(tmp / "test.db")
     db.init_schema(auto_migrate=False)
     db.save_download_settings(save_dir=str(tmp / "video"), thread_count=3)
@@ -247,6 +248,7 @@ def make_service(tmp: Path, browser: FakeBrowser, fetcher: FakeFetcher,
         on_log=lambda m, l: logs.append(m),
         on_ask=lambda p: ask_text,
         on_progress=(lambda c, t, m: progress.append((c, t))) if progress is not None else None,
+        on_step=(lambda c, t, m: steps.append((c, t, m))) if steps is not None else None,
     )
     service = DownloadService(browser=browser, fetcher=fetcher, db=db, context=ctx)
     service._logs = logs  # type: ignore[attr-defined]
@@ -577,7 +579,8 @@ def test_collect_authors() -> None:
                       payload([video_aweme("6002", "乙的作品", "主播乙")])])
         fetcher = FakeFetcher()
         progress: List = []
-        service = make_service(tmp, browser, fetcher, progress=progress)
+        steps: List = []
+        service = make_service(tmp, browser, fetcher, progress=progress, steps=steps)
         db = service.db
         for sec, name, url in (("MS4wLjABAAAA_a", "主播甲", url_a),
                                ("MS4wLjABAAAA_b", "主播乙", url_b),
@@ -593,8 +596,12 @@ def test_collect_authors() -> None:
               str(browser.visited))
         check("停用的主播不进批量", url_off not in browser.visited, str(browser.visited))
         check("下载了 2 个作品", service.stats.success == 2, str(service.stats.as_dict()))
-        check("按主播报总进度 1/2、2/2",
-              [p for p in progress if p[1] == 2] == [(1, 2), (2, 2)], str(progress))
+        # 两条通道各说各的：progress 只报"第几位主播"，文件级的走到 step 那根条子上。
+        # 合成一条时后发的会把先发的盖掉，界面上就只剩一根会跳的条子。
+        check("按主播报总进度 1/2、2/2", progress == [(1, 2), (2, 2)], str(progress))
+        batch_steps = [s for s in steps if s[2] == "本批下载"]
+        check("文件级进度走 step 通道，每段各 1/1",
+              batch_steps == [(1, 1, "本批下载")] * 2, str(steps))
         service.close()
         service.db.close()
 

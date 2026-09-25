@@ -36,6 +36,13 @@ class TaskContext(abc.ABC):
     def progress(self, completed: int, total: int = 0, message: str = "") -> None:
         ...
 
+    # ---- 当前这一步的进度（下载池正在跑的那一批文件）----
+    # 跟 progress 分成两条是必要的：批量任务里「第几位主播」和「这一位的第几个
+    # 文件」是两种粒度，共用一个通道就会互相覆盖（界面只能看见最后发的那一个）。
+    @abc.abstractmethod
+    def step(self, completed: int, total: int = 0, message: str = "") -> None:
+        ...
+
     # ---- 统计 ----
     @abc.abstractmethod
     def stats(self, **kwargs: Any) -> None:
@@ -63,6 +70,9 @@ class NullContext(TaskContext):
     def progress(self, completed: int, total: int = 0, message: str = "") -> None:
         pass
 
+    def step(self, completed: int, total: int = 0, message: str = "") -> None:
+        pass
+
     def stats(self, **kwargs: Any) -> None:
         pass
 
@@ -81,6 +91,7 @@ class CallbackContext(TaskContext):
         on_log: Optional[Callable[[str, str], None]] = None,
         on_state: Optional[Callable[[str, str], None]] = None,
         on_progress: Optional[Callable[[int, int, str], None]] = None,
+        on_step: Optional[Callable[[int, int, str], None]] = None,
         on_stats: Optional[Callable[[Dict[str, Any]], None]] = None,
         on_ask: Optional[Callable[[str], str]] = None,
         is_stopped: Optional[Callable[[], bool]] = None,
@@ -88,6 +99,7 @@ class CallbackContext(TaskContext):
         self._on_log = on_log
         self._on_state = on_state
         self._on_progress = on_progress
+        self._on_step = on_step
         self._on_stats = on_stats
         self._on_ask = on_ask
         self._is_stopped = is_stopped
@@ -103,6 +115,10 @@ class CallbackContext(TaskContext):
     def progress(self, completed: int, total: int = 0, message: str = "") -> None:
         if self._on_progress:
             self._on_progress(completed, total, message)
+
+    def step(self, completed: int, total: int = 0, message: str = "") -> None:
+        if self._on_step:
+            self._on_step(completed, total, message)
 
     def stats(self, **kwargs: Any) -> None:
         if self._on_stats:
@@ -136,6 +152,10 @@ class MulticastContext(TaskContext):
     def progress(self, completed: int, total: int = 0, message: str = "") -> None:
         for ctx in self.contexts:
             ctx.progress(completed, total, message)
+
+    def step(self, completed: int, total: int = 0, message: str = "") -> None:
+        for ctx in self.contexts:
+            ctx.step(completed, total, message)
 
     def stats(self, **kwargs: Any) -> None:
         for ctx in self.contexts:

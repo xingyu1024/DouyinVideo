@@ -83,6 +83,7 @@ class TerminalUI(TaskContext, DownloadObserver):
             self._progress = _FallbackProgress()
 
         self._overall_task: Optional[int] = None
+        self._batch_task: Optional[int] = None
         self._rows: list = []
 
     # ---------- 生命周期 ----------
@@ -96,6 +97,10 @@ class TerminalUI(TaskContext, DownloadObserver):
 
     def start(self) -> "TerminalUI":
         self._progress.start()
+        # 整批（第几位主播 / 第几条清单）一行、当前一步一行，上下排列不互相覆盖
+        self._batch_task = self._progress.add_task(
+            "", total=None, filename="整批：等待中"
+        )
         self._overall_task = self._progress.add_task(
             "", total=None, filename="总进度：等待中"
         )
@@ -134,6 +139,20 @@ class TerminalUI(TaskContext, DownloadObserver):
         self.log(f"──── {text} ────", "info")
 
     def progress(self, completed: int, total: int = 0, message: str = "") -> None:
+        # 整批粒度：只画自己那一行，不去抢"总进度"那根条子
+        if self._batch_task is None:
+            return
+        label = f"整批 {completed}/{total}" if total else f"整批 {completed}"
+        if message:
+            label = f"{label} · {message}"
+        self._progress.update(
+            self._batch_task,
+            total=total or None,
+            completed=completed,
+            filename=label,
+        )
+
+    def step(self, completed: int, total: int = 0, message: str = "") -> None:
         self._stats["completed"] = completed
         self._stats["total"] = total
         if self._overall_task is None:

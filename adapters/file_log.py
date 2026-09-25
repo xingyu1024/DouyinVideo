@@ -225,6 +225,12 @@ class FileContext(TaskContext):
             text = f"{text} · {message}"
         self._log.write(text, "INFO")
 
+    def step(self, completed: int, total: int = 0, message: str = "") -> None:
+        text = f"本步 {completed}/{total}" if total else f"本步 {completed}"
+        if message:
+            text = f"{text} · {message}"
+        self._log.write(text, "DEBUG")
+
     def stats(self, **kwargs: Any) -> None:
         if kwargs:
             self._log.write(f"统计 {kwargs}", "DEBUG")

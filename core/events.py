@@ -19,6 +19,7 @@ from .ports import DownloadJob, DownloadObserver, DownloadResult, TaskContext
 EV_LOG = "log"
 EV_STATE = "state"
 EV_PROGRESS = "progress"
+EV_STEP = "step"
 EV_STATS = "stats"
 EV_DOWNLOAD = "download"
 
@@ -79,6 +80,9 @@ class BusContext(TaskContext):
 
     def progress(self, completed: int, total: int = 0, message: str = "") -> None:
         self.bus.publish(EV_PROGRESS, completed=completed, total=total, message=message)
+
+    def step(self, completed: int, total: int = 0, message: str = "") -> None:
+        self.bus.publish(EV_STEP, completed=completed, total=total, message=message)
 
     def stats(self, **kwargs: Any) -> None:
         self.bus.publish(EV_STATS, **kwargs)

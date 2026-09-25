@@ -343,7 +343,7 @@ class DownloadService:
             url = item["url"]
             mode = item.get("list_type", "home")
             self.last_author_record = None
-            self.ctx.progress(index, len(items), f"清单 {index}/{len(items)}")
+            self.ctx.progress(index, len(items), "下载清单")
             self.ctx.log(f"[{index}/{len(items)}] {url} 的{MODE_LABELS.get(mode, mode)}", "info")
             try:
                 if mode == "collection":
@@ -411,7 +411,7 @@ class DownloadService:
                 self.ctx.log("已停止，剩余主播未继续", "warn")
                 break
             self.last_author_record = None
-            self.ctx.progress(index, total, f"主播 {index}/{total}")
+            self.ctx.progress(index, total, "主播")
             self.ctx.log(f"[{index}/{total}] {row['nickname']} 的主页作品", "info")
             try:
                 self.download_home(url, summarize=False)

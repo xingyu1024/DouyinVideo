@@ -143,6 +143,9 @@ class ApiContext(TaskContext):
     def progress(self, completed: int, total: int = 0, message: str = "") -> None:
         self.bus.publish("progress", completed=completed, total=total, message=message)
 
+    def step(self, completed: int, total: int = 0, message: str = "") -> None:
+        self.bus.publish("step", completed=completed, total=total, message=message)
+
     def stats(self, **kwargs: Any) -> None:
         self.bus.publish("stats", **kwargs)
 

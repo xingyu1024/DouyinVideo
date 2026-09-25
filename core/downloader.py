@@ -117,7 +117,10 @@ class DownloadPool:
             except Exception as exc:  # 单个任务异常不影响整批
                 results.append(DownloadResult(job=jobs[0], ok=False, error=str(exc)))
             if self.ctx:
-                self.ctx.progress(index, total, message)
+                # 这是"当前这一步"的量：一批文件的完成数，不是整个任务的完成数。
+                # 走 step 而不是 progress，后者留给批量任务报「第几位/共几位」，
+                # 两条通道各占界面上的一根条子，谁也不覆盖谁。
+                self.ctx.step(index, total, message)
         with self._lock:
             self._pending = [f for f in self._pending if not f.done()]
         return results
