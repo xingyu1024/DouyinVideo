@@ -10,7 +10,8 @@
     "build": "vite build",
     "prestart": "vite build",
     "start": "electron .",
-    "start:dev": "cross-env DY_DEV=1 electron ."
+    "start:dev": "cross-env DY_DEV=1 electron .",
+    "dist": "electron-builder --win"
   },
   "dependencies": {
     "@vicons/ionicons5": "^0.13.0",
@@ -23,6 +24,7 @@
     "@vitejs/plugin-vue": "^5.2.1",
     "cross-env": "^7.0.3",
     "electron": "^38.8.6",
+    "electron-builder": "26.12.0",
     "tailwindcss": "^4.3.3",
     "vite": "^6.0.7"
   }

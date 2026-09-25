@@ -15,6 +15,10 @@ video/
 node_modules/
 browsers/
 
+# 出包暂存目录：build_release.ps1 每次先删后拷，往里塞的是冻结内核（131MB）
+# 和前端产物。它同时是"载荷里绝不能有 config.db"这道闸门的检查对象。
+ui/resources-stage/
+
 # 工具与 IDE 的本地状态
 .workbuddy/
 .idea/

@@ -1,0 +1,97 @@
+﻿# 一键出包（打包设计稿 §5 M4）
+#
+# 顺序是这里唯一要紧的事：**先 PyInstaller 再 electron-builder**。
+# 反了或者跳过，包里就是上一次的内核存货 —— M3 主体验收时被一份旧 dist 坑过：
+# 那个 exe 早于 M2b 的提交，仍按 CWD 解析 save_dir，于是 8 个下载任务
+# 全被"文件已存在"误跳过，看起来像功能坏了，其实是包里装着旧代码。
+#
+# 用法（仓库根）：powershell -ExecutionPolicy Bypass -File packaging\build_release.ps1
+# 跳过内核重打（只改前端时用，快）：加 -SkipKernel
+
+param(
+    [switch]$SkipKernel
+)
+
+$ErrorActionPreference = "Stop"
+$Root = Split-Path -Parent $PSScriptRoot
+Set-Location $Root
+
+$Python = Join-Path $Root ".venv\Scripts\python.exe"
+if (-not (Test-Path $Python)) { throw "找不到 $Python，先建虚拟环境并装依赖" }
+
+$Version = (Get-Content (Join-Path $Root "ui\package.json") -Raw | ConvertFrom-Json).version
+$Stage = Join-Path $Root "ui\resources-stage"
+$Out = Join-Path $Root "dist\app"
+$KernelDir = Join-Path $Root "dist\kernel\douyin-kernel"
+
+function Step($msg) { Write-Host "`n==== $msg ====" -ForegroundColor Cyan }
+
+# ---------------------------------------------------------------- 1 前端
+Step "1/5 构建前端（vite）"
+Push-Location ui
+try {
+    yarn build
+    if ($LASTEXITCODE -ne 0) { throw "yarn build 失败" }
+} finally { Pop-Location }
+
+# ---------------------------------------------------------------- 2 内核
+if ($SkipKernel) {
+    Step "2/5 跳过 PyInstaller（-SkipKernel）——包内用的是现有 $KernelDir"
+    if (-not (Test-Path (Join-Path $KernelDir "douyin-kernel.exe"))) {
+        throw "dist\kernel\douyin-kernel 里没有 exe，-SkipKernel 用不了"
+    }
+} else {
+    Step "2/5 冻结 Python 内核（PyInstaller onedir）"
+    # 参数与设计稿 §5 M1 逐字一致；--noconsole 已实测不破坏 READY 行管道
+    & $Python -m PyInstaller --noconfirm --clean --noconsole `
+        --name douyin-kernel `
+        --distpath (Join-Path $Root "dist\kernel") `
+        --workpath (Join-Path $Root "build\kernel") `
+        --specpath (Join-Path $Root "packaging") `
+        --paths . `
+        --collect-all playwright --collect-all greenlet --collect-all rich `
+        app\server.py
+    if ($LASTEXITCODE -ne 0) { throw "PyInstaller 失败" }
+}
+
+# ---------------------------------------------------------------- 3 摆 staging
+Step "3/5 摆 extraResources 暂存目录（清掉旧的，绝不复用存货）"
+if (Test-Path $Stage) { Remove-Item $Stage -Recurse -Force }
+New-Item -ItemType Directory -Path (Join-Path $Stage "kernel") -Force | Out-Null
+New-Item -ItemType Directory -Path (Join-Path $Stage "ui-dist") -Force | Out-Null
+Copy-Item (Join-Path $KernelDir "*") (Join-Path $Stage "kernel") -Recurse
+Copy-Item (Join-Path $Root "ui\dist\*") (Join-Path $Stage "ui-dist") -Recurse
+# 凭据红线：config.db 含明文 cookie，绝不允许混进载荷
+$leak = @(Get-ChildItem $Stage -Recurse -Include "config.db", "config.db.*", "*.db" -ErrorAction SilentlyContinue)
+if ($leak) { throw "暂存目录里出现了数据库文件，绝不进包：$($leak -join ', ')" }
+
+# ---------------------------------------------------------------- 4 builder
+Step "4/5 electron-builder（NSIS 安装包 + dir 载荷）"
+Push-Location ui
+try {
+    # 走 package.json 的 dist 脚本，不直接 npx：命令行只有一个来源，
+    # 手工出包和这里出包才是同一件事。
+    yarn dist
+    if ($LASTEXITCODE -ne 0) { throw "electron-builder 失败" }
+} finally { Pop-Location }
+
+# ---------------------------------------------------------------- 5 portable
+# portable 不走 builder 的 portable target（那玩意每次启动自解压到 %TEMP%，
+# 与 §2 否决 onefile 的理由冲突），直接把 dir 产物压成 zip。
+# PORTABLE 标记只放在这份里 —— 它是外壳判定数据根的唯一信号（决策记录 D35）。
+Step "5/5 放 PORTABLE 标记并压 portable zip"
+$Unpacked = Join-Path $Out "win-unpacked"
+if (-not (Test-Path $Unpacked)) { throw "找不到 dir 产物 $Unpacked" }
+$PortableDir = Join-Path $Out "DouyinVideo-$Version-portable"
+if (Test-Path $PortableDir) { Remove-Item $PortableDir -Recurse -Force }
+Copy-Item $Unpacked $PortableDir -Recurse
+New-Item -ItemType File -Path (Join-Path $PortableDir "PORTABLE") -Force | Out-Null
+$Zip = Join-Path $Out "DouyinVideo-$Version-portable.zip"
+if (Test-Path $Zip) { Remove-Item $Zip -Force }
+Compress-Archive -Path (Join-Path $PortableDir "*") -DestinationPath $Zip
+
+# ---------------------------------------------------------------- 汇总
+Step "产物"
+Get-ChildItem $Out -File | Where-Object { $_.Name -match "Setup|portable.zip|latest.yml" } |
+    ForEach-Object { "{0,-46} {1,8:N1} MB" -f $_.Name, ($_.Length / 1MB) }
+Write-Host "`n装出去之前，先按设计稿 §8 的检查单在干净机器上过一遍。" -ForegroundColor Yellow

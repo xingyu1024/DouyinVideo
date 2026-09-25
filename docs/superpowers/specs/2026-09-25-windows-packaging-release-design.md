@@ -8,8 +8,10 @@
 > 而新方案根本不走那条路。因此本稿把验证状态全部重置后**逐项重跑**：
 > M1（收窄版）、M2a 冻结态落点、**M3-0 CDP 接管**已于 2026-09-25 验通过，
 > M2b / M2c 同日落地（代码 + `tools/test_save_root.py` 30 项 + `tools/test_data_root.py` 37 项），
-> **M3 主体同日验通过**（真外壳 + 冻结内核：85/85 界面端到端 + 17 项采集下载探针）——
-> 新方案的生死题已落定，**剩下的 M4 / M5 是工程活，不再是可行性问题**。
+> **M3 主体同日验通过**（真外壳 + 冻结内核：85/85 界面端到端 + 17 项采集下载探针），
+> **M4 同日在本机出包验通过**（一键脚本跑通，真 portable 包 27/27：载荷布局、packaged 分支、
+> 前端从 `resources/ui-dist` 喂、数据根落包内且 `%APPDATA%` 分毫未动）——
+> 新方案的生死题已落定，**剩下的是 M5 发布与干净 VM 复测，不再是可行性问题**。
 > 旧实测数字保留在 §11 留档，标明适用条件。
 
 ## 1. 目标与范围
@@ -104,6 +106,12 @@ DouyinVideo/                     ← 共用载荷（`dir` 产物）
 另一种写法（外壳 `loadFile` 读 asar 内的前端、内核不管静态）会牵出 `file://` 来源的
 跨域与令牌问题，收益不值这个价。
 
+**"asar 里只有外壳代码"要靠显式排除才成立**：electron-builder 默认把 `dependencies`
+整个塞进 asar，而 `vue`/`naive-ui` 只是 vite 的**构建期**依赖（已经打进 `ui-dist` 的
+bundle），首版实测因此多出 **16007 个文件 / 61.8MB** 纯死重。加 `- "!node_modules/**"`
+之后 asar 是 **7 个条目 / 39KB**，包体积 193.3→182.6MB。
+外壳侧安全的前提是它确实只 `require('electron')` + node 内置 + 同目录三个 js（已核对）。
+
 发布时产出三个文件到 GitHub Releases：
 
 | 产物 | 由什么生成 | 用途 | 自动更新 |
@@ -111,6 +119,10 @@ DouyinVideo/                     ← 共用载荷（`dir` 产物）
 | `DouyinVideo-Setup-1.0.0.exe` | NSIS 包装上面的载荷 | 普通用户双击安装到 `%LOCALAPPDATA%\Programs\DouyinVideo\` | ✅ electron-updater |
 | `DouyinVideo-1.0.0-portable.zip` | 直接把载荷压成 zip | 解压到任意目录，双击里面的 `DouyinVideo.exe` 即用 | ❌ 重新下载 zip |
 | `latest.yml` | electron-builder 一并产出 | electron-updater 的清单 | — |
+
+> **M4 首版没有 `latest.yml`**：`publish` 段整块注释掉了。仓库**还没有远端**，
+> owner 填了就是猜的，而 electron-updater 会照着它去拉清单——指错仓库比不指更糟。
+> 留到 M5 建好仓库再补（见 §5 M5、决策记录 D37 的同类理由）。
 
 运行时写入位置（**都不在安装/解压目录内，除非可写**）：
 
@@ -305,7 +317,7 @@ r2 之后，**"冻结内核能不能接管 Electron 的 Chromium"是整条方案
   `save_dir`，而 CWD 是仓库根、那里真有文件。换成重打的内核就正常落进数据根。
   **结论：M4 的构建脚本必须先 PyInstaller 再 electron-builder，绝不能复用 `dist/` 里的存货。**
 
-### M4 — electron-builder 出安装包 + portable ⬜ 未验证
+### M4 — electron-builder 出安装包 + portable ✅ 本机已过，干净 VM 待测（2026-09-25）
 - 加 `electron-builder.yml`：win targets 同时给 `nsis` 与 `dir`；`extraResources` 只挂
   `kernel/`（r2：不再挂 `browsers/`）；`asar: true`；`perMachine: false`。
 - portable 产物：`dir` 输出目录用脚本压成 `DouyinVideo-<ver>-portable.zip`，
@@ -314,11 +326,41 @@ r2 之后，**"冻结内核能不能接管 Electron 的 Chromium"是整条方案
   **明确不用 electron-builder 的 `portable` target**（单文件每次启动自解压到 `%TEMP%`，
   与 §2 否决 onefile 的理由冲突）。
 - `ui/package.json` 加 `dist` 脚本与 devDep；一键脚本 `packaging/build_release.ps1`：
-  `yarn build` → PyInstaller → `electron-builder --win` → 放标记 + 压 portable zip。
+  `yarn build` → PyInstaller → `yarn dist` → 放标记 + 压 portable zip。
 - 验收：干净 Windows VM 上**两条都测**——Setup.exe 双击装好能用；
   解压 zip 到任意文件夹，双击里面的 exe 也能用且配置落在旁边。
   **M2a / M2b / M2c 的冻结态落点在这一格复测**（安装版数据进 `%APPDATA%`、
   portable 进 `<目录>\data`、portable 放进只读位置时按 warn 回落）。
+
+**本机实测（portable 那条路，27 项验收探针全绿）**
+
+| 项 | 结果 | 证据 |
+|---|---|---|
+| 一键脚本跑通 | ✅ | 五步走完 `BUILD_EXIT=0`，PyInstaller 62s + builder 31s |
+| 载荷布局 | ✅ | `resources/{app.asar, kernel/douyin-kernel.exe, ui-dist/index.html}`，前端与内核都在 asar 外（D36） |
+| 真包走 packaged 分支 | ✅ | 外壳打印 `启动内核（packaged）： …\resources\kernel\douyin-kernel.exe --port 0 --token … --cdp-port 5914 --static …\resources\ui-dist` |
+| 前端确实从 `resources/ui-dist` 喂 | ✅ | `GET /` 200；首页 `./assets/index-*.js` 取回的字节与磁盘上的文件**逐一相等** |
+| portable 数据根 | ✅ | 判定行 `portable：整份解压目录自己就是数据根（data/）`；`data\config\config.db` 建在包内，`persist:douyin` 也没外溢 |
+| 与用户数据隔离 | ✅ | 跑前跑后 `%APPDATA%\DouyinVideo` 的 (文件数, 总字节, 最新 mtime) **完全相同** |
+| 凭据红线 | ✅ | 整个载荷 + zip 的 769 个条目里没有任何 `.db` / `config.db*` |
+| 接管面 | ✅ | CDP 端口可达，`/json/version` 报的是 Electron 自带 Chromium |
+| 两个产物 | ✅ | `Setup-1.0.0.exe` 130.4MB、`portable.zip` 182.6MB（769 条目，顶层同时有 `DouyinVideo.exe` 与 `PORTABLE`） |
+
+**这一格踩到的四个坑**（都已固化成 `tools/test_packaging.py` 的检查项或写进运行手册）
+1. **`.ps1` 必须带 UTF-8 BOM**。Windows PowerShell 5.1 按系统 ANSI 码页（这台是 GBK）
+   读脚本，没 BOM 时中文注释被拆成乱码引号，整份文件解析失败——而且报错位置落在
+   **别的行**上，完全看不出是编码问题。第一次"跑成功"其实是 `| tail` 把退出码吃了。
+2. **`--ignore-optional` 会把前端构建搞坏**。它顺手跳过了 rollup 的平台二进制
+   `@rollup/rollup-win32-x64-msvc`，症状是出包第 1 步 `yarn build` 报 `Cannot find module`，
+   看着像前端坏了。而且补装时 `yarn install` 会回 "Already up-to-date" 什么都不做，
+   得 `--force`（`.yarn-integrity` 记了上一遍的状态）。
+3. **electron-builder 版本被 Node 卡住**：26.14+ `require()` ESM-only 的 `@noble/hashes`，
+   Node 20.18 直接 `ERR_REQUIRE_ESM`；锁 26.12.0（详见决策记录 D37）。
+4. **asar 默认把 `dependencies` 全塞进来**，61.8MB 死重；见 §4 的排除说明。
+
+**还差的**：Setup.exe 那条路只在**这台机器**上被配置层验过（`perMachine: false` 等），
+没真装过——装它会往 `%APPDATA%\DouyinVideo` 写，那是用户的真配置，不能拿来试。
+干净 VM 的双产物复测仍属 §8 清单，未做。
 
 ### M5 — 发布与自动更新 ⬜ 未验证
 - 建 GitHub 仓库（当前无远端）；`electron-updater` 指向 Releases；
@@ -333,9 +375,10 @@ r2 之后，**"冻结内核能不能接管 Electron 的 Chromium"是整条方案
 
 ## 6. 关键技术细节（设计示意，非最终代码）
 
-**PyInstaller onedir 要点**（`packaging/douyin_kernel.spec`，目录尚未创建）
+**PyInstaller onedir 要点**（参数由 `packaging/build_release.ps1` 第 2 步在命令行上给全，
+`--specpath packaging` 生成的是 byproduct，被 `.gitignore` 的 `*.spec` 挡着、不必入库）
 - `exe(..., console=False)`，`COLLECT` 出 `_internal/`；`--noconsole` 是否破坏 stdout 管道
-  需在 M1 重验（旧实测为不破坏，但那是 r1 方案下的构建）；
+  已在 M1 重验：不破坏，READY 行照常从管道读出（M4 真包再次确认）；
 - 收集依赖**只需** `--collect-all playwright`（含 driver 的 node + package）、
   `--collect-all greenlet`、`--collect-all rich`，不写 `datas` / `hiddenimports` 清单。
   r2 之后 `playwright` 仍不可省：`connect_over_cdp` 要用它的 driver；
@@ -457,14 +500,17 @@ r2 重置过一次状态，此后边跑边记（下列"已完成"均指 2026-09-
   真正的坑是落库格式（见 §5 M2b）。
 - **M2c** 外壳算根与可写性回落：0.5 天  ✅ **判定侧已完成**——`data-root.js` + 接线 +
   37 项。判据从"看可写性"改成"看 `PORTABLE` 标记"（理由见 §5 M2c）；
-  打包态两档落点仍要 M4 真包各复测一次。
+  portable 那档已在 M4 真包上复测通过（数据落包内 `data\`、`%APPDATA%` 未被触碰），
+  安装版那档仍待 Setup.exe 真装复测。
 - **M3-0** CDP 接管实测（新方案的决胜点）✅ **已完成**——最小外壳 + 冻结 exe，6 项全绿，
   基线 Chromium 140.0.7339.249。**M3 主体** ✅ **已完成**——真外壳 + 冻结内核，
   85 项端到端全绿 + 17 项采集下载探针全绿（含 cookie 桥与真实落盘）。
-- **M4** builder 出包 + portable zip：1 天。**构建顺序不能反：先 PyInstaller 再 builder**
-  （M3 主体用旧 `dist/` 存货踩过一次，见 §5 M3）。
+- **M4** builder 出包 + portable zip：1 天。✅ **本机已过**——一键脚本跑通，
+  真 portable 包 27 项验收全绿（见 §5 M4 的证据表与四个坑）。
+  **构建顺序不能反：先 PyInstaller 再 builder**（M3 主体用旧 `dist/` 存货踩过一次，见 §5 M3）。
+  未做：Setup.exe 真装 + 干净 VM 双产物复测（属 §8 清单）。
 - **M5** 发布 + 更新：0.5 天（含建远端）。
-- 合计剩余约 **1.5–2 天**（M1/M2a/M2b/M2c/M3 已收工）。
+- 合计剩余约 **1 天**（M1/M2a/M2b/M2c/M3/M4 已收工）。
   r2 省掉了打包浏览器的准备，而它换来的新风险（M3-0）也已实测排除，
   **剩下的全是工程活，没有可行性悬念**。
 
@@ -475,8 +521,11 @@ M3-0（冻结 Playwright 接管 Electron 浏览器）三格全绿，r2 的浏览
 M2b（`save_dir` 改跟数据根）已按"存储格式不动、只在文件系统边界锚定"落地，
 M2c（外壳算根）判定侧也已落地——数据根由 `PORTABLE` 标记决定，而不是看可写性；
 **M3 主体**同日验通过：真外壳拉起冻结内核，接管、登录态桥、真实采集与落盘全部成立。
-按 §5 顺序，接下来是 **M4 出包**（NSIS + portable zip，出包时放/撤标记，
-且**必须先重打内核再跑 builder**）→ **M5 发布**。
+**M4 同日验通过（本机）**：一键出包跑通，真 portable 包 27 项全绿，
+D35（标记定数据根）与 D36（前端解在 asar 外）两条决定在**装出来的东西**上成立。
+按 §5 顺序，接下来是 **M5 发布**——建 GitHub 远端（当前无远端，需用户决定仓库可见性）、
+补 `publish` 段、发 1.0.0 三件套、验 electron-updater。
+另有两格**不阻塞 M5 但未做**：Setup.exe 真装复测、干净 Windows VM 的双产物清单（§8）。
 
 ## 11. 旧方案（r1）实测留档
 

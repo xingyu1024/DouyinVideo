@@ -1,0 +1,59 @@
+# electron-builder 配置（打包设计稿 §5 M4）
+#
+# 载荷组成见设计稿 §4：app.asar 里**只有外壳代码**，前端与冻结内核都解在
+# resources 下——前端必须在 asar 外，因为托管它的是冻结的 Python 进程，
+# 而 asar 是 Electron 的虚拟文件系统（决策记录 D36）。
+#
+# 交付两个产物共用同一份 dir 载荷：NSIS 安装包 + 手动压的 portable zip。
+# 不用 electron-builder 的 `portable` target——单文件版每次启动自解压到 %TEMP%，
+# 与 §2 否决 PyInstaller onefile 的理由完全冲突。
+
+appId: com.maxin.douyinvideo
+productName: DouyinVideo
+copyright: ""
+
+directories:
+  output: ../dist/app
+  buildResources: build
+
+# asar 内容清单：不列 ui/dist，它走 extraResources。
+# 也不列 node_modules——外壳只 require('electron') + node 内置 + 同目录三个 js，
+# vue/naive-ui 这些是 vite 的**构建期**依赖，已经打进 ui-dist 的 bundle 里，
+# 再随包一份就是 61.8MB 纯死重（实测首版 app.asar 16007 个文件几乎全是它）。
+files:
+  - electron/**/*
+  - package.json
+  - "!**/*.map"
+  - "!node_modules/**"
+
+extraResources:
+  # 由 packaging/build_release.ps1 先 PyInstaller、再拷进 resources-stage。
+  # 顺序不能反：stage 里若留着上一次的内核，打出来的包就跑的是旧代码
+  # （M3 主体验收时被一份 04:53 的旧内核坑过，它还不认识 M2b 的数据根锚点）。
+  - from: resources-stage/kernel
+    to: kernel
+  - from: resources-stage/ui-dist
+    to: ui-dist
+
+win:
+  target:
+    - nsis
+    - dir
+  artifactName: ${productName}-Setup-${version}.${ext}
+
+nsis:
+  oneClick: true
+  perMachine: false            # 装到 %LOCALAPPDATA%\Programs，不要管理员权限
+  allowToChangeInstallationDirectory: false
+  deleteAppDataOnUninstall: false   # 下载产物与 cookie 是用户资产，卸载不许碰
+
+# 暂不签名（内测阶段先吃 SmartScreen 蓝条），见设计稿 §7 的升级路径
+forceCodeSigning: false
+
+# publish 段留给 M5：现在仓库**还没有远端**，owner 填了就是猜的，
+# 而 electron-updater 会照着它去拉 latest.yml——指错仓库比不指更糟。
+# M5 建好 GitHub 仓库后按真实的 owner/repo 补上，同时把 version 从 1.0.0 起步。
+# publish:
+#   provider: github
+#   owner: <M5 确定>
+#   repo: DouyinVideo
