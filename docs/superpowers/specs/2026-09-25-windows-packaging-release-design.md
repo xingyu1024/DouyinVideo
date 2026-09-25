@@ -362,13 +362,44 @@ r2 之后，**"冻结内核能不能接管 Electron 的 Chromium"是整条方案
 没真装过——装它会往 `%APPDATA%\DouyinVideo` 写，那是用户的真配置，不能拿来试。
 干净 VM 的双产物复测仍属 §8 清单，未做。
 
-### M5 — 发布与自动更新 ⬜ 未验证
-- 建 GitHub 仓库（当前无远端）；`electron-updater` 指向 Releases；
-  `publish` 配置 + `gh release upload` 或 CI。
-- 每个 Release 传三样：`Setup.exe`、`*-portable.zip`、`latest.yml`。
-- **自动更新只覆盖安装版**；portable 版在应用内提示"有新版本，请重新下载 zip"，不自我替换。
-- 版本策略：单一版本源（建议 `pyproject.toml`），构建时同步进 `package.json` / 安装包 / zip 文件名。
-- 验收：发一个 1.0.1，1.0.0 安装版能收到更新提示并升级；portable 版能正确提示新版本。
+### M5 — 发布与自动更新 🔶 代码已落地 + 真包离线验收通过（2026-09-25），远端待用户建
+
+原计划的四件事里，**更新链路与版本单源已做完**，"建仓库 + 发 Release"按用户的决定
+（"先只写代码，远端我自己建"）留给用户，代码这边不需要再改一行就能接上。
+
+落地位置：`ui/electron/updater.js`（分档/比较/规划/接线四段纯函数 + `attachUpdater`）、
+`ui/electron/main.js` 的 `startUpdater()`（窗口建好后延迟 8s 查）、
+`core/version.py` + `packaging/sync_version.py`（版本单源与派生）、
+`packaging/build_release.ps1` 第 1 步先同步版本。
+
+与 §5 原设想不同的三处（理由见决策记录 D38 / D39 / D40）：
+- **开关不看 `publish` 看文件**：`resources/app-update.yml` 存在（builder 只有在配了
+  `publish` 时才落它）或 `DY_UPDATE_FEED` 有值，二者皆无则整段跳过、不 require
+  electron-updater。于是"远端还没建"与"永远不打算建"都不需要改代码。
+- **分档吃的是 M2c 的数据根判定结果**（`dataRootInfo.source`），不另起一套探测：
+  `installed` 自动下载并重启安装；`portable` / `fallback` 只报信并给出手工动作；
+  源码态短路在前，避免话术自相矛盾。
+- 每次判定都往内核统一日志落**恰好一行**（`[外壳]` 前缀，中间态不占行）——
+  electron-updater 在打包态只往 console 输出，不落盘等于没发生。
+
+**验收证据（21/21，脚本 `D:\tmp\m5\probe.py`，只动 portable 产物、不碰真配置）**：
+本地 `ThreadingHTTPServer` 起一个 `latest.yml` 源，四走法各起一次真包：
+
+| 场景 | 观测到的日志行 |
+|---|---|
+| 无 `DY_UPDATE_FEED`、无 `app-update.yml` | `更新检查：没有更新源，跳过（portable：整份解压目录就是数据根…）` |
+| 有源、远端 1.0.1 > 本地 1.0.0 | `发现新版本 1.0.1（当前 1.0.0）…请重新下载 zip 并整份替换解压目录。`，且**没有**下载行为 |
+| 有源、远端 == 本地 | `已是最新版本` |
+| 源指向已关掉的端口 | `2026-09-25 18:44:23 WARN [shell] [外壳] 更新检查失败（忽略）： net::ERR_CONNECTION_REFUSED`，程序照常跑 |
+
+另有 `tools/test_updater.py` 80 项（含 5 段纯函数 + 注入假 updater 的接线断言）、
+`tools/test_packaging.py` 新增 13 项（版本三处一致、`sync_version.py --check`、
+运行期依赖只允许 `electron-updater`、`publish` 仍为注释）。
+
+**还差的（都属"发布"不属"代码"）**：建远端并启用 `publish:`、真发一个 1.0.1 让
+1.0.0 的**安装版**走一遍 `quitAndInstall`（本机验不了：装它会写用户的
+`%APPDATA%\DouyinVideo`）。
+
 
 ### M6 — （正式对外前）签名
 - 升级路径见 §7。内测阶段跳过。
@@ -509,8 +540,10 @@ r2 重置过一次状态，此后边跑边记（下列"已完成"均指 2026-09-
   真 portable 包 27 项验收全绿（见 §5 M4 的证据表与四个坑）。
   **构建顺序不能反：先 PyInstaller 再 builder**（M3 主体用旧 `dist/` 存货踩过一次，见 §5 M3）。
   未做：Setup.exe 真装 + 干净 VM 双产物复测（属 §8 清单）。
-- **M5** 发布 + 更新：0.5 天（含建远端）。
-- 合计剩余约 **1 天**（M1/M2a/M2b/M2c/M3/M4 已收工）。
+- **M5** 发布 + 更新：0.5 天（含建远端）。🔶 **代码侧已完成**——更新链路 + 版本单源
+  落地并在真 portable 包上离线验过 21 项（见 §5 M5 的证据表），新增 80 + 13 项测试。
+  未做：建远端、启用 `publish`、发 1.0.1 让**安装版**走一遍 `quitAndInstall`。
+- 合计剩余约 **0.5 天**（M1/M2a/M2b/M2c/M3/M4 已收工，M5 只差发布）。
   r2 省掉了打包浏览器的准备，而它换来的新风险（M3-0）也已实测排除，
   **剩下的全是工程活，没有可行性悬念**。
 
@@ -523,9 +556,10 @@ M2c（外壳算根）判定侧也已落地——数据根由 `PORTABLE` 标记�
 **M3 主体**同日验通过：真外壳拉起冻结内核，接管、登录态桥、真实采集与落盘全部成立。
 **M4 同日验通过（本机）**：一键出包跑通，真 portable 包 27 项全绿，
 D35（标记定数据根）与 D36（前端解在 asar 外）两条决定在**装出来的东西**上成立。
-按 §5 顺序，接下来是 **M5 发布**——建 GitHub 远端（当前无远端，需用户决定仓库可见性）、
-补 `publish` 段、发 1.0.0 三件套、验 electron-updater。
-另有两格**不阻塞 M5 但未做**：Setup.exe 真装复测、干净 Windows VM 的双产物清单（§8）。
+**M5 代码侧同日验通过（本机、离线）**：更新检查按产物形态分档、版本三处单源，
+真 portable 包 21 项全绿；剩下的是**发布动作**而不是代码——建 GitHub 远端（当前无远端，
+按用户的决定由他自己建）、取消 `publish` 段的注释、发 1.0.0 三件套。
+另有两格**不阻塞发布但未做**：Setup.exe 真装复测、干净 Windows VM 的双产物清单（§8）。
 
 ## 11. 旧方案（r1）实测留档
 

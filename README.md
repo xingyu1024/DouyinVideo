@@ -87,7 +87,7 @@ unset ELECTRON_RUN_AS_NODE          # Git Bash
 
 ## 测试
 
-19 个套件、共 **865 项**，全部离线可跑（下载 / 服务端测试起本地 HTTP，e2e 真起 Electron）：
+20 个套件、共 **958 项**，全部离线可跑（下载 / 服务端测试起本地 HTTP，e2e 真起 Electron）：
 
 ```bash
 python tools/test_storage.py         #  77   配置库
@@ -105,8 +105,9 @@ python tools/test_save_root.py       #  30   保存根锚定：产物进数据�
 python tools/test_data_root.py       #  37   外壳数据根判定：PORTABLE 标记决定四种走法（要 node）
 python tools/test_kernel_launch.py   #  32   内核启动计划：源码态/打包态分叉怎么拼 argv（要 node）
 python tools/test_browser.py         #  29   浏览器适配器：三级回退选哪个 + 冻结态缺接管目标怎么报错
-python tools/test_packaging.py       #  32   出包契约：builder 配置/脚本顺序/asar 与 resources 的目录名对得上（要 node）
+python tools/test_packaging.py       #  45   出包契约：builder 配置/脚本顺序/asar 与 resources 的目录名对得上 + 版本单源（要 node）
 python tools/test_protocol_guard.py  #  13   架构边界：core 不许依赖 adapters
+python tools/test_updater.py         #  80   自动更新：形态分档 + 版本比较 + 有无更新源（要 node）
 python tools/test_ui_style.py        #  19   样式守卫：禁色值字面量 / 对比度
 python tools/test_ui_e2e.py          #  85   界面端到端（真起 Electron）
 ```

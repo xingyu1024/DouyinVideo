@@ -34,6 +34,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # 仅为引导 app.* 可导入
 
 from core.paths import DATA_ROOT  # noqa: E402
+from core.version import APP_VERSION  # noqa: E402
 
 from app.api_context import (  # noqa: E402
     ApiContext,
@@ -177,7 +178,9 @@ class ApiApp:
         self.db_path = db_path
         self.cdp_port = cdp_port
         self.started_at = time.time()
-        self.version = "1.0.0"
+        # 版本只从 pyproject.toml 派生（core/version.py 由 packaging/sync_version.py 刷），
+        # 手改这里会让"安装包名 / 界面显示 / 内核自报"三处各说各话。
+        self.version = APP_VERSION
 
         # **唯一的 worker 线程**：所有会碰到 Playwright 的操作都必须排到它上面。
         # 同步 API 绑定在自己那套 greenlet 上，跨线程调用同一个 page 会直接抛

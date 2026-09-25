@@ -1,7 +1,7 @@
-﻿# 一键出包（打包设计稿 §5 M4）
+﻿# 一键出包（打包设计稿 §5 M4/M5）
 #
-# 顺序是这里唯一要紧的事：**先 PyInstaller 再 electron-builder**。
-# 反了或者跳过，包里就是上一次的内核存货 —— M3 主体验收时被一份旧 dist 坑过：
+# 顺序是这里唯一要紧的事：**先对齐版本、再 PyInstaller、最后 electron-builder**。
+# 内核晚于 builder 会打进上一次的内核存货 —— M3 主体验收时被一份旧 dist 坑过：
 # 那个 exe 早于 M2b 的提交，仍按 CWD 解析 save_dir，于是 8 个下载任务
 # 全被"文件已存在"误跳过，看起来像功能坏了，其实是包里装着旧代码。
 #
@@ -19,29 +19,36 @@ Set-Location $Root
 $Python = Join-Path $Root ".venv\Scripts\python.exe"
 if (-not (Test-Path $Python)) { throw "找不到 $Python，先建虚拟环境并装依赖" }
 
-$Version = (Get-Content (Join-Path $Root "ui\package.json") -Raw | ConvertFrom-Json).version
 $Stage = Join-Path $Root "ui\resources-stage"
 $Out = Join-Path $Root "dist\app"
 $KernelDir = Join-Path $Root "dist\kernel\douyin-kernel"
 
 function Step($msg) { Write-Host "`n==== $msg ====" -ForegroundColor Cyan }
 
-# ---------------------------------------------------------------- 1 前端
-Step "1/5 构建前端（vite）"
+# ---------------------------------------------------------------- 1 版本
+Step "1/6 对齐版本号（pyproject.toml 是唯一真源）"
+& $Python packaging\sync_version.py
+if ($LASTEXITCODE -ne 0) { throw "版本同步失败" }
+$Version = (& $Python -c "import tomllib;print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])").Trim()
+if (-not $Version) { throw "读不到版本号" }
+Write-Host "  本次产物版本：$Version"
+
+# ---------------------------------------------------------------- 2 前端
+Step "2/6 构建前端（vite）"
 Push-Location ui
 try {
     yarn build
     if ($LASTEXITCODE -ne 0) { throw "yarn build 失败" }
 } finally { Pop-Location }
 
-# ---------------------------------------------------------------- 2 内核
+# ---------------------------------------------------------------- 3 内核
 if ($SkipKernel) {
-    Step "2/5 跳过 PyInstaller（-SkipKernel）——包内用的是现有 $KernelDir"
+    Step "3/6 跳过 PyInstaller（-SkipKernel）——包内用的是现有 $KernelDir"
     if (-not (Test-Path (Join-Path $KernelDir "douyin-kernel.exe"))) {
         throw "dist\kernel\douyin-kernel 里没有 exe，-SkipKernel 用不了"
     }
 } else {
-    Step "2/5 冻结 Python 内核（PyInstaller onedir）"
+    Step "3/6 冻结 Python 内核（PyInstaller onedir）"
     # 参数与设计稿 §5 M1 逐字一致；--noconsole 已实测不破坏 READY 行管道
     & $Python -m PyInstaller --noconfirm --clean --noconsole `
         --name douyin-kernel `
@@ -54,8 +61,8 @@ if ($SkipKernel) {
     if ($LASTEXITCODE -ne 0) { throw "PyInstaller 失败" }
 }
 
-# ---------------------------------------------------------------- 3 摆 staging
-Step "3/5 摆 extraResources 暂存目录（清掉旧的，绝不复用存货）"
+# ---------------------------------------------------------------- 4 摆 staging
+Step "4/6 摆 extraResources 暂存目录（清掉旧的，绝不复用存货）"
 if (Test-Path $Stage) { Remove-Item $Stage -Recurse -Force }
 New-Item -ItemType Directory -Path (Join-Path $Stage "kernel") -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $Stage "ui-dist") -Force | Out-Null
@@ -66,7 +73,7 @@ $leak = @(Get-ChildItem $Stage -Recurse -Include "config.db", "config.db.*", "*.
 if ($leak) { throw "暂存目录里出现了数据库文件，绝不进包：$($leak -join ', ')" }
 
 # ---------------------------------------------------------------- 4 builder
-Step "4/5 electron-builder（NSIS 安装包 + dir 载荷）"
+Step "5/6 electron-builder（NSIS 安装包 + dir 载荷）"
 Push-Location ui
 try {
     # 走 package.json 的 dist 脚本，不直接 npx：命令行只有一个来源，
@@ -79,7 +86,7 @@ try {
 # portable 不走 builder 的 portable target（那玩意每次启动自解压到 %TEMP%，
 # 与 §2 否决 onefile 的理由冲突），直接把 dir 产物压成 zip。
 # PORTABLE 标记只放在这份里 —— 它是外壳判定数据根的唯一信号（决策记录 D35）。
-Step "5/5 放 PORTABLE 标记并压 portable zip"
+Step "6/6 放 PORTABLE 标记并压 portable zip"
 $Unpacked = Join-Path $Out "win-unpacked"
 if (-not (Test-Path $Unpacked)) { throw "找不到 dir 产物 $Unpacked" }
 $PortableDir = Join-Path $Out "DouyinVideo-$Version-portable"

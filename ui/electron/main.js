@@ -45,6 +45,7 @@ const fs = require("node:fs");
 const { guardWebContents } = require("./security");
 const { resolveDataRoot } = require("./data-root");
 const { buildPlan } = require("./kernel-launch");
+const { decideMode, updateSourcePresent, attachUpdater, FEED_ENV } = require("./updater");
 
 // ---------------------------------------------------------------- 路径与工具
 
@@ -586,6 +587,56 @@ function registerIpc(win) {
   });
 }
 
+// ---------------------------------------------------------------- 自动更新
+//
+// 判定形态、比版本、挂事件全在 ./updater.js（纯函数才能逐条测）。这里只管两件事：
+// 没配更新源就压根不启动它，以及什么时候去查。
+//
+// 延迟查是因为 checkForUpdates 要走网络（哪怕只读一个 latest.yml）：窗口一加载就查，
+// 会跟内核启动、cookie 桥同步挤在同一段时间里，用户感知到的"刚打开有点卡"就是叠出来的。
+// 另外 electron-updater 在源码态会直接报错，所以 devMode 一律判成 off、不 require 它。
+
+const UPDATE_CHECK_DELAY = 8000;
+
+let updaterInstance = null;
+
+function startUpdater() {
+  const { mode, why, hint } = decideMode({
+    isPackaged: app.isPackaged,
+    devMode: DEV_MODE,
+    dataRootSource: dataRootInfo ? dataRootInfo.source : "dev",
+  });
+  const feed = process.env[FEED_ENV] || "";
+  if (mode === "off") {
+    log(`更新检查：跳过（${why}）`);   // 源码态不写内核笔记：那时内核还没起
+    return;
+  }
+  if (!feed && !updateSourcePresent(process.resourcesPath)) {
+    // M5 之前仓库没有远端、electron-builder 也就不会落 app-update.yml，
+    // 更新这条路本来就是断的 —— 这里让它安静地不动作，而不是每次启动喷一条错误。
+    const message = `更新检查：没有更新源，跳过（${why}）`;
+    log(message);
+    kernelNote(message);
+    return;
+  }
+  updaterInstance = attachUpdater({
+    mode,
+    hint,
+    currentVersion: app.getVersion(),
+    resourcesPath: process.resourcesPath,
+    log,
+    note: kernelNote,
+    dialog,
+    app,
+  });
+  if (!updaterInstance) return;
+  setTimeout(() => {
+    updaterInstance
+      .checkForUpdates()
+      .catch((error) => log("更新检查没跑成（忽略）：", error?.message || error));
+  }, UPDATE_CHECK_DELAY);
+}
+
 // ---------------------------------------------------------------- 生命周期
 
 async function bootstrap() {
@@ -658,6 +709,7 @@ async function bootstrap() {
   const win = createMainWindow();
   registerIpc(win);
   createBrowserView(win, cdpPort);
+  startUpdater();
 
   win.on("closed", () => {
     stopCookieBridge();

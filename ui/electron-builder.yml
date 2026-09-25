@@ -17,14 +17,14 @@ directories:
   buildResources: build
 
 # asar 内容清单：不列 ui/dist，它走 extraResources。
-# 也不列 node_modules——外壳只 require('electron') + node 内置 + 同目录三个 js，
-# vue/naive-ui 这些是 vite 的**构建期**依赖，已经打进 ui-dist 的 bundle 里，
-# 再随包一份就是 61.8MB 纯死重（实测首版 app.asar 16007 个文件几乎全是它）。
+# node_modules 从 M5 起**不能**排除——外壳要 require('electron-updater')。
+# 61.8MB 死重的问题靠"依赖归类"解决：vue/naive-ui 这些是 vite 的**构建期**依赖，
+# 产物早打进 ui-dist 了，全放 devDependencies，builder 按 dependencies 收树就收不到。
+# 首版踩过：前端四包混在 dependencies 时，asar 里 16007 个文件几乎全是它们。
 files:
   - electron/**/*
   - package.json
   - "!**/*.map"
-  - "!node_modules/**"
 
 extraResources:
   # 由 packaging/build_release.ps1 先 PyInstaller、再拷进 resources-stage。

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""出包契约测试：ui/electron-builder.yml + packaging/build_release.ps1（设计稿 M4）。
+"""出包契约测试：ui/electron-builder.yml + packaging/*（设计稿 M4/M5）。
 
 M4 的完整验收要一台干净 Windows 虚拟机，这里验不了；但**跨文件的约定**现在就能钉住：
 builder 写到 `resources/kernel` 的目录名，必须等于外壳 `kernel-launch.js` 里拼的那个；
@@ -20,6 +20,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -84,10 +85,11 @@ def main() -> int:
           f"to: {kernel_dir}" in extra and f"to: {ui_dist}" in extra, extra.strip()[:160])
     check("r2 决定不打包浏览器：配置里没有 browsers/", "browsers" not in YML)
     check("冻结 exe 文件名与外壳期望一致", kernel_exe == "douyin-kernel.exe", kernel_exe)
-    # 外壳的 require 名单里没有任何 npm 包（vue/naive-ui 是 vite 构建期依赖），
-    # 不排除 node_modules 就会往 asar 里塞 61.8MB 纯死重（首版实测）。
-    check("files 排除 node_modules（外壳零运行期 npm 依赖）",
-          "!node_modules/**" in files, files.strip()[:200])
+    # M5 起外壳有一个运行期 npm 依赖（electron-updater），所以 node_modules
+    # **不能**再整棵排除。61.8MB 死重改成靠"依赖归类"压住：
+    # 前端四包是 vite 的构建期依赖，只许待在 devDependencies 里。
+    check("files 不再排除 node_modules（asar 里要留 electron-updater）",
+          "!node_modules/**" not in files, files.strip()[:200])
 
     print("\n【2】两个产物：NSIS 安装包 + dir 载荷，不用 builder 的 portable target")
     win = block(YML, "win")
@@ -156,6 +158,49 @@ def main() -> int:
           str(pkg.get("devDependencies", {}).get("electron-builder")))
     check("ps1 用的就是 package.json 里那个脚本名",
           "yarn dist" in PS1 and "electron-builder" in pkg.get("scripts", {}).get("dist", ""))
+
+    print("\n【5】版本单源（M5）：真源只有 pyproject.toml，其余两处是派生的")
+    # 一次发版要动三个地方：内核自报版本、Electron 的 app.getVersion()、
+    # builder 拼产物名的 ${version}。手工改必然漏，而"安装包叫 1.0.1、界面显示 1.0.0"
+    # 这种不一致，用户只会理解成程序坏了 —— 所以让脚本刷，并在这里钉住它刷对了。
+    import tomllib
+    with (ROOT / "pyproject.toml").open("rb") as fh:
+        src_version = tomllib.load(fh)["project"]["version"]
+    check("package.json 的版本等于版本源",
+          pkg.get("version") == src_version, f"{pkg.get('version')} vs {src_version}")
+    ver_py = (ROOT / "core" / "version.py").read_text(encoding="utf-8")
+    m = re.search(r'^APP_VERSION = "([^"]+)"', ver_py, re.M)
+    check("core/version.py 里的 APP_VERSION 等于版本源",
+          m is not None and m.group(1) == src_version, str(m and m.group(1)))
+    server_py = (ROOT / "app" / "server.py").read_text(encoding="utf-8")
+    check("内核自报版本读常量，不写字面量",
+          "self.version = APP_VERSION" in server_py and 'self.version = "' not in server_py)
+    check("派生文件顶部写明它是生成的（否则会被人手改）",
+          "sync_version.py" in ver_py)
+    proc = subprocess.run([sys.executable, str(ROOT / "packaging" / "sync_version.py"),
+                           "--check"], capture_output=True, text=True, encoding="utf-8")
+    check("sync_version.py --check 现在就通过（三处已经对齐）",
+          proc.returncode == 0, (proc.stdout + proc.stderr).strip()[:200])
+    check("出包脚本第一步就同步版本，且排在 builder 之前",
+          "sync_version.py" in PS1 and PS1.find("sync_version.py") < PS1.find("yarn dist"))
+    check("出包脚本的版本号取自版本源，不是 package.json（后者可能是旧的）",
+          "tomllib" in PS1 or "pyproject" in PS1)
+
+    print("\n【6】运行期依赖清单：asar 大小由它决定")
+    deps = pkg.get("dependencies", {})
+    check("运行期依赖恰好只有 electron-updater",
+          set(deps) == {"electron-updater"}, str(sorted(deps)))
+    check("electron-updater 钉死版本（和 electron-builder 同理：装到哪版由这里说了算）",
+          not str(deps.get("electron-updater", "")).startswith(("^", "~", ">=")), str(deps))
+    build_only = ("vue", "vue-router", "naive-ui", "@vicons/ionicons5")
+    check("前端四包都在 devDependencies（打进 ui-dist，随包一份就是死重）",
+          all(p in pkg.get("devDependencies", {}) for p in build_only),
+          str(sorted(pkg.get("devDependencies", {}))))
+    check("前端四包不在 dependencies", not any(p in deps for p in build_only), str(sorted(deps)))
+    check("builder 的 publish 段还没启用（仓库无远端，指错比不指更糟）",
+          re.search(r"^publish:", YML, re.M) is None)
+    check("但闸口已经留好：updater 靠 app-update.yml 存在与否自动生效",
+          "app-update.yml" in (ROOT / "ui" / "electron" / "updater.js").read_text(encoding="utf-8"))
 
     print("\n" + "=" * 60)
     print(f"结果：通过 {PASSED}，失败 {FAILED}")
