@@ -98,6 +98,10 @@ class FakeService:
         self.ctx.stats(total=2, done=1)
         return FakeResult()
 
+    def download_authors(self):
+        self.calls.append("authors")
+        return FakeResult()
+
 
 # ---------------- 场景 ----------------
 
@@ -259,6 +263,14 @@ def scenario_task_and_events(client: Client, app: ApiApp) -> None:
         time.sleep(0.1)
     _, status_data = client.request("GET", "/api/tasks/current")
     check("任务结束后回到空闲", status_data.get("running") is False, str(status_data))
+
+    status, data = client.request("POST", "/api/tasks", {"mode": "authors"})
+    check("主页批量模式被受理", status == 200 and data.get("ok") is True, str(data)[:160])
+    deadline = time.time() + 5
+    while time.time() < deadline and app.runner.busy:
+        time.sleep(0.1)
+    check("authors 模式路由到 download_authors", "authors" in app.service.calls,
+          str(app.service.calls)[:160])
 
     status, data = client.request("POST", "/api/tasks", {"mode": "不存在的模式"})
     check("未知模式被拒绝", data.get("ok") is False, str(data)[:160])

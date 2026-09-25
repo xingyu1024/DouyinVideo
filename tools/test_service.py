@@ -1,12 +1,13 @@
 # -*- coding: utf-8 -*-
 """
-服务层集成测试：用假浏览器 + 假下载器跑通五个功能，不需要真实网络与登录。
+服务层集成测试：用假浏览器 + 假下载器跑通全部采集模式，不需要真实网络与登录。
 
 覆盖：
 - 主页 / 喜欢 / 合集 / 收藏 / 批量五个入口各自独立可用
 - 目录结构与命名模板
 - 分享文案自动识别
 - 停止令牌、连续无数据、错误标记
+- 主页批量（按 author 表逐位采集）：跳过停用与无链接、单人失败不打断整批、停止信号生效
 
 运行：.venv/Scripts/python.exe tools/test_service.py
 """
@@ -213,8 +214,31 @@ def payload(items: List[Dict[str, Any]], has_more: bool = False) -> Dict[str, An
     return {"aweme_list": items, "has_more": has_more}
 
 
+def author_front(sec_uid: str, nickname: str) -> Dict[str, Any]:
+    """一份「这位主播」的 SSR 首页数据，供主页批量按地址分发。"""
+    return {"user": {"user": {"nickname": nickname, "avatar300Url": "//p/a.jpeg",
+                              "sec_uid": sec_uid}}}
+
+
+class UrlFrontBrowser(FakeBrowser):
+    """front_page_data 跟着当前地址走。
+
+    默认的 FakeBrowser 对任何地址都回同一份首页数据，于是「一位主播解析失败、
+    其余照常」这种批量里最要紧的行为根本测不出来 —— 主页批量必须要能
+    逐位主播各自成败。
+    """
+
+    def __init__(self, fronts: Dict[str, Dict[str, Any]],
+                 payloads: Optional[List[Dict[str, Any]]] = None) -> None:
+        super().__init__(payloads=payloads)
+        self.fronts = fronts
+
+    def front_page_data(self) -> Optional[Dict[str, Any]]:
+        return self.fronts.get(self.current_url(), self.front_data)
+
+
 def make_service(tmp: Path, browser: FakeBrowser, fetcher: FakeFetcher,
-                 ask_text: str = "") -> DownloadService:
+                 ask_text: str = "", progress: Optional[List] = None) -> DownloadService:
     db = ConfigDB(tmp / "test.db")
     db.init_schema(auto_migrate=False)
     db.save_download_settings(save_dir=str(tmp / "video"), thread_count=3)
@@ -222,6 +246,7 @@ def make_service(tmp: Path, browser: FakeBrowser, fetcher: FakeFetcher,
     ctx = CallbackContext(
         on_log=lambda m, l: logs.append(m),
         on_ask=lambda p: ask_text,
+        on_progress=(lambda c, t, m: progress.append((c, t))) if progress is not None else None,
     )
     service = DownloadService(browser=browser, fetcher=fetcher, db=db, context=ctx)
     service._logs = logs  # type: ignore[attr-defined]
@@ -537,6 +562,102 @@ def test_codec_choice() -> None:
     check("字段缺席时不丢源", item.video_url.endswith("mystery.mp4"), item.video_url)
 
 
+def test_collect_authors() -> None:
+    print("\n[12] 主页批量：逐个采集清单里的主播")
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+        url_a = "https://www.douyin.com/user/MS4wLjABAAAA_a"
+        url_b = "https://www.douyin.com/user/MS4wLjABAAAA_b"
+        url_off = "https://www.douyin.com/user/MS4wLjABAAAA_off"
+        browser = UrlFrontBrowser(
+            {url_a: author_front("MS4wLjABAAAA_a", "主播甲"),
+             url_b: author_front("MS4wLjABAAAA_b", "主播乙"),
+             url_off: author_front("MS4wLjABAAAA_off", "停用的主播")},
+            payloads=[payload([video_aweme("6001", "甲的作品", "主播甲")]),
+                      payload([video_aweme("6002", "乙的作品", "主播乙")])])
+        fetcher = FakeFetcher()
+        progress: List = []
+        service = make_service(tmp, browser, fetcher, progress=progress)
+        db = service.db
+        for sec, name, url in (("MS4wLjABAAAA_a", "主播甲", url_a),
+                               ("MS4wLjABAAAA_b", "主播乙", url_b),
+                               ("MS4wLjABAAAA_off", "停用的主播", url_off)):
+            record = db.upsert_author(sec, name, folder_name=name,
+                                      homepage_url=url, canonical_url=url)
+            if name == "停用的主播":
+                db.set_author_enabled(record["id"], False)
+
+        service.download_authors()
+
+        check("两位启用主播各自被访问", url_a in browser.visited and url_b in browser.visited,
+              str(browser.visited))
+        check("停用的主播不进批量", url_off not in browser.visited, str(browser.visited))
+        check("下载了 2 个作品", service.stats.success == 2, str(service.stats.as_dict()))
+        check("按主播报总进度 1/2、2/2",
+              [p for p in progress if p[1] == 2] == [(1, 2), (2, 2)], str(progress))
+        service.close()
+        service.db.close()
+
+
+def test_collect_authors_partial_failure() -> None:
+    print("\n[13] 主页批量的容错")
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+        url_bad = "https://www.douyin.com/user/MS4wLjABAAAA_bad"
+        url_ok = "https://www.douyin.com/user/MS4wLjABAAAA_ok"
+        browser = UrlFrontBrowser(
+            {url_bad: {"_error": "用户不存在"},
+             url_ok: author_front("MS4wLjABAAAA_ok", "正常主播")},
+            payloads=[payload([video_aweme("6101", "正常作品", "正常主播")])])
+        fetcher = FakeFetcher()
+        service = make_service(tmp, browser, fetcher)
+        db = service.db
+        # 一位首页就报错、一位正常，还有一位连链接都没有（早先建档失败的行）
+        bad = db.upsert_author("MS4wLjABAAAA_bad", "坏主播", folder_name="坏主播",
+                               homepage_url=url_bad, canonical_url=url_bad)
+        ok = db.upsert_author("MS4wLjABAAAA_ok", "正常主播", folder_name="正常主播",
+                              homepage_url=url_ok, canonical_url=url_ok)
+        empty = db.upsert_author("MS4wLjABAAAA_x", "没链接的主播", folder_name="没链接的主播")
+        db.mark_author_error(bad["id"], "上一次的错误")
+        db.mark_author_error(ok["id"], "上一次的错误")
+
+        service.download_authors()
+
+        check("一位失败不打断整批", url_ok in browser.visited, str(browser.visited))
+        check("失败主播写入本次错误",
+              db.get_author(bad["id"])["last_error"] == "用户不存在",
+              str(db.get_author(bad["id"])["last_error"]))
+        check("成功主播的错误标记被清除",
+              not db.get_author(ok["id"])["last_error"],
+              str(db.get_author(ok["id"])["last_error"]))
+        check("没链接的主播被跳过、不报错也不建档",
+              not db.get_author(empty["id"])["last_error"],
+              str(db.get_author(empty["id"])["last_error"]))
+        check("跳过没链接的那位后仍只下到 1 个作品", service.stats.success == 1,
+              str(service.stats.as_dict()))
+        service.close()
+        service.db.close()
+
+
+def test_collect_authors_cancel() -> None:
+    print("\n[14] 主页批量的停止")
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+        url = "https://www.douyin.com/user/MS4wLjABAAAA_a"
+        browser = UrlFrontBrowser({url: author_front("MS4wLjABAAAA_a", "主播甲")},
+                                  payloads=[payload([video_aweme("6201", "甲的作品")])])
+        fetcher = FakeFetcher()
+        service = make_service(tmp, browser, fetcher)
+        service.db.upsert_author("MS4wLjABAAAA_a", "主播甲", folder_name="主播甲",
+                                 homepage_url=url, canonical_url=url)
+        service.token.cancel("测试停止")
+        service.download_authors()
+        check("停止信号在位时一位都不采集", not browser.visited, str(browser.visited))
+        check("停止后没有发起下载", not fetcher.jobs, str(fetcher.jobs))
+        service.close()
+        service.db.close()
+
+
 def main() -> int:
     test_home()
     test_share_text()
@@ -550,6 +671,9 @@ def main() -> int:
     test_no_data()
     test_image_album()
     test_codec_choice()
+    test_collect_authors()
+    test_collect_authors_partial_failure()
+    test_collect_authors_cancel()
     print("\n" + "=" * 60)
     print(f"结果：通过 {PASSED}，失败 {FAILED}")
     print("=" * 60)

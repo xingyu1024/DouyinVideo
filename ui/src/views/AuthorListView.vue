@@ -6,9 +6,12 @@
  * author 表上），所以合并成一页，不再有第二个"看起来也是主页列表"的页面。
  *
  * 三处刻意的取舍：
- *  - **链接列窄、操作列宽**：链接靠 tooltip 补全，操作要放三个按钮；
+ *  - **链接列窄、操作列宽**：链接靠 tooltip 补全，操作要放四个按钮；
  *  - **不放次级信息**：行高统一，作品数与已下载数各自一列，不再拆小字；
  *  - **失败原因不占列**：有问题的行在编号前点一个小红点，悬停看原因。
+ *
+ * 两个采集入口都是「起任务」，不是「改数据」：内核的任务槽是忙则拒绝的串行单槽，
+ * 所以采集全部走 mode=authors 让内核自己排队跑完整批，界面绝不用连发 N 次请求。
  */
 import { computed, h, onMounted, ref } from "vue";
 import {
@@ -32,6 +35,8 @@ import {
   openPath,
   refreshAuthors,
   removeAuthor,
+  startTask,
+  task,
 } from "../api";
 
 const editing = ref(null);
@@ -58,6 +63,10 @@ function onSort(value) {
   refreshAuthors({ sort: value, page: 1 });
 }
 
+/* 「采集全部」看的是整张清单，所以用未筛选的 counts.all，不是当前页的 total。
+   任务槽一次只容一个任务，运行中就禁用，避免点了被内核拒绝只剩一条通知。 */
+const collectAllDisabled = computed(() => task.running || !(data.authors.counts.all ?? 0));
+
 async function copy(url) {
   const ok = await copyText(url);
   notify(ok, ok ? "已复制链接" : "复制失败", ok ? "" : "系统拒绝了剪贴板访问");
@@ -82,8 +91,40 @@ async function askDelete(row) {
   await refreshAuthors();
 }
 
+/**
+ * 单个主播的采集：走界面同一套 startTask("home")，与在主页粘贴链接完全等价。
+ * 没链接的老档案（当初只拿到昵称、地址没落库）就地说明，不给内核送空链接。
+ */
+async function collect(row) {
+  if (task.running) return;
+  const url = row.homepage_url || "";
+  if (!url) {
+    notify(false, "这条档案没有主页链接", "去主页重新采集一次这位主播即可补上");
+    return;
+  }
+  await startTask("home", url);
+}
+
+/**
+ * 采集全部：一次请求，内核自己按顺序跑完整批。
+ * 范围刻意是「所有主播」而不是「当前筛选/这一页」——"采集全部"说的就是整张清单，
+ * 已下完的作品会靠跳过已存在自动变成增量刷新。
+ */
+async function collectAll() {
+  const total = data.authors.counts.all ?? 0;
+  if (!total || task.running) return;
+  const ok = await confirmAction(
+    `采集清单里全部 ${total} 位主播的主页作品？`,
+    "按顺序一位一位来，中途可以随时停止。已经下过的作品会自动跳过。",
+    "开始采集",
+    false
+  );
+  if (!ok) return;
+  await startTask("authors");
+}
+
 /** 行内图标按钮 + tooltip。danger 时文字和 hover 背景都走错误色，强化"删除"感知。 */
-function iconAction(name, label, onClick, danger = false, test = "") {
+function iconAction(name, label, onClick, danger = false, test = "", disabled = false) {
   return h(
     NTooltip,
     { trigger: "hover", delay: 350 },
@@ -95,6 +136,7 @@ function iconAction(name, label, onClick, danger = false, test = "") {
             quaternary: true,
             circle: true,
             size: "small",
+            disabled,
             onClick,
             "data-test": test,
             "data-action": name,
@@ -218,9 +260,14 @@ const columns = [
     render: renderDownloaded,
   },
   {
-    title: "操作", key: "actions", width: 144, align: "right",
+    title: "操作", key: "actions", width: 176, align: "right",
     render: (row) =>
       h("div", { class: "flex items-center justify-end gap-1" }, [
+        iconAction(
+          "download",
+          task.running ? "已有任务在运行，先等它结束" : "采集这位主播的主页作品",
+          () => collect(row), false, "row-collect", task.running
+        ),
         iconAction("openFolder", "打开存储位置", () => openPath(row.dir), false, "row-dir"),
         iconAction("edit", "修改", () => openEdit(row), false, "row-edit"),
         iconAction("delete", "删除（只删记录）", () => askDelete(row), true, "row-delete"),
@@ -242,6 +289,13 @@ onMounted(() => {
       </div>
 
       <div class="flex items-center gap-2">
+        <n-button
+          size="small" type="primary" ghost :disabled="collectAllDisabled"
+          data-test="authors-collect-all" @click="collectAll"
+        >
+          <template #icon><AppIcon name="download" :size="14" /></template>
+          采集全部
+        </n-button>
         <n-input
           v-model:value="keyword" size="small" clearable placeholder="搜索昵称或链接"
           style="width: 220px" data-test="authors-search" @input="onSearch"
@@ -286,7 +340,7 @@ onMounted(() => {
         :bordered="false"
         :single-line="false"
         :row-key="(row) => row.id"
-        :scroll-x="880"
+        :scroll-x="912"
         :row-props="() => ({ class: 'author-row' })"
         size="small"
         flex-height

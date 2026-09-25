@@ -87,29 +87,29 @@ unset ELECTRON_RUN_AS_NODE          # Git Bash
 
 ## 测试
 
-20 个套件、共 **958 项**，全部离线可跑（下载 / 服务端测试起本地 HTTP，e2e 真起 Electron）：
+20 个套件、共 **981 项**，全部离线可跑（下载 / 服务端测试起本地 HTTP，e2e 真起 Electron）：
 
 ```bash
 python tools/test_storage.py         #  77   配置库
 python tools/test_url_parser.py      #  35   链接识别
 python tools/test_naming.py          #  52   文件名模板
 python tools/test_downloader.py      #  38   多线程下载（起本地 HTTP 服务）
-python tools/test_service.py         #  38   五功能编排（假浏览器）
+python tools/test_service.py         #  49   采集模式编排（假浏览器，含主页批量）
 python tools/test_record.py          #  40   数据层去重与任务历史
 python tools/test_author.py          #  92   主页档案与改名
-python tools/test_server.py          # 159   内核 REST 接口
+python tools/test_server.py          # 161   内核 REST 接口
 python tools/test_cli.py             #  11   命令行参数拼装
 python tools/test_logging.py         #  29   日志系统
 python tools/test_paths.py           #  17   路径锚点：APP_ROOT / DATA_ROOT 各形态
 python tools/test_save_root.py       #  30   保存根锚定：产物进数据根而不是 CWD，落库仍是相对串
 python tools/test_data_root.py       #  37   外壳数据根判定：PORTABLE 标记决定四种走法（要 node）
 python tools/test_kernel_launch.py   #  32   内核启动计划：源码态/打包态分叉怎么拼 argv（要 node）
-python tools/test_browser.py         #  29   浏览器适配器：三级回退选哪个 + 冻结态缺接管目标怎么报错
+python tools/test_browser.py         #  34   浏览器适配器：三级回退选哪个 + 冻结态缺接管目标怎么报错
 python tools/test_packaging.py       #  45   出包契约：builder 配置/脚本顺序/asar 与 resources 的目录名对得上 + 版本单源（要 node）
 python tools/test_protocol_guard.py  #  13   架构边界：core 不许依赖 adapters
 python tools/test_updater.py         #  80   自动更新：形态分档 + 版本比较 + 有无更新源（要 node）
 python tools/test_ui_style.py        #  19   样式守卫：禁色值字面量 / 对比度
-python tools/test_ui_e2e.py          #  85   界面端到端（真起 Electron）
+python tools/test_ui_e2e.py          #  90   界面端到端（真起 Electron）
 ```
 
 改界面后按固定四步验证：

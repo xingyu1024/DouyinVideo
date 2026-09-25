@@ -374,6 +374,59 @@ class DownloadService:
         self._finish(True, "批量下载")
         return self.stats
 
+    def download_authors(self) -> TaskStats:
+        """主页批量：逐个采集「主页清单」里已建档的主播。
+
+        和 `download_batch` 的差别只在数据源：那边读 `download_list`（命令行手加的
+        待办地址），这里读 `author`（界面上看得见的主播档案）。
+
+        为什么必须是一个任务而不让界面连发 N 次 `home`：`TaskRunner` 是「忙则拒绝」
+        的串行单槽（同一个 Playwright 页面不能并发），连发只会从第二条开始全被拒。
+        """
+        self.apply_settings()
+        rows = self.db.get_authors()
+        if not rows:
+            self.ctx.log("主页清单为空，先去主页采集一个主播", "warn")
+            return self.stats
+
+        # 档案里没有地址的行直接跳过：采集主页必须靠地址重新打开页面，
+        # 这种时候去问用户要链接会把整批卡在第一位主播上。
+        targets = []
+        for row in rows:
+            url = row["canonical_url"] or row["homepage_url"]
+            if not url:
+                self.ctx.log(f"跳过「{row['nickname']}」：档案里没有主页链接", "warn")
+                continue
+            targets.append((row, url))
+        if not targets:
+            self.ctx.log("主页清单里没有可采集的地址", "warn")
+            return self.stats
+
+        total = len(targets)
+        self.ctx.log(f"读取主页清单，共 {total} 位主播", "info")
+        for index, (row, url) in enumerate(targets, start=1):
+            if self.token.is_cancelled():
+                self.ctx.log("已停止，剩余主播未继续", "warn")
+                break
+            self.last_author_record = None
+            self.ctx.progress(index, total, f"主播 {index}/{total}")
+            self.ctx.log(f"[{index}/{total}] {row['nickname']} 的主页作品", "info")
+            try:
+                self.download_home(url, summarize=False)
+            except NoneDataError:
+                self.ctx.log("连续未获取到数据，重试一次", "warn")
+                try:
+                    self.download_home(url, summarize=False)
+                except NoneDataError:
+                    self.ctx.log("重试仍失败，跳过该主播", "error")
+            except Exception as exc:  # noqa: BLE001 - 单个主播失败不影响整批
+                self.ctx.log(f"采集「{row['nickname']}」出错：{exc}", "error")
+            finally:
+                self.apply_settings()
+
+        self._finish(True, "主页批量")
+        return self.stats
+
     # ---------- 通用作者任务 ----------
 
     def _author_task(self, mode: str, url: Optional[str], summarize: bool) -> TaskStats:

@@ -98,6 +98,9 @@ MODE_LABELS: Dict[str, str] = {
     "collection": "作品合集",
     "single": "单条作品",
     "batch": "清单批量",
+    # 两个"批量"是两张表：batch 读 download_list（命令行手加的待办地址），
+    # authors 读 author（界面「主页清单」里已建档的主播）。
+    "authors": "主页批量",
 }
 
 
@@ -553,6 +556,9 @@ class ApiApp:
                 return service.download_favorite()
             if mode == "single":
                 return service.download_single(url or None)
+            if mode == "authors":
+                # 主页批量没有"当前链接"的概念，整批自己从 author 表取地址
+                return service.download_authors()
             return service.download_batch()
 
         return self.runner.submit(mode, MODE_LABELS[mode], runner)

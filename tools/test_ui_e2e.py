@@ -389,6 +389,17 @@ def check_interface(desktop: "Desktop") -> None:
               sorted(filters) == ["all", "complete", "disabled", "failed", "incomplete"],
               f"实际 {filters}")
         check("清单有搜索框", page.locator('[data-test="authors-search"]').count() == 1)
+        # 两个采集入口只验"在不在、每行有没有"，绝不真的点下去：
+        # 点了就是真的联网采集，测试会把用户的清单当靶子跑一遍。
+        check("清单页有「采集全部」入口",
+              page.locator('[data-test="authors-collect-all"]').count() == 1)
+        row_count = page.locator('[data-test="row-id"]').count()
+        if row_count:
+            check("每一行都有单独的采集按钮",
+                  page.locator('[data-test="row-collect"]').count() == row_count,
+                  f"{row_count} 行 / {page.locator('[data-test=\"row-collect\"]').count()} 个按钮")
+        else:
+            print("  [跳过] 清单里没有数据，跳过行内采集按钮的检查")
         # 表格必须被卡片包住：滚动只发生在卡片内，窗口收窄时不顶破页面边界
         fit = page.evaluate(TABLE_CARD_FIT, '[data-test="authors-table"]') or {}
         check("清单表格包在卡片里、内容不越出卡片", fit.get("fits") is True, str(fit))
@@ -546,6 +557,46 @@ def check_interface(desktop: "Desktop") -> None:
               page.locator('[data-test="settings-reset"]').count() == 0)
         check("纯开关分组仍是每项一个开关",
               page.locator('[data-page="settings"] .n-switch').count() == 6)
+
+        # ---- 两个采集入口到底发没发对请求：把 /api/tasks 拦下来只看请求体。
+        #      刻意不让内核真跑起来 —— 那会联网把用户整张清单下一遍，
+        #      测试不该拿下载目录当靶子；回 ok:false，界面只多一条"无法启动"通知。
+        calls: list = []
+
+        def stub_tasks(route):
+            try:
+                calls.append(json.loads(route.request.post_data or "{}"))
+            except json.JSONDecodeError:
+                calls.append({"mode": "", "url": ""})
+            route.fulfill(status=200, content_type="application/json",
+                          body=json.dumps({"ok": False, "error": "e2e 桩：不起真任务"}))
+
+        if row_count:
+            switch(page, "authors")
+            page.wait_for_timeout(500)
+            page.route(re.compile(r"/api/tasks$"), stub_tasks)
+            try:
+                page.locator('[data-test="authors-collect-all"]').first.click()
+                page.wait_for_selector(".n-dialog", timeout=6000)
+                dialog = page.locator(".n-dialog").inner_text()
+                check("「采集全部」先弹确认、并报出主播数", "位主播" in dialog, dialog[:120])
+                page.locator(".n-dialog .n-button", has_text="开始采集").first.click()
+                page.wait_for_timeout(500)
+                check("确认后发的是 mode=authors（整批交给内核自己排队）",
+                      bool(calls) and calls[-1].get("mode") == "authors",
+                      str(calls[-1:])[:160])
+
+                page.locator('[data-test="row-collect"]').first.click()
+                page.wait_for_timeout(500)
+                last = calls[-1] if calls else {}
+                check("行内按钮发的是这一位主播的 home 任务",
+                      last.get("mode") == "home"
+                      and str(last.get("url", "")).startswith("https://"),
+                      str(last)[:160])
+            finally:
+                page.unroute(re.compile(r"/api/tasks$"))
+        else:
+            print("  [跳过] 清单里没有数据，跳过采集入口的请求验证")
 
         switch(page, "home")
         check("界面没有控制台报错", not errors, "; ".join(errors[:3])[:300])
