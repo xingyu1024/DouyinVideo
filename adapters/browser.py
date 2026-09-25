@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from core.domain import AuthorInfo
-from core.paths import APP_ROOT
+from core.paths import APP_ROOT, IS_FROZEN
 from core.ports import BrowserPort, NullContext, TaskContext
 
 # Electron 的内嵌浏览器视图会先加载一个带这个标记的本地页面，
@@ -159,10 +159,26 @@ class PlaywrightBrowser(BrowserPort):
         if self._cdp_endpoint:
             self._attach_remote()
         else:
+            self._reject_headless_launch()
             self._launch_own()
 
         self.page.on("response", self._on_response)
         self._bootstrap()
+
+    def _reject_headless_launch(self) -> None:
+        """冻结内核没有"自己拉浏览器"这条路，缺 cdp_endpoint 就直接说清楚。
+
+        打包态浏览器只有一个：Electron 自带的那份 Chromium，登录态也存在它的
+        `persist:douyin` 分区里（决策记录 D23）。这里若真去 `_launch_own()`，
+        成功与否都错——拉起一个空白浏览器只会让用户看到"明明扫过码却显示未登录"，
+        而报错文案再把人往"装个 Playwright 浏览器"的方向带。所以宁可停下。
+        """
+        if IS_FROZEN:
+            raise RuntimeError(
+                "内核缺少接管目标：打包版必须由界面外壳带 --cdp-port 启动，"
+                "接管 Electron 自带的浏览器。\n"
+                "请从 DouyinVideo 界面启动程序，不要直接运行 douyin-kernel.exe。"
+            )
 
     def _launch_own(self) -> None:
         """自己拉起一个浏览器：内置 Chromium → 系统 Edge/Chrome → Playwright registry。

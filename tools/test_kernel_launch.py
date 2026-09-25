@@ -1,0 +1,226 @@
+# -*- coding: utf-8 -*-
+"""内核启动计划测试：ui/electron/kernel-launch.js（打包设计稿 M3 主体）。
+
+打包态与源码态拉内核的差别只有三处：可执行文件、有没有 `app/server.py` 这个
+位置参数、前端静态目录从哪来。协议本身（`--port/--token/--cdp-port` + READY 行）
+两边一致。这段判据若写错，表现是"装出去的包双击没反应"，所以做成纯函数、
+由 node 直接喂参数验，而不是等 M4 出真包。
+
+前端静态目录是这块的关键约束：冻结的 Python 内核读不进 `app.asar`，
+所以打包态前端必须由 electron-builder 解包到 `resources/ui-dist`（决策记录 D36）。
+
+运行：.venv/Scripts/python.exe tools/test_kernel_launch.py
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+MODULE = ROOT / "ui" / "electron" / "kernel-launch.js"
+MAIN_JS = (ROOT / "ui" / "electron" / "main.js").read_text(encoding="utf-8")
+
+NODE = shutil.which("node") or ""
+
+PASSED = 0
+FAILED = 0
+
+
+def check(name: str, ok: bool, detail: str = "") -> None:
+    global PASSED, FAILED
+    if ok:
+        PASSED += 1
+        print(f"  [OK]   {name}")
+    else:
+        FAILED += 1
+        print(f"  [FAIL] {name}" + (f" —— {detail}" if detail else ""))
+
+
+def call(fn: str, arg):
+    """调 kernel-launch.js 的导出函数；arg 传 JSON 可序列化的值。"""
+    script = (
+        "const m=require(process.argv[1]);"
+        "const a=JSON.parse(process.argv[3]);"
+        'process.stdout.write(JSON.stringify(m[process.argv[2]](a))||"undefined");'
+    )
+    proc = subprocess.run(
+        [NODE, "-e", script, str(MODULE), fn, json.dumps(arg)],
+        capture_output=True, text=True, encoding="utf-8")
+    if proc.returncode != 0:
+        raise RuntimeError(f"node 报错：{proc.stderr.strip()[:300]}")
+    text = proc.stdout
+    return json.loads(text) if text and text != "undefined" else None
+
+
+def read_export(name: str):
+    script = ("const m=require(process.argv[1]);"
+              "process.stdout.write(JSON.stringify(m[process.argv[2]]));")
+    proc = subprocess.run([NODE, "-e", script, str(MODULE), name],
+                          capture_output=True, text=True, encoding="utf-8")
+    if proc.returncode != 0:
+        raise RuntimeError(f"node 报错：{proc.stderr.strip()[:300]}")
+    return json.loads(proc.stdout)
+
+
+def posix(p: Path) -> str:
+    """路径统一成正斜杠：node 里的 path.join 会按被测参数原样拼接比较。"""
+    return p.as_posix()
+
+
+def flat(s: str) -> str:
+    """node 的 path.join 会把正斜杠根和反斜杠分段混着拼，比较前统一掉。"""
+    return (s or "").replace("\\", "/")
+
+
+def flags(plan: dict) -> dict:
+    """把 args 里的成对参数摊平成字典，省去按位置取值。"""
+    args = plan["args"]
+    out = {}
+    for i, a in enumerate(args):
+        if a.startswith("--") and i + 1 < len(args):
+            out[a] = args[i + 1]
+    out["positional"] = [a for a in args if not a.startswith("--")]
+    # 去掉成对参数的值，剩下的就是位置参数
+    keys = [k for k in out if k != "positional"]
+    pos = []
+    skip = False
+    for a in args:
+        if skip:
+            skip = False
+            continue
+        if a.startswith("--"):
+            skip = True
+            continue
+        pos.append(a)
+    out["positional"] = pos
+    return out
+
+
+def main() -> int:
+    print("=" * 60)
+    print("内核启动计划测试 kernel-launch.js")
+    print("=" * 60)
+
+    if not NODE:
+        print("跳过：PATH 上没有 node。")
+        return 0
+
+    print("\n【1】导出面：M4 的打包脚本要按这些名字摆文件")
+    check("KERNEL_DIR_NAME = kernel", read_export("KERNEL_DIR_NAME") == "kernel")
+    check("KERNEL_EXE_NAME = douyin-kernel.exe",
+          read_export("KERNEL_EXE_NAME") == "douyin-kernel.exe")
+    check("UI_DIST_DIR_NAME = ui-dist", read_export("UI_DIST_DIR_NAME") == "ui-dist")
+
+    print("\n【2】源码态：与改造前逐字一致")
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        proj = tmp / "proj"
+        server = proj / "app" / "server.py"
+        server.parent.mkdir(parents=True)
+        server.write_text("# stub\n", encoding="utf-8")
+        dist = proj / "ui" / "dist"
+        dist.mkdir(parents=True)
+
+        src = call("buildPlan", {
+            "isPackaged": False, "projectRoot": posix(proj),
+            "uiDist": posix(dist), "devMode": False, "cdpPort": 9333, "token": "tk",
+        })
+        check("source 分支", src["source"] == "source", src["source"])
+        check("不指定可执行文件（交给 findPython）", src["command"] == "", src["command"])
+        check("带 app/server.py 位置参数",
+              flat(src["script"]).endswith("app/server.py"), src["script"])
+        check("静态目录 = ui/dist", flat(src["staticDir"]) == posix(dist), src["staticDir"])
+        f = flags(src)
+        check("协议参数一致：--port 0", f.get("--port") == "0", str(f))
+        check("协议参数一致：--token 传进去的令牌", f.get("--token") == "tk", str(f))
+        check("协议参数一致：--cdp-port", f.get("--cdp-port") == "9333", str(f))
+
+        dev = call("buildPlan", {
+            "isPackaged": False, "projectRoot": posix(proj),
+            "devMode": True, "cdpPort": 9333, "token": "tk",
+        })
+        check("开发模式不传静态目录（界面由 vite 提供）", dev["staticDir"] == "", dev["staticDir"])
+        check("开发模式 argv 里没有 --static",
+              "--static" not in call("buildArgs", dev), str(call("buildArgs", dev)))
+
+        missing = call("buildPlan", {
+            "isPackaged": False, "projectRoot": posix(proj),
+            "uiDist": posix(tmp / "nope"), "cdpPort": 9333, "token": "tk",
+        })
+        check("静态目录不存在则不传（不把空目录喂给内核）", missing["staticDir"] == "",
+              missing["staticDir"])
+
+    print("\n【3】打包态：冻结 exe + 解包出来的前端")
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        res = tmp / "resources"
+        (res / "kernel").mkdir(parents=True)
+        ui_dist = res / "ui-dist"
+        ui_dist.mkdir()
+
+        pkg = call("buildPlan", {
+            "isPackaged": True, "resourcesPath": posix(res),
+            "uiDist": "", "cdpPort": 9333, "token": "tk",
+        })
+        check("packaged 分支", pkg["source"] == "packaged", pkg["source"])
+        check("command 指向 resources/kernel/douyin-kernel.exe",
+              pkg["command"].replace("\\", "/").endswith("resources/kernel/douyin-kernel.exe"),
+              pkg["command"])
+        check("没有 app/server.py 位置参数", "script" not in pkg or not pkg.get("script"),
+              str(pkg.get("script")))
+        check("静态目录 = resources/ui-dist", flat(pkg["staticDir"]) == posix(ui_dist),
+              pkg["staticDir"])
+        argv = call("buildArgs", pkg)
+        check("argv 首个就是 --port（没有脚本路径挡在前面）", argv[0] == "--port", str(argv))
+        check("argv 带 --static", "--static" in argv, str(argv))
+        check("why 里报出冻结内核路径（日志要能看出走了哪条路）",
+              "douyin-kernel.exe" in pkg["why"], pkg["why"])
+
+        pkg_nostatic = call("buildPlan", {
+            "isPackaged": True, "resourcesPath": posix(tmp / "empty-resources"),
+            "cdpPort": 9333, "token": "tk",
+        })
+        check("打包态前端目录缺失 → 不传 --static 而不是指向虚无",
+              pkg_nostatic["staticDir"] == "", pkg_nostatic["staticDir"])
+        check("此时仍要能拉起内核（command 照旧拼出）",
+              pkg_nostatic["command"].endswith("douyin-kernel.exe"), pkg_nostatic["command"])
+
+        override = call("buildPlan", {
+            "isPackaged": True,
+            "resourcesPath": posix(res),
+            "kernelExe": posix(tmp / "custom" / "douyin-kernel.exe"),
+            "cdpPort": 9333, "token": "tk",
+        })
+        check("kernelExe 注入优先（验收开关 DY_KERNEL_DIR 用的就是它）",
+              override["command"].replace("\\", "/") == posix(tmp / "custom" / "douyin-kernel.exe"),
+              override["command"])
+
+    print("\n【4】main.js 接线：两条路共存，用 app.isPackaged 判定")
+    check("引入 kernel-launch", 'require("./kernel-launch")' in MAIN_JS)
+    check("startKernel 走 buildPlan", "buildPlan({" in MAIN_JS)
+    check("打包判定取 app.isPackaged", "isPackaged: app.isPackaged" in MAIN_JS)
+    check("源码态才 findPython（打包态不该找 .venv）",
+          "plan.command || findPython()" in MAIN_JS)
+    check("打包态不传仓库 ui/dist，按 resourcesPath 取",
+          'uiDist: app.isPackaged ? "" : DIST_DIR' in MAIN_JS)
+    check("开发期验收开关 DY_KERNEL_DIR 存在", "DY_KERNEL_DIR" in MAIN_JS)
+    check("日志里带分支名", "启动内核（${plan.source}）" in MAIN_JS)
+    check("不再注入 PLAYWRIGHT_BROWSERS_PATH（r2 删掉）",
+          "PLAYWRIGHT_BROWSERS_PATH" not in MAIN_JS)
+    check("数据根判定仍排在 whenReady 之前",
+          MAIN_JS.index("dataRootInfo = resolveDataRoot") < MAIN_JS.index("await app.whenReady()"))
+
+    print("\n" + "=" * 60)
+    print(f"结果：通过 {PASSED}，失败 {FAILED}")
+    print("=" * 60)
+    return 1 if FAILED else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

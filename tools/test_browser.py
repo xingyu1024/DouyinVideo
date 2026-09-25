@@ -289,6 +289,57 @@ check("CLI 走系统浏览器时报 channel 而不是「未找到」",
 check("三级都没有才落到「未找到」", "未找到" in capture_header_line(None, None),
       capture_header_line(None, None))
 
+# ============================================================ 【6】
+print("\n【6】冻结内核缺 cdp_endpoint：明确报错，不去自拉浏览器（打包设计稿 M3）")
+
+_LAUNCHED: List[bool] = []
+
+
+def _spy_launch(self) -> None:
+    _LAUNCHED.append(True)
+    self.page = "stub"
+
+
+browser_mod.PlaywrightBrowser._launch_own = _spy_launch
+
+_saved_frozen = browser_mod.IS_FROZEN
+try:
+    browser_mod.IS_FROZEN = True
+    _LAUNCHED.clear()
+    try:
+        browser_mod.PlaywrightBrowser().ensure_ready()
+        check("冻结态无接管目标会抛错", False, "没抛异常")
+    except RuntimeError as exc:
+        msg = str(exc)
+        check("报错而不是静默失败", True)
+        check("说清要走外壳（提到 --cdp-port）", "--cdp-port" in msg, msg)
+        check("指向界面启动，不叫用户去装浏览器",
+              "不要直接运行" in msg and "playwright install" not in msg.lower(), msg)
+    check("冻结态没有去碰 _launch_own", _LAUNCHED == [], str(_LAUNCHED))
+
+    # 同一份冻结代码，只要给了接管目标就必须放行——否则打包版根本跑不起来
+    _ATTACHED: List[str] = []
+    browser_mod.PlaywrightBrowser._attach_remote = lambda self: (
+        _ATTACHED.append(self._cdp_endpoint) or setattr(self, "page", "stub"))
+    _LAUNCHED.clear()
+    try:
+        browser_mod.PlaywrightBrowser(cdp_endpoint="http://127.0.0.1:9333").ensure_ready()
+    except Exception:
+        pass  # 假 page 没有 .on()，走到这里已经说明放行成功
+    check("冻结态有接管目标时走接管、不拦",
+          _ATTACHED == ["http://127.0.0.1:9333"] and _LAUNCHED == [],
+          f"attached={_ATTACHED} launched={_LAUNCHED}")
+
+    browser_mod.IS_FROZEN = False
+    _LAUNCHED.clear()
+    try:
+        browser_mod.PlaywrightBrowser().ensure_ready()
+    except Exception:
+        pass  # 假 page 上没有 .on()，报错无所谓——这里只验有没有走到 _launch_own
+    check("源码态照旧走三级回退", _LAUNCHED == [True], str(_LAUNCHED))
+finally:
+    browser_mod.IS_FROZEN = _saved_frozen
+
 # ============================================================ 汇总
 
 print("\n" + "=" * 60)

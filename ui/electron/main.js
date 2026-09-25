@@ -44,6 +44,7 @@ const fs = require("node:fs");
 
 const { guardWebContents } = require("./security");
 const { resolveDataRoot } = require("./data-root");
+const { buildPlan } = require("./kernel-launch");
 
 // ---------------------------------------------------------------- 路径与工具
 
@@ -54,6 +55,8 @@ const projectRoot = path.resolve(uiRoot, "..");           // 项目根
 const DIST_DIR = path.join(uiRoot, "dist");
 const DEV_URL = process.env.VITE_DEV_URL || "http://127.0.0.1:5173";
 const DEV_MODE = process.env.DY_DEV === "1";
+/** 打包分支验收开关：冻结内核所在目录（含 douyin-kernel.exe），仅开发时使用。 */
+const KERNEL_OVERRIDE = process.env.DY_KERNEL_DIR || "";
 
 /**
  * 窗口底色。必须与 `ui/src/theme/tokens.js` 的 `themes.dark.bgBase` 一致 ——
@@ -139,20 +142,32 @@ function freePort() {
  * 约定：内核就绪后向 stdout 输出一行 `READY http://127.0.0.1:<port>`。
  */
 function startKernel(cdpPort) {
-  const python = findPython();
   const token = crypto.randomBytes(24).toString("hex");
-  const args = [
-    path.join(projectRoot, "app", "server.py"),
-    "--port", "0",
-    "--token", token,
-    "--cdp-port", String(cdpPort),
-  ];
+  const plan = buildPlan({
+    // DY_KERNEL_DIR 是打包分支的验收开关：指向一个冻结内核目录（里面有
+    // douyin-kernel.exe），让真外壳在出包之前就能跑打包那条路。
+    // 设计稿 §5 写死了"源码态通过不算冻结态通过"，没有这个口子就只能等 M4。
+    isPackaged: app.isPackaged || Boolean(KERNEL_OVERRIDE),
+    resourcesPath: process.resourcesPath,
+    // 开关给的是"装着 douyin-kernel.exe 的那个目录"（PyInstaller onedir 的产物），
+    // 比让它伪装成 resourcesPath 少一层歧义。
+    kernelExe: KERNEL_OVERRIDE ? path.join(KERNEL_OVERRIDE, "douyin-kernel.exe") : "",
+    projectRoot,
+    // 真打包态 DIST_DIR 落在只读 asar 里，内核读不进去，所以留空让 buildPlan
+    // 按 resourcesPath 取解包出来的那一份；验收开关下用仓库里的 ui/dist 就好。
+    uiDist: app.isPackaged ? "" : DIST_DIR,
+    devMode: DEV_MODE,
+    cdpPort,
+    token,
+  });
+  // 源码态才需要解释器；打包态 plan.command 就是冻结 exe，找不到它没有回退可言
+  const python = plan.command || findPython();
+  const args = plan.args;
+  if (plan.script) args.unshift(plan.script);
   // 内核同时兼任静态资源服务器（dist）；开发模式下由 vite 提供界面，不必传
-  if (!DEV_MODE && fs.existsSync(DIST_DIR)) {
-    args.push("--static", DIST_DIR);
-  }
+  if (plan.staticDir) args.push("--static", plan.staticDir);
 
-  log("启动内核：", python, args.slice(1).join(" "));
+  log(`启动内核（${plan.source}）：`, python, args.join(" "));
   // 显式传递编码 + 清代理（bootstrap.py 会再兜底一次，这里双重保险）
   const spawnEnv = { ...process.env, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" };
   for (const key of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",

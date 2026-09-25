@@ -7,8 +7,9 @@
 > **r2 修订把 M1 的决胜点换掉了**：旧 M1 验的是"冻结内核自己拉起 Playwright Chromium"，
 > 而新方案根本不走那条路。因此本稿把验证状态全部重置后**逐项重跑**：
 > M1（收窄版）、M2a 冻结态落点、**M3-0 CDP 接管**已于 2026-09-25 验通过，
-> M2b / M2c 同日落地（代码 + `tools/test_save_root.py` 30 项 + `tools/test_data_root.py` 37 项）——
-> 新方案的生死题已落定，**剩下的 M3 主体 / M4 / M5 是工程活，不再是可行性问题**。
+> M2b / M2c 同日落地（代码 + `tools/test_save_root.py` 30 项 + `tools/test_data_root.py` 37 项），
+> **M3 主体同日验通过**（真外壳 + 冻结内核：85/85 界面端到端 + 17 项采集下载探针）——
+> 新方案的生死题已落定，**剩下的 M4 / M5 是工程活，不再是可行性问题**。
 > 旧实测数字保留在 §11 留档，标明适用条件。
 
 ## 1. 目标与范围
@@ -87,13 +88,21 @@ DouyinVideo/                     ← 共用载荷（`dir` 产物）
 ├── DouyinVideo.exe                  Electron 外壳（自带 Chromium，就是界面里那个浏览器）
 ├── PORTABLE                         空标记：只有 zip 那份带它，安装版没有（M2c 数据根判据）
 ├── resources/
-│   ├── app.asar                     前端 ui/dist + electron/ 主/预加载
+│   ├── app.asar                     electron/ 主/预加载（**只有外壳代码**）
+│   ├── ui-dist/                     前端构建产物：**解在 asar 外面**
 │   └── kernel/                      PyInstaller onedir 冻结内核
 │       ├── douyin-kernel.exe
 │       └── _internal/               playwright driver、greenlet、rich、core/adapters 数据…
 ```
 
 **没有 `resources/browsers/`** —— r2 删掉的一整层，见 §2。
+
+**前端为什么在 asar 外面**：界面由内核的静态服务托管（外壳加载 `${apiBase}/`，
+`main.js:276`），而冻结的 Python 进程读不进 `app.asar`——那是 Electron 的虚拟文件系统，
+只有 Node 侧解得开。所以 `ui/dist` 用 `extraResources` 解到 `resources/ui-dist`，
+外壳按 `--static <resourcesPath>/ui-dist` 传进去（见决策记录 D36）。
+另一种写法（外壳 `loadFile` 读 asar 内的前端、内核不管静态）会牵出 `file://` 来源的
+跨域与令牌问题，收益不值这个价。
 
 发布时产出三个文件到 GitHub Releases：
 
@@ -241,7 +250,7 @@ r2 把 M1 的**范围收窄**：只验"Python 内核能不能脱离 `.venv` 冻�
   下载、看日志；**同一份解压目录**拷到桌面（可写）时 `config.db` 落在它旁边的 `data\` 里。
 
 ### M3 — 外壳按打包态分叉 + **CDP 接管实测**（新方案的决胜点在这里）
-**M3-0 ✅ 已通过（2026-09-25）** · M3 主体 ⬜ 未验证
+**M3-0 ✅ 已通过（2026-09-25）** · **M3 主体 ✅ 已通过（2026-09-25）**
 
 r2 之后，**"冻结内核能不能接管 Electron 的 Chromium"是整条方案唯一没被任何实验
 碰过的假设**，也是旧 M1 那份证据失效后剩下的空洞。它必须排在 M3 最前面，
@@ -268,16 +277,33 @@ r2 之后，**"冻结内核能不能接管 Electron 的 Chromium"是整条方案
   错误停在登录环节就说明接管那一步真的通了。
   **尚未覆盖**：cookie 桥同步登录态、真实抖音页采集与下载——那两条要真外壳，留在 M3 主体。
   探针在临时目录（`D:\tmp\m30\`），是一次性验证物，不入库。
-- `main.js`：`findPython()` / `spawn` 增一条打包分支——不找 `.venv`，
-  直接 spawn `process.resourcesPath/kernel/douyin-kernel.exe`，`cwd` 与路径改走数据根。
-  **不再注入 `PLAYWRIGHT_BROWSERS_PATH`**（r2 删掉，没有浏览器可指了）。
+- **M3 主体 ✅ 已完成（2026-09-25）**——真外壳（不是 M3-0 的最小外壳）拉起冻结内核，
+  界面、接管、登录态桥、真实采集与下载一次跑通：
+
+  | 验证点 | 实测 |
+  |---|---|
+  | 打包分支生效 | 日志 `启动内核（packaged）：…douyin-kernel.exe --port 0 --token … --cdp-port …`，**argv 里没有 `app/server.py`** |
+  | 冻结内核握手 | `READY http://127.0.0.1:4777` → 四页照常（`test_ui_e2e.py` **85/85**，与源码态同条件对照） |
+  | 数据根注入 | `/api/system/info` 与日志首屏都指向注入的根（**顺带第一次在冻结态验到 M2b**） |
+  | CDP 接管 | `/json/list` 认得出 `__browser_view`；内核日志「已接管内嵌浏览器视图」 |
+  | **cookie 桥** | 「内嵌浏览器已是登录态（48 条 cookie）」——M3-0 留的洞补上了 |
+  | **真实采集 + 下载** | 主页模式采集 35 个作品，去重跳掉已下的，实下产物落进注入的数据根 `video\主页\…\*.mp4`（非空） |
+
+  判定拆到新模块 `ui/electron/kernel-launch.js`（`buildPlan` / `buildArgs` 纯函数），
+  `main.js` 只负责取 `app.isPackaged` 与解释器。开发期用 `DY_KERNEL_DIR=<装着
+  douyin-kernel.exe 的目录>` 让真外壳走打包分支——**没有这个口子，M3 的验收就只能等 M4
+  出完包**，而设计稿写死了"源码态通过不算冻结态通过"。用例 32 项（`test_kernel_launch.py`）。
 - 冻结内核若 `cdp_endpoint` 为空（即有人绕过外壳直接跑 kernel），
   要给**明确报错**而不是 `_launch_own()` 那句"未找到内置 Chromium"——
   打包态那条路是死路，报错信息不该把人往装浏览器的方向带。
-  （原计划里"顺手清掉 `adapters/browser.py` 头部那句说错的注释"已在提交 `5b72d31`
-  做完：那段现在写明三级回退仅 CLI 可达、打包态不走这条路。）
-- 源码态（`yarn start`）保持原样，两条路共存，用 `app.isPackaged` 判定。
-- 验收：打包版外壳能拉起冻结内核、四页正常、**内嵌浏览器接管与采集下载都工作**。
+  ✅ 已落地：`PlaywrightBrowser._reject_headless_launch()`（用例见 `test_browser.py` 【6】，
+  该套件 23 → 29 项）。
+  （原计划里"顺手清掉 `adapters/browser.py` 头部那句说错的注释"已在提交 `5b72d31` 做完。）
+- 源码态（`yarn start`）保持原样，两条路共存，用 `app.isPackaged` 判定。✅
+- **一条踩到的坑，M4 必须照做**：`dist/kernel/` 里那份 04:53 打的旧内核**早于 M2b 的提交**，
+  用它跑验收时 8 个任务全被 `skip_existing` 报"文件已存在"跳过——因为旧代码仍按 CWD 解析
+  `save_dir`，而 CWD 是仓库根、那里真有文件。换成重打的内核就正常落进数据根。
+  **结论：M4 的构建脚本必须先 PyInstaller 再 electron-builder，绝不能复用 `dist/` 里的存货。**
 
 ### M4 — electron-builder 出安装包 + portable ⬜ 未验证
 - 加 `electron-builder.yml`：win targets 同时给 `nsis` 与 `dir`；`extraResources` 只挂
@@ -433,10 +459,12 @@ r2 重置过一次状态，此后边跑边记（下列"已完成"均指 2026-09-
   37 项。判据从"看可写性"改成"看 `PORTABLE` 标记"（理由见 §5 M2c）；
   打包态两档落点仍要 M4 真包各复测一次。
 - **M3-0** CDP 接管实测（新方案的决胜点）✅ **已完成**——最小外壳 + 冻结 exe，6 项全绿，
-  基线 Chromium 140.0.7339.249。**M3 主体**（外壳分叉 + cookie 桥 + 真实采集）：0.5 天。
-- **M4** builder 出包 + portable zip：1 天。
+  基线 Chromium 140.0.7339.249。**M3 主体** ✅ **已完成**——真外壳 + 冻结内核，
+  85 项端到端全绿 + 17 项采集下载探针全绿（含 cookie 桥与真实落盘）。
+- **M4** builder 出包 + portable zip：1 天。**构建顺序不能反：先 PyInstaller 再 builder**
+  （M3 主体用旧 `dist/` 存货踩过一次，见 §5 M3）。
 - **M5** 发布 + 更新：0.5 天（含建远端）。
-- 合计剩余约 **2–3 天**（M1/M2a/M2b/M3-0 已收工）。
+- 合计剩余约 **1.5–2 天**（M1/M2a/M2b/M2c/M3 已收工）。
   r2 省掉了打包浏览器的准备，而它换来的新风险（M3-0）也已实测排除，
   **剩下的全是工程活，没有可行性悬念**。
 
@@ -445,9 +473,10 @@ r2 重置过一次状态，此后边跑边记（下列"已完成"均指 2026-09-
 **下一步**：**可行性问题已经问完了**——M1（内核活着）、M2a（东西写哪）、
 M3-0（冻结 Playwright 接管 Electron 浏览器）三格全绿，r2 的浏览器决策成立；
 M2b（`save_dir` 改跟数据根）已按"存储格式不动、只在文件系统边界锚定"落地，
-M2c（外壳算根）判定侧也已落地——数据根由 `PORTABLE` 标记决定，而不是看可写性。
-按 §5 顺序，接下来是 **M3 主体**（打包态外壳分叉 + cookie 桥 + 真实采集），
-然后 **M4 出包**（NSIS + portable zip，出包时放/撤标记）→ **M5 发布**。
+M2c（外壳算根）判定侧也已落地——数据根由 `PORTABLE` 标记决定，而不是看可写性；
+**M3 主体**同日验通过：真外壳拉起冻结内核，接管、登录态桥、真实采集与落盘全部成立。
+按 §5 顺序，接下来是 **M4 出包**（NSIS + portable zip，出包时放/撤标记，
+且**必须先重打内核再跑 builder**）→ **M5 发布**。
 
 ## 11. 旧方案（r1）实测留档
 
