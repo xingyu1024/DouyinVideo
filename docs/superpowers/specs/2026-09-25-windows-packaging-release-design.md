@@ -106,11 +106,15 @@ DouyinVideo/                     ← 共用载荷（`dir` 产物）
 另一种写法（外壳 `loadFile` 读 asar 内的前端、内核不管静态）会牵出 `file://` 来源的
 跨域与令牌问题，收益不值这个价。
 
-**"asar 里只有外壳代码"要靠显式排除才成立**：electron-builder 默认把 `dependencies`
-整个塞进 asar，而 `vue`/`naive-ui` 只是 vite 的**构建期**依赖（已经打进 `ui-dist` 的
-bundle），首版实测因此多出 **16007 个文件 / 61.8MB** 纯死重。加 `- "!node_modules/**"`
-之后 asar 是 **7 个条目 / 39KB**，包体积 193.3→182.6MB。
-外壳侧安全的前提是它确实只 `require('electron')` + node 内置 + 同目录三个 js（已核对）。
+**"asar 里只有外壳代码"要靠依赖归类才成立**：electron-builder 默认把 `dependencies`
+整个塞进 asar，而 `vue`/`naive-ui`/`vue-router`/`@vicons` 只是 vite 的**构建期**依赖
+（已经打进 `ui-dist` 的 bundle），首版实测因此多出 **16007 个文件 / 61.8MB** 纯死重。
+首版用 `- "!node_modules/**"` 排掉过（asar 7 条目 / 39KB，包体积 193.3→182.6MB），
+但 M5 外壳要 `require('electron-updater')`，那条排除会把它一起排掉，症状是"双击没反应"。
+现在改为：**四个前端包放 `devDependencies`，`dependencies` 只留运行期真需要的**，
+让 builder 自己去收敛生产依赖树。实测 asar **260 条目 / 1.16MB**（多出来的就是 updater）。
+排除规则是第二份真相，会和真实依赖漂移；归类只有一条真相，加依赖时不可能忘了改这里
+（见决策记录 D41）。外壳侧的其余约束不变：只 `require('electron')` + node 内置 + 同目录 js。
 
 发布时产出三个文件到 GitHub Releases：
 
@@ -420,7 +424,7 @@ r2 之后，**"冻结内核能不能接管 Electron 的 Chromium"是整条方案
 appId: com.douyinvideo.app
 productName: DouyinVideo
 directories: { output: release }
-files: ["dist/**", "electron/**", "package.json"]
+files: ["electron/**/*", "package.json", "!**/*.map"]   # 不含 node_modules：由依赖归类收敛（§4）
 extraResources:
   - { from: "kernel", to: "kernel" }        # r2：没有 browsers 这一项了
 win:
