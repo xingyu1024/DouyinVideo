@@ -658,6 +658,48 @@ def test_collect_authors_cancel() -> None:
         service.db.close()
 
 
+def summary_of(logs: List[str]) -> Dict[str, int]:
+    """把收尾那几行 `* 键：值` 读成字典；只认整数行（总流量是格式化过的，跳过）。"""
+    out: Dict[str, int] = {}
+    for line in logs:
+        if not line.startswith("* "):
+            continue
+        key, _, value = line[2:].partition("：")
+        if value.strip().isdigit():
+            out[key] = int(value)
+    return out
+
+
+def test_run_summary() -> None:
+    print("\n[15] 收尾汇总：报的是本次任务的量")
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+        url = "https://www.douyin.com/user/MS4wLjABAAAA"
+        # 同一个作品喂两次：第二次应当整条命中下载记录被跳过，一个文件都不下
+        browser = FakeBrowser(payloads=[payload([video_aweme("7001", "第一条")]),
+                                        payload([video_aweme("7001", "第一条")])])
+        fetcher = FakeFetcher()
+        service = make_service(tmp, browser, fetcher)
+
+        service.download_home(url)
+        first = summary_of(service._logs)
+        check("首跑汇总：本次下到 1 个文件", first.get("成功下载") == 1, str(first))
+        check("首跑汇总：没有跳过", first.get("跳过已存在") == 0, str(first))
+
+        service._logs.clear()
+        service.download_home(url)
+        second = summary_of(service._logs)
+        check("二跑汇总：作品级跳过要报出来，不是 0",
+              second.get("跳过已存在") == 1, str(second))
+        check("二跑汇总：不把首跑的量重复算进来",
+              second.get("成功下载") == 0, str(second))
+        check("二跑汇总：文件总数同样只算本次",
+              second.get("文件总数") == 0, str(second))
+        check("二跑确实没再下文件", len(fetcher.jobs) == 1, str(fetcher.jobs))
+        service.close()
+        service.db.close()
+
+
 def main() -> int:
     test_home()
     test_share_text()
@@ -674,6 +716,7 @@ def main() -> int:
     test_collect_authors()
     test_collect_authors_partial_failure()
     test_collect_authors_cancel()
+    test_run_summary()
     print("\n" + "=" * 60)
     print(f"结果：通过 {PASSED}，失败 {FAILED}")
     print("=" * 60)
