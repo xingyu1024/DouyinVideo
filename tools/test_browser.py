@@ -6,6 +6,8 @@ Electron 自带的那一个），于是 `_launch_own()` 只剩 CLI 与诊断工�
 它按三级回退找浏览器，这里逐档验选择逻辑，并守住"不翻 PATH"那条约束——
 WindowsApps 里的 chrome.exe 是商店存根，执行了不启动浏览器而是弹商店。
 最后一节管日志首屏：接管模式若照旧只查内置 Chromium，会写出误导人的「未找到」。
+第 7 节管 `_bootstrap` 的收尾：登录成功后个人页自己还会跳一次，那一次打断曾经
+把整次初始化判成失败，于是界面横幅永远停在「等待登录」而账号卡已经显示已登录。
 
 不起真浏览器：launch 的参数用一个假 playwright 截下来看。
 
@@ -14,6 +16,7 @@ WindowsApps 里的 chrome.exe 是商店存根，执行了不启动浏览器而�
 
 from __future__ import annotations
 
+import inspect
 import os
 import sys
 import tempfile
@@ -339,6 +342,126 @@ try:
     check("源码态照旧走三级回退", _LAUNCHED == [True], str(_LAUNCHED))
 finally:
     browser_mod.IS_FROZEN = _saved_frozen
+
+# ============================================================ 【7】
+print("\n【7】_bootstrap 收尾：页面自己在跳时不许把登录成功的会话判成失败")
+
+_REAL_PARK_ERROR = (
+    'Page.goto: Navigation to "about:blank" is interrupted by another '
+    'navigation to "https://www.douyin.com/user/self"\n'
+    "Call log:\n  - navigating to \"about:blank\", waiting until \"load\""
+)
+
+
+class ParkInterruptPage:
+    """假页面：登录完成后抖音的个人页自己发生一次客户端跳转，
+    于是"把视图停回空白页"那次 goto 被 Playwright 看成被打断。
+
+    报错文本取自 2026-09-25 打包版真机日志（portable，扫码登录后 4 秒）。
+    """
+
+    def __init__(self) -> None:
+        self.url = "https://www.douyin.com/user/self"
+        self.visited: List[str] = []
+
+    def _park(self, url: str) -> bool:
+        return url == "about:blank"
+
+    def goto(self, url: str, **kwargs: Any) -> None:
+        self.visited.append(url)
+        if self._park(url):
+            raise browser_mod.PlaywrightError(_REAL_PARK_ERROR)
+        self.url = url
+
+    def wait_for_function(self, *args: Any, **kwargs: Any) -> None:
+        pass
+
+
+class CleanParkPage(ParkInterruptPage):
+    """对照：空白页停得进去（没有并发跳转）。"""
+
+    def _park(self, url: str) -> bool:
+        return False
+
+
+class StateCtx:
+    """只记状态流转，够看清"横幅最后停在哪一格"。"""
+
+    def __init__(self) -> None:
+        self.states: List[str] = []
+        self.logs: List[Any] = []
+
+    def state(self, name: str, label: str = "") -> None:
+        self.states.append(name)
+
+    def log(self, message: str, level: str = "info") -> None:
+        self.logs.append((level, message))
+
+    def is_stopped(self) -> bool:
+        return False
+
+
+class NoSleep:
+    """_bootstrap 里有两处 sleep(2)；测试不等真秒，但要知道它睡过几次。"""
+
+    def __init__(self) -> None:
+        self.count = 0
+
+    def __enter__(self) -> "NoSleep":
+        import time as _time
+
+        class Shim:
+            time = staticmethod(_time.time)
+
+            def sleep(_self, seconds):  # noqa: N805
+                self.count += 1
+
+        self._saved = browser_mod.time
+        browser_mod.time = Shim()
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        browser_mod.time = self._saved
+
+
+def run_bootstrap(page: ParkInterruptPage, logged_in: bool = True) -> StateCtx:
+    ctx = StateCtx()
+    browser = browser_mod.PlaywrightBrowser(settings={}, context=ctx)
+    browser._attached = True
+    browser.page = page
+    browser._store_has_login = lambda: logged_in
+    browser.read_self_profile = lambda: None
+    browser.refresh_cookies = lambda quiet=False: 0
+    with NoSleep():
+        try:
+            browser._bootstrap()
+        except Exception as exc:  # noqa: BLE001
+            ctx.states.append(f"raised:{type(exc).__name__}")
+    return ctx
+
+
+parked = ParkInterruptPage()
+ctx = run_bootstrap(parked)
+check("登录已同步后，parking 被页面自己的跳转打断不该让整次初始化失败",
+      not any(s.startswith("raised:") for s in ctx.states), str(ctx.states))
+check("横幅最终落到 idle（停在 waiting_login 就是用户看到的'明明登录了却还等登录'）",
+      ctx.states[-1] == "idle", str(ctx.states))
+check("仍然尝试过把视图停回空白页（不是靠删掉这一步蒙过去）",
+      "about:blank" in parked.visited, str(parked.visited))
+
+ok_page = ParkInterruptPage()
+ok_page.url = "about:blank"
+
+ctx_ok = run_bootstrap(CleanParkPage())
+check("没有打断时照常走到 idle 并停在空白页",
+      ctx_ok.states[-1] == "idle", str(ctx_ok.states))
+
+# 同类问题的护栏：_bootstrap 里再来一次裸 page.goto 就会再犯同一个错。
+# 这条不扫源码就守不住——运行时看不出少了哪一次导航。
+_bootstrap_src = inspect.getsource(browser_mod.PlaywrightBrowser._bootstrap)
+check("_bootstrap 里不许出现裸 page.goto（打断一律走 _safe_goto / home）",
+      "self.page.goto(" not in _bootstrap_src,
+      [ln.strip() for ln in _bootstrap_src.splitlines() if "self.page.goto(" in ln])
 
 # ============================================================ 汇总
 

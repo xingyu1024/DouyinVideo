@@ -320,7 +320,11 @@ class PlaywrightBrowser(BrowserPort):
                     self.ctx.log("初始页面等待超时，继续执行", "warn")
 
             self.refresh_cookies()
-            self.page.goto("about:blank")
+            # 这一步也必须容错：个人页在登录后**自己还会跳一次**（/user/self 跳到带
+            # sec_uid 的真地址），裸 goto 会被 Playwright 看成"导航被打断"而抛出，
+            # 于是整次初始化失败、状态永远停在 waiting_login —— 用户看到的就是
+            # "明明扫过码、账号卡也显示已登录，横幅却一直等登录"（2026-09-25 打包版实测）。
+            self._safe_goto("about:blank")
             self.ctx.state("idle", "浏览器准备完毕")
         except Exception as exc:
             self.ctx.log(f"浏览器初始化失败：{exc}", "error")
