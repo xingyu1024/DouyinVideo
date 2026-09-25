@@ -200,9 +200,10 @@ export async function startTask(mode, url = "") {
     notify(false, "无法启动", result.error || "");
     return result;
   }
-  task.stats = {};
-  task.slots = {};
-  task.progress = { completed: 0, total: 0, message: "" };
+  // 这里只把界面推进"运行中"，不清 stats/slots/progress：
+  // 内核是在独立线程上一提交就跑起来的，第一个 progress（比如批量的「主播 1/1」）
+  // 常常比这次 POST 的响应先到，清一下就把刚收到的进度抹没了。
+  // 归零交给 task begin 事件（见 applyEvent），它跟进度事件同一条流，顺序有保证。
   task.running = true;
   task.label = result.label || "";
   task.elapsed = 0;
