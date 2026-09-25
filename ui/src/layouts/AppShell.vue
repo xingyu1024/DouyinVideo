@@ -17,7 +17,7 @@ import AppIcon from "../components/AppIcon.vue";
 import BrowserDock from "../components/BrowserDock.vue";
 import TaskBar from "../components/TaskBar.vue";
 import TaskDetailDrawer from "../components/TaskDetailDrawer.vue";
-import { browser, data, hasDesktop, loggedIn, openBrowser, session, task, answerAsk, popOverlay, pushOverlay } from "../api";
+import { answerAsk, batchRow, browser, data, hasDesktop, loggedIn, openBrowser, popOverlay, pushOverlay, session, task } from "../api";
 import { parkBrowserView } from "../utils/browser-view";
 
 const router = useRouter();
@@ -91,11 +91,12 @@ function openAccount() {
 // （标题栏 + 任务条）—— 遮罩是 position:fixed + inset:0 + z-index:100，
 // 一旦盖住外壳，标题栏和任务条上的按钮就全被它吃掉：点"任务详情"只会
 // 命中遮罩变成"收起浏览器"，连窗口的最小化/关闭都点不动。
-const dockTop = computed(() =>
-  task.running
-    ? "calc(var(--titlebar-h) + var(--taskbar-h))"
-    : "var(--titlebar-h)"
-);
+const dockTop = computed(() => {
+  if (!task.running) return "var(--titlebar-h)";
+  // 任务条画几根就多高，停靠面板的顶边得跟着让开（见 TaskBar）
+  const bar = batchRow.value ? "--taskbar-h-tall" : "--taskbar-h";
+  return `calc(var(--titlebar-h) + var(${bar}))`;
+});
 
 // 内核提问：模态开着时把原生浏览器视图挪走（原生层不吃 z-index），输入值本地暂存
 const askValue = ref("");

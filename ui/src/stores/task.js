@@ -15,7 +15,7 @@ import { data, refreshAuthors, refreshRecords, refreshRuns } from "./data";
 
 // health：内核的登录态/账号变了会主动推一条（外壳同步 cookie 后触发），
 // 界面靠它自动翻转登录状态，不必等用户去点什么。
-const KINDS = ["log", "state", "progress", "stats", "download", "task", "ask",
+const KINDS = ["log", "state", "progress", "step", "stats", "download", "task", "ask",
                "health", "bye"];
 
 /** 任务与运行态。 */
@@ -25,7 +25,10 @@ export const task = reactive({
   elapsed: 0,
   state: "idle",
   detail: "",
+  // progress = 整批（第几位/共几位），step = 当前这一步（这一位的第几个文件）。
+  // 内核分成两条通道发，就是为了两根条子能同时挂在一处，不再互相覆盖。
   progress: { completed: 0, total: 0, message: "" },
+  step: { completed: 0, total: 0, message: "" },
   speed: 0,
   slots: {},
   stats: {},
@@ -100,12 +103,18 @@ function handleEvent(kind, payload) {
     return;
   }
 
-  if (kind === "progress") {
-    task.progress = {
+  if (kind === "progress" || kind === "step") {
+    // 两条通道同一种负载：progress 是整批第几位，step 是当前这一步的第几个文件
+    const next = {
       completed: payload.completed || 0,
       total: payload.total || 0,
       message: payload.message || "",
     };
+    if (kind === "progress") {
+      task.progress = next;
+    } else {
+      task.step = next;
+    }
     return;
   }
 
@@ -147,6 +156,7 @@ function handleEvent(kind, payload) {
       task.stats = {};
       task.slots = {};
       task.progress = { completed: 0, total: 0, message: "" };
+      task.step = { completed: 0, total: 0, message: "" };
       return;
     }
     if (payload.phase === "end") {
@@ -339,6 +349,16 @@ export const activeSlots = computed(() =>
 );
 
 export const tasksRunning = computed(() => task.running);
+
+/**
+ * 任务条要不要画"整批"那一根。
+ *
+ * 整批只有一位时 1/1 恒等于 100%，看着像卡住了，不如不画；
+ * TaskBar 的高度（单条 40 / 上下两条 48）和停靠面板的顶边都读这个值。
+ */
+export const batchRow = computed(
+  () => task.running && (task.progress.total || 0) > 1
+);
 
 /**
  * 是否已登录。

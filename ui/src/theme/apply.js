@@ -75,6 +75,7 @@ export function themeVars(mode = "dark") {
 
     "--titlebar-h": `${layout.titlebar}px`,
     "--taskbar-h": `${layout.taskbar}px`,
+    "--taskbar-h-tall": `${layout.taskbarTall}px`,
     "--nav-w": `${layout.nav}px`,
     "--nav-narrow": `${layout.navNarrow}px`,
     "--dialog-w": `${layout.dialog}px`,

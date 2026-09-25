@@ -3,44 +3,65 @@
  * 全局任务条。任务运行时常驻在标题栏下方，任何页面都能看见进度。
  *
  * 上一版进度只存在于下载页，用户切到别的页面就不知道任务跑到哪了 ——
- * 这条 32px 的细条就是修那个问题的（见 docs/界面.md §6）。
+ * 这条细条就是修那个问题的（见 docs/界面.md §6）。
+ *
+ * 批量任务有两根条子：上面是整批（第几位主播 / 第几条清单），下面是当前
+ * 这一步（这一位的第几个文件）。内核把它们分成 progress / step 两条通道发，
+ * 这里才不必在两种粒度里二选一。
  */
 import { computed } from "vue";
 import { NButton, NProgress } from "naive-ui";
 import AppIcon from "./AppIcon.vue";
-import { cancelTask, fmt, task } from "../api";
+import { batchRow, cancelTask, fmt, task } from "../api";
 
 const emit = defineEmits(["detail"]);
 
-const percent = computed(() => {
-  const { completed, total } = task.progress;
+function percentOf(source) {
+  const { completed, total } = source;
   if (total > 0) return Math.min(100, Math.round((completed / total) * 100));
   // 采集阶段没有总数可算，用不确定态表达，不要假装是 0%
   return task.state === "finished" ? 100 : 0;
-});
+}
 
-const label = computed(() => {
-  const { completed, total, message } = task.progress;
+function labelOf(source) {
+  const { completed, total, message } = source;
   if (total > 0) return `${message || "下载中"} ${completed} / ${total}`;
   return message || task.detail || "正在准备…";
-});
+}
 
-const indeterminate = computed(() => (task.progress.total || 0) === 0);
+const stepPercent = computed(() => percentOf(task.step));
+const stepLabel = computed(() => labelOf(task.step));
+const stepIndeterminate = computed(() => (task.step.total || 0) === 0);
+
+const batchPercent = computed(() => percentOf(task.progress));
+const batchLabel = computed(() => labelOf(task.progress));
 </script>
 
 <template>
-  <div class="taskbar" data-test="taskbar">
-    <AppIcon name="download" :size="14" class="shrink-0" />
+  <div class="taskbar" :class="{ tall: batchRow }" data-test="taskbar">
+    <div class="bars">
+      <template v-if="batchRow">
+        <AppIcon name="list" :size="13" class="t-mute" />
+        <div class="track">
+          <n-progress
+            type="line" :percentage="batchPercent" :show-indicator="false"
+            :height="4" :border-radius="2"
+          />
+        </div>
+        <span class="label t-aux t-mute" data-test="taskbar-batch">{{ batchLabel }}</span>
+        <span class="mono t-aux" data-test="taskbar-batch-pct">{{ batchPercent }}%</span>
+      </template>
 
-    <div class="min-w-[120px] flex-1">
-      <n-progress
-        type="line" :percentage="percent" :show-indicator="false"
-        :height="4" :border-radius="2" :processing="indeterminate"
-      />
+      <AppIcon name="download" :size="13" />
+      <div class="track">
+        <n-progress
+          type="line" :percentage="stepPercent" :show-indicator="false"
+          :height="4" :border-radius="2" :processing="stepIndeterminate"
+        />
+      </div>
+      <span class="label t-aux t-mute" data-test="taskbar-step">{{ stepLabel }}</span>
+      <span class="mono t-aux" data-test="taskbar-step-pct">{{ stepPercent }}%</span>
     </div>
-
-    <span class="clip max-w-[280px] t-aux t-mute">{{ label }}</span>
-    <span class="mono t-aux">{{ percent }}%</span>
 
     <span class="h-3 w-px bg-line" />
     <span class="mono t-aux t-dim">{{ fmt.fmtSpeed(task.speed) }}</span>
@@ -61,5 +82,28 @@ const indeterminate = computed(() => (task.progress.total || 0) === 0);
   padding: 0 var(--sp-lg);
   border-bottom: 1px solid var(--line);
   background: var(--bg-surface);
+}
+.taskbar.tall {
+  height: var(--taskbar-h-tall);
+}
+
+/* 两根条子共用一份列宽（图标 / 条 / 文字 / 百分比），上下才对得齐。 */
+.bars {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: auto minmax(120px, 1fr) auto auto;
+  align-items: center;
+  column-gap: var(--sp-md);
+  row-gap: 3px;
+}
+.track {
+  min-width: 0;
+}
+.label {
+  max-width: 280px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 </style>

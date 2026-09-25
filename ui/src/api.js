@@ -49,6 +49,7 @@ export {
   browser,
   activeSlots,
   tasksRunning,
+  batchRow,
   needsLogin,
   loggedIn,
   startTask,

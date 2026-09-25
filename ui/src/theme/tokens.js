@@ -172,6 +172,9 @@ export const motion = {
 export const layout = {
   titlebar: 44,
   taskbar: 40,
+  // 批量任务时任务条要上下两条（整批一位 + 当前一步），单条的 40px 放不下。
+  // 这个值只有 TaskBar 和 AppShell 的 dockTop 用，两者必须同步。
+  taskbarTall: 48,
   // 宽窗的完整侧栏 / 窄窗的纯图标栏。窄窗只收宽度，侧栏位置不变。
   nav: 186,
   navNarrow: 52,
