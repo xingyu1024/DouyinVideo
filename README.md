@@ -87,14 +87,14 @@ unset ELECTRON_RUN_AS_NODE          # Git Bash
 
 ## 测试
 
-20 个套件、共 **981 项**，全部离线可跑（下载 / 服务端测试起本地 HTTP，e2e 真起 Electron）：
+20 个套件、共 **987 项**，全部离线可跑（下载 / 服务端测试起本地 HTTP，e2e 真起 Electron）：
 
 ```bash
 python tools/test_storage.py         #  77   配置库
 python tools/test_url_parser.py      #  35   链接识别
 python tools/test_naming.py          #  52   文件名模板
 python tools/test_downloader.py      #  38   多线程下载（起本地 HTTP 服务）
-python tools/test_service.py         #  49   采集模式编排（假浏览器，含主页批量）
+python tools/test_service.py         #  55   采集模式编排（假浏览器，含主页批量）
 python tools/test_record.py          #  40   数据层去重与任务历史
 python tools/test_author.py          #  92   主页档案与改名
 python tools/test_server.py          # 161   内核 REST 接口
