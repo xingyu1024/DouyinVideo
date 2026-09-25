@@ -7,7 +7,7 @@
 > **r2 修订把 M1 的决胜点换掉了**：旧 M1 验的是"冻结内核自己拉起 Playwright Chromium"，
 > 而新方案根本不走那条路。因此本稿把验证状态全部重置后**逐项重跑**：
 > M1（收窄版）、M2a 冻结态落点、**M3-0 CDP 接管**已于 2026-09-25 验通过，
-> M2b 同日落地（代码 + `tools/test_save_root.py` 30 项）——
+> M2b / M2c 同日落地（代码 + `tools/test_save_root.py` 30 项 + `tools/test_data_root.py` 37 项）——
 > 新方案的生死题已落定，**剩下的 M3 主体 / M4 / M5 是工程活，不再是可行性问题**。
 > 旧实测数字保留在 §11 留档，标明适用条件。
 
@@ -85,6 +85,7 @@
 ```
 DouyinVideo/                     ← 共用载荷（`dir` 产物）
 ├── DouyinVideo.exe                  Electron 外壳（自带 Chromium，就是界面里那个浏览器）
+├── PORTABLE                         空标记：只有 zip 那份带它，安装版没有（M2c 数据根判据）
 ├── resources/
 │   ├── app.asar                     前端 ui/dist + electron/ 主/预加载
 │   └── kernel/                      PyInstaller onedir 冻结内核
@@ -211,16 +212,33 @@ r2 把 M1 的**范围收窄**：只验"Python 内核能不能脱离 `.venv` 冻�
   变异验证：把锚点退回恒等函数，30 项里 8 项立刻红。
 - **M4 出真包后仍要在安装版 / portable 版上各复测一次**（§8 第 3、7 条）。
 
-**M2c — 外壳算出数据根并注入** ⬜ 未验证
-- `app.isPackaged` 时：**根的选择就是安装版 / portable 版唯一的差异**——
-  - 探测 exe 所在目录是否**可写**（试建一个临时子目录再删）；
-  - 可写 → 用 `<exe 目录>\data`（portable 语义：配置跟着文件夹走）；
-  - 不可写 → 回落 `app.getPath('userData')`（即 `%APPDATA%\DouyinVideo`）；
-  - 同步 `app.setPath('userData', 同一个根)`，让 Electron 自己的缓存/日志也落一处。
-  判定结果写进日志首屏，且**同一次运行内不得改变**。
-- 下载产物默认 `<数据根>\video`，首装允许用户改到别处。
-- 验收：装到 `Program Files` 这种只读位置能正常写库、下载、看日志；
-  **同一份解压目录**拷到桌面（可写）时，`config.db` 落在它旁边的 `data\` 里。
+**M2c — 外壳算出数据根并注入**　✅ 判定已实现并测过（2026-09-25）· 打包态端到端待 M4 真包复测
+- **判据改过一次**：初稿写"探测 exe 目录可写 → 用 `<exe 目录>\data`"。这条与 §11 定的
+  安装位置自相矛盾——NSIS 装到 `%LOCALAPPDATA%\Programs\DouyinVideo`，那本来就是用户
+  自己拥有的可写目录，光看可写性会把**安装版**也判成 portable，于是 §8 第 2 条验收
+  （cookie 落 `%APPDATA%`）永远不成立，更要紧的是 NSIS 卸载连程序目录一起删 = 连配置
+  和下载产物一起没。现改为**标记文件驱动**：
+  - `PORTABLE` 标记存在 **且** exe 目录可写 → `<exe 目录>\data`（portable 语义：整份带走）；
+  - 没有标记 → `app.getPath('userData')`（安装版，即 `%APPDATA%\DouyinVideo`）；
+  - 有标记但目录不可写（zip 被丢进 `Program Files` 或只读介质）→ 回落用户目录，
+    并把这一条以 **warn** 写进统一日志——用户以为数据跟着文件夹走，实际没有，必须留话；
+  - 开发态（`app.isPackaged` 为假）两条都不走：注入空 = 不注入，内核自己按仓库根解析，
+    与改造前逐字一致。
+- 判定落在新模块 `ui/electron/data-root.js`，不在 `main.js` 里：`decide()` 是纯函数
+  （探测结果当参数注入），"不可写"这一档不必真造一个只读目录就能测。
+  `tools/test_data_root.py` 37 项覆盖四种走法 + 真实探测（不留 `.write-test-*` 残骸、
+  目录不存在时不抛）+ `main.js` 接线（`setPath('userData')` 必须排在 `whenReady` 之前）。
+- 结果一次定终身：`main.js` 在 ready 之前算一次，同时喂 `app.setPath('userData')`
+  （Electron 缓存与 `persist:douyin` 登录分区都从这里派生）与内核的 `DY_DATA_ROOT`，
+  并把结论（含 `source` 与回落警告）推成内核日志首屏的一行。
+  子进程 `cwd` 顺带改成数据根——打包态 `projectRoot` 在只读 bundle 里，
+  而写入侧本已不依赖 CWD（M2b），这里只是提前排掉一个 M3 的雷。
+- **可写性探测必须真造临时目录再删**：`fs.existsSync` 与权限位在 NTFS 上都会骗人。
+- 下载产物默认 `<数据根>\video`，首装允许用户改到别处（M2b 后按数据根解析）。
+- 验收（已测部分）：判定四走法 + 探测 + 接线共 37 项全绿；开发态实起 Electron 无回归
+  （`test_ui_e2e.py` 85 项）。
+- 验收（留给 M4，出真包后各跑一次）：装到 `Program Files` 这种只读位置能正常写库、
+  下载、看日志；**同一份解压目录**拷到桌面（可写）时 `config.db` 落在它旁边的 `data\` 里。
 
 ### M3 — 外壳按打包态分叉 + **CDP 接管实测**（新方案的决胜点在这里）
 **M3-0 ✅ 已通过（2026-09-25）** · M3 主体 ⬜ 未验证
@@ -264,14 +282,17 @@ r2 之后，**"冻结内核能不能接管 Electron 的 Chromium"是整条方案
 ### M4 — electron-builder 出安装包 + portable ⬜ 未验证
 - 加 `electron-builder.yml`：win targets 同时给 `nsis` 与 `dir`；`extraResources` 只挂
   `kernel/`（r2：不再挂 `browsers/`）；`asar: true`；`perMachine: false`。
-- portable 产物：`dir` 输出目录用脚本压成 `DouyinVideo-<ver>-portable.zip`。
+- portable 产物：`dir` 输出目录用脚本压成 `DouyinVideo-<ver>-portable.zip`，
+  **压之前往目录里放一个空的 `PORTABLE` 标记文件**——它是 M2c 数据根判定的唯一信号
+  （`ui/electron/data-root.js` 导出的 `MARKER_FILE`），Setup.exe 那条路不放。
   **明确不用 electron-builder 的 `portable` target**（单文件每次启动自解压到 `%TEMP%`，
   与 §2 否决 onefile 的理由冲突）。
 - `ui/package.json` 加 `dist` 脚本与 devDep；一键脚本 `packaging/build_release.ps1`：
-  `yarn build` → PyInstaller → `electron-builder --win` → 压 portable zip。
+  `yarn build` → PyInstaller → `electron-builder --win` → 放标记 + 压 portable zip。
 - 验收：干净 Windows VM 上**两条都测**——Setup.exe 双击装好能用；
   解压 zip 到任意文件夹，双击里面的 exe 也能用且配置落在旁边。
-  **M2a / M2b 的冻结态落点在这一格复测。**
+  **M2a / M2b / M2c 的冻结态落点在这一格复测**（安装版数据进 `%APPDATA%`、
+  portable 进 `<目录>\data`、portable 放进只读位置时按 warn 回落）。
 
 ### M5 — 发布与自动更新 ⬜ 未验证
 - 建 GitHub 仓库（当前无远端）；`electron-updater` 指向 Releases；
@@ -408,8 +429,9 @@ r2 重置过一次状态，此后边跑边记（下列"已完成"均指 2026-09-
 - **M2b** `save_dir` 改跟数据根 + 历史 `file_path` 兼容：0.5–1 天  ✅ **已完成**——
   实际只动了写入侧三个出口 + 新套件 30 项；初稿押的"去重会整批失配"经读代码推翻，
   真正的坑是落库格式（见 §5 M2b）。
-- **M2c** 外壳算根与可写性回落：0.5 天。内核侧的 `DY_DATA_ROOT` 契约已实测（三根同挪），
-  剩下的可写性判定在外壳。
+- **M2c** 外壳算根与可写性回落：0.5 天  ✅ **判定侧已完成**——`data-root.js` + 接线 +
+  37 项。判据从"看可写性"改成"看 `PORTABLE` 标记"（理由见 §5 M2c）；
+  打包态两档落点仍要 M4 真包各复测一次。
 - **M3-0** CDP 接管实测（新方案的决胜点）✅ **已完成**——最小外壳 + 冻结 exe，6 项全绿，
   基线 Chromium 140.0.7339.249。**M3 主体**（外壳分叉 + cookie 桥 + 真实采集）：0.5 天。
 - **M4** builder 出包 + portable zip：1 天。
@@ -422,9 +444,10 @@ r2 重置过一次状态，此后边跑边记（下列"已完成"均指 2026-09-
 
 **下一步**：**可行性问题已经问完了**——M1（内核活着）、M2a（东西写哪）、
 M3-0（冻结 Playwright 接管 Electron 浏览器）三格全绿，r2 的浏览器决策成立；
-M2b（`save_dir` 改跟数据根）也已按"存储格式不动、只在文件系统边界锚定"落地。
-按 §5 顺序，接下来是 **M2c**（外壳算根 + 可写性回落，纯外壳侧），
-然后 **M3 主体 → M4 出包 → M5 发布**。
+M2b（`save_dir` 改跟数据根）已按"存储格式不动、只在文件系统边界锚定"落地，
+M2c（外壳算根）判定侧也已落地——数据根由 `PORTABLE` 标记决定，而不是看可写性。
+按 §5 顺序，接下来是 **M3 主体**（打包态外壳分叉 + cookie 桥 + 真实采集），
+然后 **M4 出包**（NSIS + portable zip，出包时放/撤标记）→ **M5 发布**。
 
 ## 11. 旧方案（r1）实测留档
 

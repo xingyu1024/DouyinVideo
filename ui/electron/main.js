@@ -43,6 +43,7 @@ const path = require("node:path");
 const fs = require("node:fs");
 
 const { guardWebContents } = require("./security");
+const { resolveDataRoot } = require("./data-root");
 
 // ---------------------------------------------------------------- 路径与工具
 
@@ -69,6 +70,7 @@ let kernel = null;          // 子进程句柄
 let browserView = null;     // 内嵌浏览器视图
 let apiBase = "";
 let viewVisible = true;
+let dataRootInfo = null;    // 数据根判定结果（bootstrap 里算一次，之后不再变）
 
 function log(...args) {
   const stamp = new Date().toTimeString().slice(0, 8);
@@ -159,8 +161,13 @@ function startKernel(cdpPort) {
   }
   spawnEnv.NO_PROXY = "*";
   spawnEnv.no_proxy = "*";
+  // 数据根由外壳判定（data-root.js / 设计稿 M2c），内核只认这一个变量。
+  // 开发态 root 是空串，不注入 —— 内核自己按仓库根解析，行为与改造前一致。
+  if (dataRootInfo && dataRootInfo.root) spawnEnv.DY_DATA_ROOT = dataRootInfo.root;
   const child = spawn(python, args, {
-    cwd: projectRoot,
+    // 打包态 projectRoot 落在只读 bundle 里，直接把数据根当工作目录；
+    // 写入侧本来就不依赖 CWD（M2b），这里只是顺手去掉一个坑。
+    cwd: (dataRootInfo && dataRootInfo.root) || projectRoot,
     env: spawnEnv,
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
@@ -600,6 +607,20 @@ async function bootstrap() {
   app.commandLine.appendSwitch("remote-debugging-port", String(cdpPort));
   app.commandLine.appendSwitch("remote-allow-origins", "*");
 
+  // 数据根判定必须排在 ready 之前：`app.setPath('userData')` 过了这个点就失效，
+  // 而 Electron 自己的缓存、Cookie 分区（persist:douyin 的登录态就在里面）
+  // 全部从 userData 派生。判一次定终身，同一次运行内不许变。
+  dataRootInfo = resolveDataRoot({
+    isPackaged: app.isPackaged,
+    exeDir: path.dirname(app.getPath("exe")),
+    userDataDir: app.getPath("userData"),
+  });
+  if (dataRootInfo.root) {
+    fs.mkdirSync(dataRootInfo.root, { recursive: true });
+    app.setPath("userData", dataRootInfo.root);
+  }
+  log("数据根：", dataRootInfo.why);
+
   await app.whenReady();
 
   let info;
@@ -607,6 +628,11 @@ async function bootstrap() {
     info = await startKernel(cdpPort);
     kernelToken = info.token;
     log("内核就绪：", info.apiBase);
+    // 判定结果进内核的统一日志（排查时只看一处），回落那一档要标成 warn
+    kernelNote(
+      `数据根（外壳判定，${dataRootInfo.source}）：${dataRootInfo.why}`,
+      dataRootInfo.warn ? "warn" : "info"
+    );
   } catch (error) {
     log("内核启动失败：", error.message);
     await dialog.showErrorBox("无法启动内核", error.message);

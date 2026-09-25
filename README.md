@@ -87,7 +87,7 @@ unset ELECTRON_RUN_AS_NODE          # Git Bash
 
 ## 测试
 
-16 个套件、共 **758 项**，全部离线可跑（下载 / 服务端测试起本地 HTTP，e2e 真起 Electron）：
+17 个套件、共 **795 项**，全部离线可跑（下载 / 服务端测试起本地 HTTP，e2e 真起 Electron）：
 
 ```bash
 python tools/test_storage.py         #  77   配置库
@@ -102,6 +102,7 @@ python tools/test_cli.py             #  11   命令行参数拼装
 python tools/test_logging.py         #  29   日志系统
 python tools/test_paths.py           #  17   路径锚点：APP_ROOT / DATA_ROOT 各形态
 python tools/test_save_root.py       #  30   保存根锚定：产物进数据根而不是 CWD，落库仍是相对串
+python tools/test_data_root.py       #  37   外壳数据根判定：PORTABLE 标记决定四种走法（要 node）
 python tools/test_browser.py         #  23   浏览器适配器：三级回退选哪个 + 日志怎么报
 python tools/test_protocol_guard.py  #  13   架构边界：core 不许依赖 adapters
 python tools/test_ui_style.py        #  19   样式守卫：禁色值字面量 / 对比度
