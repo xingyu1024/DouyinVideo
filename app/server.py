@@ -101,6 +101,8 @@ MODE_LABELS: Dict[str, str] = {
     # 两个"批量"是两张表：batch 读 download_list（命令行手加的待办地址），
     # authors 读 author（界面「主页清单」里已建档的主播）。
     "authors": "主页批量",
+    # author 不下载任何东西：开一次页面认出身份就收工，作品留到以后采
+    "author": "加入主页清单",
 }
 
 
@@ -559,6 +561,8 @@ class ApiApp:
             if mode == "authors":
                 # 主页批量没有"当前链接"的概念，整批自己从 author 表取地址
                 return service.download_authors()
+            if mode == "author":
+                return service.register_author(url or None)
             return service.download_batch()
 
         return self.runner.submit(mode, MODE_LABELS[mode], runner)

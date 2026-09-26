@@ -160,6 +160,22 @@ def extra_scenes(page: Any, out_dir: Path) -> List[str]:
         except Exception:  # noqa: BLE001
             page.keyboard.press("Escape")
 
+    # 加入主播弹窗：一个链接框 + 识别结果。填上主页链接才截——空框时「加入」是禁用的，
+    # 看不出这条链路的样子（识别出的类型和可点状态都在这张图里）。
+    def add_dialog() -> None:
+        page.locator('[data-test="authors-add"]').first.click()
+        page.wait_for_selector('[data-test="author-add-ok"]', timeout=5000)
+        page.locator('[data-test="author-add-url"] input').fill(
+            "https://www.douyin.com/user/MS4wLjABAAAAprobe")
+        page.wait_for_timeout(420)
+
+    if scene(page, out_dir, "dialog-add", "加入弹窗", add_dialog):
+        try:
+            page.locator('[data-test="author-add-cancel"]').first.click()
+            page.wait_for_timeout(420)
+        except Exception:  # noqa: BLE001
+            page.keyboard.press("Escape")
+
     # 下载记录：作品明细标签（默认停在任务历史，明细那张表从没被看过）
     def record_items() -> None:
         go("records")

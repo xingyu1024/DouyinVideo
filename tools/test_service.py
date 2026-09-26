@@ -707,6 +707,78 @@ def test_run_summary() -> None:
         service.db.close()
 
 
+def new_author_front(sec_uid: str = "MS4wLjABAAAA_new",
+                     nickname: str = "新主播") -> Dict[str, Any]:
+    """带作品数的主页 SSR：只建档这条路要认出身份 + 总数。"""
+    return {"user": {"user": {"nickname": nickname, "sec_uid": sec_uid,
+                              "avatar300Url": "//p.example.com/a.jpeg",
+                              "aweme_count": 37}}}
+
+
+def test_register_author() -> None:
+    print("\n[16] 只加入主页清单：建了档，但一条作品都不采")
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+        url = "https://www.douyin.com/user/MS4wLjABAAAA_new"
+        # payloads 里特意放一个作品：走了采集循环就会被下下来，正好用来证明没走
+        browser = FakeBrowser(front_data=new_author_front(),
+                              payloads=[payload([video_aweme("8001", "不该被下的作品")])])
+        fetcher = FakeFetcher()
+        service = make_service(tmp, browser, fetcher)
+        db = service.db
+
+        service.register_author(url)
+        record = db.get_author_by_sec_uid("MS4wLjABAAAA_new")
+
+        check("认出主播并建档", bool(record) and record["nickname"] == "新主播", str(record))
+        check("主页链接存进档案", bool(record) and record["homepage_url"] == url,
+              str(record and record["homepage_url"]))
+        check("作品数从首页取到", bool(record) and record["total_works"] == 37,
+              str(record and record["total_works"]))
+        check("新档案默认启用，之后「采集全部」会带上", bool(record) and record["enabled"] == 1,
+              str(record and record["enabled"]))
+        check("没滚动、没向接口要过作品数据",
+              not browser.listened and browser.scrolls == 0,
+              f"{browser.listened} / scrolls={browser.scrolls}")
+        check("一个文件都不下（头像也不算）", not fetcher.jobs, str(fetcher.jobs))
+        check("本次确实没有已下载数", bool(record) and record["downloaded_count"] == 0,
+              str(record and record["downloaded_count"]))
+        runs = db.get_task_runs(limit=5)
+        check("任务历史记的是 author", bool(runs) and runs[0]["task_type"] == "author",
+              str(runs[:1]))
+        check("任务历史算已完成", bool(runs) and runs[0]["status"] == "completed",
+              str(runs[:1]))
+
+        service.register_author(url)
+        rows = db.get_authors(only_enabled=False)
+        check("重复加入只改档案，不多出一行", len(rows) == 1, str(len(rows)))
+        check("重复加入不算失败", service.last_error is None, str(service.last_error))
+        check("重复加入仍然不下东西", not fetcher.jobs, str(fetcher.jobs))
+        service.close()
+        service.db.close()
+
+
+def test_register_author_failure() -> None:
+    print("\n[17] 只加入清单：认不出主播时的行为")
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+        url = "https://www.douyin.com/user/MS4wLjABAAAA_ghost"
+        browser = FakeBrowser(front_data={"_error": "用户不存在"}, payloads=[])
+        fetcher = FakeFetcher()
+        service = make_service(tmp, browser, fetcher)
+
+        service.register_author(url)
+
+        check("报错留痕", service.last_error == "用户不存在", str(service.last_error))
+        check("认不出就不建档", not service.db.get_authors(only_enabled=False),
+              str(service.db.get_authors(only_enabled=False)))
+        check("没下载", not fetcher.jobs, str(fetcher.jobs))
+        check("认不出主播时不写任务历史（与主页任务同一口径）",
+              not service.db.get_task_runs(limit=5), str(service.db.get_task_runs(limit=5)))
+        service.close()
+        service.db.close()
+
+
 def main() -> int:
     test_home()
     test_share_text()
@@ -724,6 +796,8 @@ def main() -> int:
     test_collect_authors_partial_failure()
     test_collect_authors_cancel()
     test_run_summary()
+    test_register_author()
+    test_register_author_failure()
     print("\n" + "=" * 60)
     print(f"结果：通过 {PASSED}，失败 {FAILED}")
     print("=" * 60)

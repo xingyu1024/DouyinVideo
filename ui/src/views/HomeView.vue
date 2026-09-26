@@ -4,9 +4,11 @@
  *
  * 用户对它的要求是字面意义的极简：**除输入框与开始按钮外不允许有任何元素**。
  * 因此这里没有欢迎语、没有 logo、没有统计、也没有常驻的内嵌浏览器。
- * 唯一的两处"破例"是用户后来确认过的：
+ * 唯一的几处"破例"是用户后来确认过的：
  *   ① 一行识别结果（粘贴后才出现，告诉你这一按会下什么）；
- *   ② 一行"最近下载"（折叠式，默认 1 条）—— 填空白 + 给"程序在工作"的安全感。
+ *   ② 一行"最近下载"（折叠式，默认 1 条）—— 填空白 + 给"程序在工作"的安全感；
+ *   ③ 「只加入清单」（2026-09-26 用户点名要）——只在认出是主播主页时出现，
+ *      把建档和采集拆开：先攒进主页清单，作品留着以后统一采。
  *
  * 「我的喜欢 / 我的收藏」两个免链接入口已于 2026-09-25 按用户要求撤掉：
  * 这两个功能暂时不做，摆在首屏反而是噪音。模式相关代码（KIND_MODE）没删，
@@ -70,6 +72,16 @@ function openRecent(row) {
 
 const canStart = computed(() => url.value.trim().length > 0 && !busy.value);
 const actionText = computed(() => info.value?.action || "开始下载");
+
+/* 「只加入清单」：认出来是主播主页才给这个按钮（短链要等异步展开完才认得出来）。
+   它是任务不是写库——内核也得开一次页面才知道昵称，所以同样受任务槽约束。 */
+const canRegister = computed(() => !busy.value && info.value?.ok
+  && info.value?.kind === "home");
+
+async function registerOnly() {
+  if (!canRegister.value) return;
+  await run("author", info.value.url);
+}
 
 /** 输入即识别：先用本地规则给即时反馈，短链再异步让内核展开一次。 */
 function onInput() {
@@ -192,6 +204,12 @@ onBeforeUnmount(() => clearTimeout(timer));
           data-test="home-start" @click="start"
         >
           {{ actionText }}
+        </n-button>
+        <n-button
+          v-if="canRegister" size="large" quaternary
+          data-test="home-register" @click="registerOnly"
+        >
+          只加入清单
         </n-button>
       </div>
 

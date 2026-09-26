@@ -12,6 +12,8 @@
  *
  * 两个采集入口都是「起任务」，不是「改数据」：内核的任务槽是忙则拒绝的串行单槽，
  * 所以采集全部走 mode=authors 让内核自己排队跑完整批，界面绝不用连发 N 次请求。
+ * 第三个入口「加入主播」同样是任务（mode=author）：它也要开一次页面才能认出昵称与
+ * sec_uid，只是认出身份就收工、不碰作品——所以它一样得排队。
  */
 import { computed, h, onMounted, ref } from "vue";
 import {
@@ -23,6 +25,7 @@ import {
   NTooltip,
 } from "naive-ui";
 import AppIcon from "../components/AppIcon.vue";
+import AuthorAddDialog from "../components/AuthorAddDialog.vue";
 import AuthorEditDialog from "../components/AuthorEditDialog.vue";
 import {
   AUTHOR_SORTS,
@@ -41,6 +44,7 @@ import {
 
 const editing = ref(null);
 const showEdit = ref(false);
+const showAdd = ref(false);
 const keyword = ref(data.authors.keyword);
 let searchTimer = null;
 
@@ -290,6 +294,12 @@ onMounted(() => {
 
       <div class="flex items-center gap-2">
         <n-button
+          size="small" data-test="authors-add" @click="showAdd = true"
+        >
+          <template #icon><AppIcon name="list" :size="14" /></template>
+          加入主播
+        </n-button>
+        <n-button
           size="small" type="primary" ghost :disabled="collectAllDisabled"
           data-test="authors-collect-all" @click="collectAll"
         >
@@ -350,7 +360,7 @@ onMounted(() => {
           <div class="empty-state" data-test="authors-empty">
             <div class="empty-icon"><AppIcon name="folder" :size="32" /></div>
             <div class="empty-title">还没有主页档案</div>
-            <div class="empty-desc">去主页粘贴主播链接，采集后会出现在这里</div>
+            <div class="empty-desc">去主页粘贴主播链接，采集或「只加入清单」后会出现在这里</div>
           </div>
         </template>
       </n-data-table>
@@ -368,6 +378,7 @@ onMounted(() => {
     </div>
 
     <AuthorEditDialog v-model:show="showEdit" :record="editing" />
+    <AuthorAddDialog v-model:show="showAdd" />
   </div>
 </template>
 

@@ -102,6 +102,10 @@ class FakeService:
         self.calls.append("authors")
         return FakeResult()
 
+    def register_author(self, url=None):
+        self.calls.append(("author", url))
+        return FakeResult()
+
 
 # ---------------- 场景 ----------------
 
@@ -274,6 +278,17 @@ def scenario_task_and_events(client: Client, app: ApiApp) -> None:
 
     status, data = client.request("POST", "/api/tasks", {"mode": "不存在的模式"})
     check("未知模式被拒绝", data.get("ok") is False, str(data)[:160])
+
+    # 「只加入清单」走的是同一条任务通道：它也要开一次页面认身份，不能并发
+    status, data = client.request("POST", "/api/tasks",
+                                  {"mode": "author", "url": "https://v.douyin.com/abc/"})
+    check("只建档模式被受理", status == 200 and data.get("ok") is True, str(data)[:160])
+    deadline = time.time() + 5
+    while time.time() < deadline and app.runner.busy:
+        time.sleep(0.1)
+    check("author 模式带着链接路由到 register_author",
+          ("author", "https://v.douyin.com/abc/") in app.service.calls,
+          str(app.service.calls)[:200])
 
 
 def scenario_misc(client: Client, app: ApiApp) -> None:

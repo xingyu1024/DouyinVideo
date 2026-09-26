@@ -344,6 +344,22 @@ def check_interface(desktop: "Desktop") -> None:
         check("主页没有常驻的内嵌浏览器面板",
               page.locator('[data-test="browser-dock"]').count() == 0)
 
+        # 2026-09-26 用户点名要的第三处破例：认出是主播主页时多一个「只加入清单」。
+        # 只验它在不在，绝不点下去 —— 点了就是真的开浏览器去建档。
+        # 注意锚点在 n-input 的外层 div 上，fill 必须打到里面的 input。
+        home_input = page.locator('[data-test="home-url"] input')
+        home_input.click()
+        home_input.fill("https://www.douyin.com/user/MS4wLjABAAAAprobe")
+        page.wait_for_timeout(400)
+        check("粘到主播主页链接时给出「只加入清单」入口",
+              page.locator('[data-test="home-register"]').count() == 1)
+        home_input.fill("https://www.douyin.com/video/7000000000000000000")
+        page.wait_for_timeout(400)
+        check("作品链接不给「只加入清单」（它不是一位主播）",
+              page.locator('[data-test="home-register"]').count() == 0)
+        home_input.fill("")
+        page.wait_for_timeout(300)
+
         # ---- 标题栏：无边框窗口的拖拽区
         check("标题栏是自绘的、标了拖拽区",
               page.eval_on_selector(
@@ -393,6 +409,25 @@ def check_interface(desktop: "Desktop") -> None:
         # 点了就是真的联网采集，测试会把用户的清单当靶子跑一遍。
         check("清单页有「采集全部」入口",
               page.locator('[data-test="authors-collect-all"]').count() == 1)
+        # 「加入主播」只验弹窗开得住、关得掉：按到「加入清单」才是真的起任务
+        check("清单页有「加入主播」入口（只建档、不采集）",
+              page.locator('[data-test="authors-add"]').count() == 1)
+        page.locator('[data-test="authors-add"]').first.click()
+        page.wait_for_selector('[data-test="author-add-ok"]', timeout=6000)
+        page.wait_for_timeout(400)
+        check("加入弹窗没填链接时不给提交",
+              page.eval_on_selector('[data-test="author-add-ok"]', "el => el.disabled")
+              is True)
+        page.locator('[data-test="author-add-url"] input').fill(
+            "https://www.douyin.com/video/7000000000000000000")
+        page.wait_for_timeout(300)
+        check("作品链接在加入弹窗里同样不给提交",
+              page.eval_on_selector('[data-test="author-add-ok"]', "el => el.disabled")
+              is True)
+        page.locator('[data-test="author-add-cancel"]').first.click()
+        page.wait_for_timeout(420)
+        check("加入弹窗关得掉",
+              page.locator('[data-test="author-add-cancel"]').count() == 0)
         row_count = page.locator('[data-test="row-id"]').count()
         if row_count:
             check("每一行都有单独的采集按钮",

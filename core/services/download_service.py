@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-下载服务：主页 / 喜欢 / 合集 / 收藏 / 批量 五个用例。
+下载服务：主页 / 喜欢 / 合集 / 收藏 / 单条 / 批量 / 主页批量，外加只建档不采集的「加入主页清单」。
 
 与旧实现（demo.py）的行为对照：
 - 监听的接口路径、目录结构、命名模板、快速下载与只下载主页的判断都保持不变；
@@ -427,6 +427,60 @@ class DownloadService:
                 self.apply_settings()
 
         self._finish(True, "主页批量")
+        return self.stats
+
+    # ---------- 只建档、不采集 ----------
+
+    def register_author(self, url: Optional[str] = None) -> TaskStats:
+        """把主播加进主页清单：认出身份就收工，不滚作品、不下一个文件。
+
+        识别路径与 `download_home` 同源（打开页面 → 读 SSR → 建档），省掉的是建档
+        之后的采集循环与下载。为什么浏览器省不掉：昵称与 sec_uid 只活在页面的
+        RENDER_DATA 里，`/user/<sec_uid>` 地址本身不含昵称，而没有昵称就推不出
+        目录名（`upsert_author` 也会直接拒建）。
+        """
+        self.apply_settings()
+        target = self._resolve_url(url, "请输入主页链接（可直接粘贴整段分享文案）：")
+        self.ctx.state("starting", f"加入主页清单：{target}")
+        self.last_error = None
+        self.browser.ensure_ready()
+        self.browser.goto(target)
+        time.sleep(2)
+        self.browser.refresh_cookies()
+
+        data = self.browser.front_page_data() or {}
+        author = None if data.get("_error") else AuthorInfo.from_front_page(
+            data, fallback_sec_uid=extract_sec_uid(target))
+        if author is None:
+            # 与 _author_task 一样：这种早退没写任务历史，只留日志与档案错误标记
+            self.last_error = data.get("_error") or "首页数据解析失败"
+            self._mark_author_error(target, self.last_error)
+            self.ctx.log(f"没能认出这位主播：{self.last_error}", "error")
+            self._finish(False, "加入主页清单")
+            return self.stats
+
+        known = bool(self.db.get_author_by_sec_uid(author.sec_uid))
+        record = self._sync_author(author, target)
+        self.last_author_record = record
+        if not record:
+            self.last_error = "主播信息不完整，未建档"
+            self.ctx.log(f"{self.last_error}（缺昵称或 sec_uid）", "error")
+            self._finish(False, "加入主页清单")
+            return self.stats
+
+        display = record.get("nickname") or author.safe_name
+        works = int(record.get("total_works") or 0)
+        if known:
+            self.ctx.log(f"「{display}」已经在清单里，档案已更新；本次没有采集作品", "info")
+        else:
+            self.ctx.log(
+                f"已加入主页清单：{display}"
+                + (f"（共 {works} 条作品）" if works else "")
+                + "——还没采集，要下载请点「采集这一位」或「采集全部」",
+                "info",
+            )
+        self._begin_task_run("author", target, display)
+        self._finish(True, "加入主页清单")
         return self.stats
 
     # ---------- 通用作者任务 ----------

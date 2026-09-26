@@ -55,6 +55,7 @@ const PAGE_SIZES = [
 const TYPE_LABELS = {
   home: "主页作品", like: "喜欢作品", my_like: "我的喜欢", favorite: "我的收藏",
   collection: "作品合集", single: "单条作品", batch: "清单批量",
+  authors: "主页批量", author: "加入主页清单",
 };
 
 const STATUS_META = {
