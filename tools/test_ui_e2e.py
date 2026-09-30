@@ -642,6 +642,44 @@ def check_interface(desktop: "Desktop") -> None:
         else:
             print("  [跳过] 清单里没有数据，跳过采集入口的请求验证")
 
+        # ---- 建档那趟不许出现任务条（2026-09-30 用户两次反馈，第二次是"框也别画"）。
+        #      只能桩出来：真点一次就是联网开页面往清单里塞一个真人，而这一趟
+        #      一个文件都不下，连下载目录都没得验。桩成"提交成功"就够——
+        #      running / mode 是界面自己在 startTask 里填的（stores/task.js）。
+        switch(page, "home")
+        page.wait_for_timeout(400)
+        probe_home = "https://www.douyin.com/user/MS4wLjABAAAAprobe"
+
+        def accepted(route):
+            route.fulfill(status=200, content_type="application/json",
+                          body=json.dumps({"ok": True, "label": "任务", "task_id": 0}))
+
+        page.route(re.compile(r"/api/tasks$"), accepted)
+        try:
+            home_input.fill(probe_home)
+            page.wait_for_timeout(400)
+            page.locator('[data-test="home-register"]').click()
+            page.wait_for_timeout(600)
+            check("建档那趟整条任务条都不出现（没东西可数就别画框）",
+                  page.locator('[data-test="taskbar"]').count() == 0)
+
+            # 反面对照：同一个桩下采集任务必须把条子画出来，
+            # 否则上一条是白过的——mode 判错成"永远没条子"也照样绿。
+            page.locator('[data-test="home-url"] input').fill("")
+            page.wait_for_timeout(200)
+            home_input.fill(probe_home)
+            page.wait_for_timeout(400)
+            page.locator('[data-test="home-start"]').click()
+            page.wait_for_timeout(600)
+            check("采集那趟照常画任务条（对照）",
+                  page.locator('[data-test="taskbar"]').count() == 1)
+        finally:
+            page.unroute(re.compile(r"/api/tasks$"))
+            # 桩出来的 running 没人来收尾，重载把 store 归零，
+            # 别带着"永远在运行"的假状态去跑后面的检查（SSE 不断，不能用 networkidle）
+            page.reload(wait_until="domcontentloaded")
+            page.wait_for_timeout(2000)
+
         switch(page, "home")
         check("界面没有控制台报错", not errors, "; ".join(errors[:3])[:300])
     except Exception as exc:  # noqa: BLE001
