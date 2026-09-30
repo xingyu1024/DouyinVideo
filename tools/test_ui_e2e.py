@@ -479,8 +479,9 @@ def check_interface(desktop: "Desktop") -> None:
               or page.locator("text=还没有任务记录").count() >= 1)
         page.locator('[data-test="record-tabs"] .n-tabs-tab').nth(1).click()
         page.wait_for_timeout(520)
-        check("作品记录有清空入口",
-              page.locator('[data-test="records-clear"]').count() == 1)
+        check("作品记录有清空入口（无记录时为空态提示）",
+              page.locator('[data-test="records-clear"]').count() == 1
+              or page.locator("text=还没有作品记录").count() >= 1)
         record_heads = page.eval_on_selector_all(
             '[data-test="records-table"] th',
             "els => els.map(e => e.innerText.trim())",

@@ -87,7 +87,9 @@ unset ELECTRON_RUN_AS_NODE          # Git Bash
 
 ## 测试
 
-20 个套件、共 **1035 项**，全部离线可跑（下载 / 服务端测试起本地 HTTP，e2e 真起 Electron）：
+20 个套件、共 **1021 项**，全部离线可跑（下载 / 服务端测试起本地 HTTP，e2e 真起 Electron）。
+下面两个套件的十几项读 `config/config.db` 里的真实数据（行内采集按钮、修改弹窗、最近下载、
+记录路径能不能还原），空库时它们跳过而不是失败——库里有主播和下载记录时是 1036 项：
 
 ```bash
 python tools/test_storage.py         #  77   配置库
@@ -97,11 +99,11 @@ python tools/test_downloader.py      #  38   多线程下载（起本地 HTTP �
 python tools/test_service.py         #  78   采集模式编排（假浏览器，含主页批量 / 只加入清单 / 短链入口）
 python tools/test_record.py          #  49   数据层去重、任务历史与发布时间
 python tools/test_author.py          #  95   主页档案与改名
-python tools/test_server.py          # 167   内核 REST 接口
+python tools/test_server.py          # 168   内核 REST 接口
 python tools/test_cli.py             #  11   命令行参数拼装
 python tools/test_logging.py         #  29   日志系统
 python tools/test_paths.py           #  17   路径锚点：APP_ROOT / DATA_ROOT 各形态
-python tools/test_save_root.py       #  30   保存根锚定：产物进数据根而不是 CWD，落库仍是相对串
+python tools/test_save_root.py       #  28   保存根锚定：产物进数据根而不是 CWD，落库仍是相对串（有记录时 30）
 python tools/test_data_root.py       #  37   外壳数据根判定：PORTABLE 标记决定四种走法（要 node）
 python tools/test_kernel_launch.py   #  32   内核启动计划：源码态/打包态分叉怎么拼 argv（要 node）
 python tools/test_browser.py         #  34   浏览器适配器：三级回退选哪个 + 冻结态缺接管目标怎么报错
@@ -109,7 +111,7 @@ python tools/test_packaging.py       #  45   出包契约：builder 配置/脚�
 python tools/test_protocol_guard.py  #  13   架构边界：core 不许依赖 adapters
 python tools/test_updater.py         #  80   自动更新：形态分档 + 版本比较 + 有无更新源（要 node）
 python tools/test_ui_style.py        #  19   样式守卫：禁色值字面量 / 对比度
-python tools/test_ui_e2e.py          #  97   界面端到端（真起 Electron）
+python tools/test_ui_e2e.py          #  84   界面端到端（真起 Electron；清单/记录有数据时 97）
 ```
 
 改界面后按固定四步验证：

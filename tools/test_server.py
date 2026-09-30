@@ -289,6 +289,12 @@ def scenario_task_and_events(client: Client, app: ApiApp) -> None:
     check("author 模式带着链接路由到 register_author",
           ("author", "https://v.douyin.com/abc/") in app.service.calls,
           str(app.service.calls)[:200])
+    # 界面靠 task begin 的 name 认出「这趟没有文件可数」，把进度条换成一行字；
+    # 这个键名丢了不会报错，只会在建档时又冒出那根 0% 的条子。
+    begins = [e for e in app.bus.recent()
+              if e.get("kind") == "task" and e.get("phase") == "begin"
+              and e.get("name") == "author"]
+    check("建档趟的 begin 事件带着 name=author", bool(begins), str(begins[-1:])[:200])
 
 
 def scenario_misc(client: Client, app: ApiApp) -> None:

@@ -22,6 +22,7 @@ const KINDS = ["log", "state", "progress", "step", "stats", "download", "task", 
 export const task = reactive({
   running: false,
   label: "",
+  mode: "",
   elapsed: 0,
   state: "idle",
   detail: "",
@@ -152,6 +153,8 @@ function handleEvent(kind, payload) {
       startedAt = Date.now();
       task.running = true;
       task.label = payload.label || task.label;
+      // name 就是 mode：界面靠它认出「这趟不会有文件可数」，见 barsHidden
+      task.mode = payload.name || task.mode;
       task.elapsed = 0;
       task.stats = {};
       task.slots = {};
@@ -216,6 +219,7 @@ export async function startTask(mode, url = "") {
   // 归零交给 task begin 事件（见 applyEvent），它跟进度事件同一条流，顺序有保证。
   task.running = true;
   task.label = result.label || "";
+  task.mode = mode;
   task.elapsed = 0;
   startedAt = Date.now();
   return result;
@@ -359,6 +363,15 @@ export const tasksRunning = computed(() => task.running);
 export const batchRow = computed(
   () => task.running && (task.progress.total || 0) > 1
 );
+
+/**
+ * 任务条要不要干脆不画条子。
+ *
+ * 「加入主页清单」只开一次页面认身份，一个文件都不下：既没有"第几个"可数，
+ * 也没有能算的百分比，画出来就是一根永远 0% 的动画条，看着像卡住了。
+ * 这种趟次只留一行状态文字（停止按钮照旧，页面打不开时还得靠它）。
+ */
+export const barsHidden = computed(() => task.mode === "author");
 
 /**
  * 是否已登录。
