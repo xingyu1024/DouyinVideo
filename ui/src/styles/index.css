@@ -182,3 +182,26 @@
 .page-fade-leave-to {
   opacity: 0;
 }
+
+/* -------------------------------------------------- 表格固定列：底色必须不透明
+   n-data-table 的固定列是 position:sticky 盖在旁边那列上的（naive 给它 z-index:1）。
+   行一悬浮，naive 把行高亮直接写进 td 的 background-color，而我们的 --bg-hover 是
+   半透明的（6% 白）——底下那列的字就"印"到操作列上了（2026-09-30 用户报：作品记录
+   悬浮操作列会露出被压住的下载时间）。
+   所以把「行状态色」从 background-color 挪到 background-image 这一层，由 --row-tint
+   供色（各视图的斑马纹、hover 都只设这个变量，别再写 background）；固定列自己声明
+   不透明的 surface 打底。叠加结果跟别的格子一样，但底下再也透不上来。
+   必须 !important：naive 的样式是运行时注入的无分层样式，排在所有 @layer 之后
+   （见本文件开头那条说明），普通声明抢不过它。 */
+.n-data-table .n-data-table-td {
+  background-image: linear-gradient(var(--row-tint, transparent),
+                                    var(--row-tint, transparent));
+}
+.n-data-table .n-data-table-td--fixed-left,
+.n-data-table .n-data-table-td--fixed-right {
+  background-color: var(--bg-surface) !important;
+}
+.n-data-table .n-data-table-tr:hover > .n-data-table-td--fixed-left,
+.n-data-table .n-data-table-tr:hover > .n-data-table-td--fixed-right {
+  --row-tint: var(--bg-hover);
+}

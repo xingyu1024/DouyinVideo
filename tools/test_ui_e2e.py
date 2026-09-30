@@ -308,6 +308,29 @@ RECENT_LIST_JS = """
 }
 """
 
+# 表格右侧固定列（sticky）在悬浮时的底色与横向溢出。
+# 固定列盖在旁边那列上面，底色一旦是半透明的，底下那列的字就会"印"到按钮上。
+FIXED_COL_JS = """
+(sel) => {
+  const table = document.querySelector(sel);
+  if (!table) return { error: 'no table' };
+  const track = table.querySelector('.n-scrollbar');
+  const row = [...table.querySelectorAll('tbody tr')][1]
+    || table.querySelector('tbody tr');
+  const cell = row && row.querySelector('.n-data-table-td--fixed-right');
+  if (!cell) return { error: 'no fixed cell' };
+  const bg = getComputedStyle(cell).backgroundColor;
+  const m = /rgba?\\(([^)]*)\\)/.exec(bg);
+  const parts = m ? m[1].split(',').map((s) => parseFloat(s)) : [];
+  return {
+    bg,
+    opaque: parts.length < 4 || parts[3] >= 0.999,
+    overflow: track ? track.scrollWidth - track.clientWidth : -1,
+    client: track ? track.clientWidth : 0,
+  };
+}
+"""
+
 
 def check_interface(desktop: "Desktop") -> None:
     print("\n【5】界面渲染（CDP 探针）")
@@ -499,6 +522,23 @@ def check_interface(desktop: "Desktop") -> None:
         check("作品记录表格包在卡片里、内容不越出卡片", fit.get("fits") is True, str(fit))
         check("作品记录卡片不越出页面", fit.get("cardInPage") is True, str(fit))
         check("记录页不产生整页滚动", (fit.get("pageOverflow") or 0) <= 1, str(fit))
+        # 2026-09-30 用户报：鼠标悬浮操作列时，被压在底下的「下载时间」透了出来。
+        # 固定列是 sticky 盖在邻居上面的，底色必须不透明；列宽也不能超出可视区，
+        # 否则窗口一窄就真有一列被压住。静止与悬浮两种状态各测一次。
+        if row_delete:
+            idle_col = page.evaluate(FIXED_COL_JS, '[data-test="records-table"]') or {}
+            page.locator('[data-test="records-table"] tbody tr').nth(1).locator(
+                '[data-test="record-delete"]').first.hover()
+            page.wait_for_timeout(320)
+            hover_col = page.evaluate(FIXED_COL_JS, '[data-test="records-table"]') or {}
+            check("作品记录的操作列底色不透明（悬浮时也不许透出底下那列）",
+                  idle_col.get("opaque") is True and hover_col.get("opaque") is True,
+                  f"静止 {idle_col} / 悬浮 {hover_col}")
+            check("作品记录在默认窗口下不必横向滚动（列宽没超出可视区）",
+                  (hover_col.get("overflow") or 0) <= 1,
+                  f"溢出 {hover_col.get('overflow')}px / 可视 {hover_col.get('client')}px")
+        else:
+            print("  [跳过] 作品记录没有数据，跳过固定列底色与横向溢出的检查")
         page.locator('[data-test="record-tabs"] .n-tabs-tab').nth(0).click()
         page.wait_for_timeout(420)
 

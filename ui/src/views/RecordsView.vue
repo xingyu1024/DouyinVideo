@@ -223,33 +223,36 @@ const runColumns = [
   },
 ];
 
+/* 列宽合计要容得下默认窗口（1320×880 的可视区约 1060）：一超，右侧固定列就会
+   盖住「下载时间」的尾巴，鼠标悬浮时那列文字还会从半透明的固定列底下透出来。
+   宽度按实测内容定：时间列 134、分辨率 64、大小 43、主播 70，余量给标题换行。 */
 const recordColumns = [
-  { title: "标题", key: "title", minWidth: 200, ellipsis: { tooltip: true } },
-  { title: "主播", key: "author_name", width: 140, ellipsis: { tooltip: true } },
+  { title: "标题", key: "title", minWidth: 180, ellipsis: { tooltip: true } },
+  { title: "主播", key: "author_name", width: 112, ellipsis: { tooltip: true } },
   {
-    title: "类型", key: "media_type", width: 88,
+    title: "类型", key: "media_type", width: 64,
     render: (row) => MEDIA_LABELS[row.media_type] || row.media_type || "—",
   },
-  { title: "状态", key: "status", width: 92, render: statusTag },
+  { title: "状态", key: "status", width: 76, render: statusTag },
   {
-    title: "大小", key: "file_size", width: 96, align: "right",
+    title: "大小", key: "file_size", width: 80, align: "right",
     render: (row) => h("span", { class: "mono t-aux" }, fmt.fmtBytes(row.file_size)),
   },
   {
-    title: "分辨率", key: "width", width: 116, align: "right",
+    title: "分辨率", key: "width", width: 96, align: "right",
     render: (row) => h("span", { class: "mono t-aux" },
       row.width && row.height ? `${row.width}×${row.height}` : "—"),
   },
   {
-    title: "发布时间", key: "published_at", width: 172,
+    title: "发布时间", key: "published_at", width: 160,
     render: (row) => h("span", { class: "mono t-aux t-mute" }, row.published_at || "—"),
   },
   {
-    title: "下载时间", key: "downloaded_at", width: 172,
+    title: "下载时间", key: "downloaded_at", width: 160,
     render: (row) => h("span", { class: "mono t-aux t-mute" }, row.downloaded_at || "—"),
   },
   {
-    title: "操作", key: "actions", width: 140, align: "right", fixed: "right",
+    title: "操作", key: "actions", width: 104, align: "right", fixed: "right",
     render: (row) => {
       const canPreview = row.file_path &&
         ["video", "image", "cover", "avatar", "music"].includes(row.media_type);
@@ -524,11 +527,12 @@ onMounted(() => {
   font-size: var(--fs-aux);
 }
 
-/* —— 任务历史表行 hover + 斑马纹 —— */
-[data-test="runs-table"] .n-data-table-tr:hover td {
-  background: var(--bg-hover) !important;
-}
-[data-test="runs-table"] .n-data-table-tr:nth-child(even) td {
-  background: var(--bg-hover);
+/* —— 任务历史表斑马纹 ——
+   只设 --row-tint，底色交给 styles/index.css 那层 background-image 画：
+   直接写 background 会让右侧固定的操作列在半透明状态下露出底下那列的字。
+   :not(:hover) 是为了让「悬浮」只叠一层色——偶数行悬浮时若还留着条纹，
+   就比奇数行的悬浮态深一档，两种行的反馈会长得不一样。 */
+[data-test="runs-table"] .n-data-table-tr:nth-child(even):not(:hover) td {
+  --row-tint: var(--bg-hover);
 }
 </style>
