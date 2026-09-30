@@ -9,13 +9,13 @@
  * 这一步（这一位的第几个文件）。内核把它们分成 progress / step 两条通道发，
  * 这里才不必在两种粒度里二选一。
  *
- * 一个例外：「加入主页清单」那趟一个文件都不下，两根条子都会停在 0% 上，
- * 看着像卡死。这种趟次换成一行状态文字（见 stores/task.js 的 barsHidden）。
+ * 「加入主页清单」那趟根本不会走到这里——没东西可数，整条都由 AppShell 收起，
+ * 判据在 stores/task.js 的 taskbarHidden。
  */
 import { computed } from "vue";
 import { NButton, NProgress } from "naive-ui";
 import AppIcon from "./AppIcon.vue";
-import { barsHidden, batchRow, cancelTask, fmt, task } from "../api";
+import { batchRow, cancelTask, fmt, task } from "../api";
 
 const emit = defineEmits(["detail"]);
 
@@ -42,11 +42,7 @@ const batchLabel = computed(() => labelOf(task.progress));
 
 <template>
   <div class="taskbar" :class="{ tall: batchRow }" data-test="taskbar">
-    <div v-if="barsHidden" class="bars plain" data-test="taskbar-plain">
-      <AppIcon name="list" :size="13" />
-      <span class="label t-aux" data-test="taskbar-step">{{ stepLabel }}</span>
-    </div>
-    <div v-else class="bars">
+    <div class="bars">
       <template v-if="batchRow">
         <AppIcon name="list" :size="13" class="t-mute" />
         <div class="track">
@@ -71,7 +67,7 @@ const batchLabel = computed(() => labelOf(task.progress));
     </div>
 
     <span class="h-3 w-px bg-line" />
-    <span v-if="!barsHidden" class="mono t-aux t-dim">{{ fmt.fmtSpeed(task.speed) }}</span>
+    <span class="mono t-aux t-dim">{{ fmt.fmtSpeed(task.speed) }}</span>
     <span class="mono t-aux t-dim">{{ fmt.fmtDuration(task.elapsed) }}</span>
 
     <n-button quaternary size="tiny" @click="emit('detail')">详情</n-button>
@@ -103,10 +99,6 @@ const batchLabel = computed(() => labelOf(task.progress));
   align-items: center;
   column-gap: var(--sp-md);
   row-gap: 3px;
-}
-/* 建档那趟没有条子，也不必给百分比留列位。 */
-.bars.plain {
-  grid-template-columns: auto minmax(0, 1fr);
 }
 .track {
   min-width: 0;

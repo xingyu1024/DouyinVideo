@@ -153,7 +153,7 @@ function handleEvent(kind, payload) {
       startedAt = Date.now();
       task.running = true;
       task.label = payload.label || task.label;
-      // name 就是 mode：界面靠它认出「这趟不会有文件可数」，见 barsHidden
+      // name 就是 mode：界面靠它认出「这趟不会有文件可数」，见 taskbarHidden
       task.mode = payload.name || task.mode;
       task.elapsed = 0;
       task.stats = {};
@@ -365,13 +365,14 @@ export const batchRow = computed(
 );
 
 /**
- * 任务条要不要干脆不画条子。
+ * 任务条整条要不要收起来（AppShell 读它，见 §6）。
  *
- * 「加入主页清单」只开一次页面认身份，一个文件都不下：既没有"第几个"可数，
- * 也没有能算的百分比，画出来就是一根永远 0% 的动画条，看着像卡住了。
- * 这种趟次只留一行状态文字（停止按钮照旧，页面打不开时还得靠它）。
+ * 「加入主页清单」只开一次页面认身份，一个文件都不下：条子没有分母可算，
+ * 百分比恒 0，速度恒 0 B/s，那一框里除了"程序是不是卡住了"什么也没说。
+ * 这趟的反馈另有出处——提交时已经弹了通知，页面打不开时浏览器面板会自己弹出来。
+ * 认的是 `task` begin 事件里的 name（就是 mode），不是本地记的按钮。
  */
-export const barsHidden = computed(() => task.mode === "author");
+export const taskbarHidden = computed(() => task.mode === "author");
 
 /**
  * 是否已登录。

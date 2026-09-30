@@ -17,7 +17,7 @@ import AppIcon from "../components/AppIcon.vue";
 import BrowserDock from "../components/BrowserDock.vue";
 import TaskBar from "../components/TaskBar.vue";
 import TaskDetailDrawer from "../components/TaskDetailDrawer.vue";
-import { answerAsk, batchRow, browser, data, hasDesktop, loggedIn, openBrowser, popOverlay, pushOverlay, session, task } from "../api";
+import { answerAsk, batchRow, browser, data, hasDesktop, loggedIn, openBrowser, popOverlay, pushOverlay, session, task, taskbarHidden } from "../api";
 import { parkBrowserView } from "../utils/browser-view";
 
 const router = useRouter();
@@ -92,7 +92,7 @@ function openAccount() {
 // 一旦盖住外壳，标题栏和任务条上的按钮就全被它吃掉：点"任务详情"只会
 // 命中遮罩变成"收起浏览器"，连窗口的最小化/关闭都点不动。
 const dockTop = computed(() => {
-  if (!task.running) return "var(--titlebar-h)";
+  if (!task.running || taskbarHidden.value) return "var(--titlebar-h)";
   // 任务条画几根就多高，停靠面板的顶边得跟着让开（见 TaskBar）
   const bar = batchRow.value ? "--taskbar-h-tall" : "--taskbar-h";
   return `calc(var(--titlebar-h) + var(${bar}))`;
@@ -220,7 +220,7 @@ onMounted(() => {
     </header>
 
     <!-- ---------------------------------------------------------- 全局任务条 -->
-    <TaskBar v-if="task.running" @detail="detailOpen = true" />
+    <TaskBar v-if="task.running && !taskbarHidden" @detail="detailOpen = true" />
 
     <!-- ---------------------------------------------------------- 主体 -->
     <div class="main-row flex min-h-0 flex-1">

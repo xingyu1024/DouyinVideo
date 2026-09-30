@@ -50,7 +50,7 @@ export {
   activeSlots,
   tasksRunning,
   batchRow,
-  barsHidden,
+  taskbarHidden,
   needsLogin,
   loggedIn,
   startTask,
