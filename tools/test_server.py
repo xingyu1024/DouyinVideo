@@ -623,6 +623,7 @@ def scenario_records_runs(client: Client, app: ApiApp) -> None:
             aweme_id=f"PG-REC-{index}", file_path=f"video/x/{index}.mp4",
             file_size=100 + index, title=f"分页样例 {index}",
             author_name="分页测试甲", task_run_id=run_a if index < 5 else run_b,
+            published_at=f"2024-01-{16 - index:02d} 00:00:00",
         )
     baseline_records = db.download_record_count()
     baseline_runs = db.task_run_count()
@@ -639,6 +640,23 @@ def scenario_records_runs(client: Client, app: ApiApp) -> None:
     check("记录两页不重叠",
           {r["id"] for r in page1["rows"]} & {r["id"] for r in page2["rows"]} == set(),
           "第 1、2 页出现了同一条记录")
+
+    # ---- 排序档位：作品记录页按发布时间，主页「最近下载」按下载时间
+    _, by_pub = client.request("GET", "/api/records?page=1&page_size=3&order=published")
+    check("order=published 按发布时间倒序",
+          [r["aweme_id"] for r in by_pub.get("rows", [])]
+          == ["PG-REC-0", "PG-REC-1", "PG-REC-2"], str(by_pub)[:160])
+    check("记录行里带着发布时间",
+          by_pub["rows"][0].get("published_at") == "2024-01-16 00:00:00",
+          str(by_pub["rows"][0])[:160])
+    _, by_dl = client.request("GET", "/api/records?page=1&page_size=3&order=downloaded")
+    check("order=downloaded 与不传排序时一致（最近下载保持老行为）",
+          [r["aweme_id"] for r in by_dl.get("rows", [])]
+          == [r["aweme_id"] for r in page1["rows"]], str(by_dl)[:160])
+    _, junk = client.request("GET", "/api/records?page=1&page_size=3&order=%27DROP")
+    check("脏排序值不报错、回落到默认档",
+          [r["aweme_id"] for r in junk.get("rows", [])]
+          == [r["aweme_id"] for r in page1["rows"]], str(junk)[:160])
 
     # run_id 筛选下的分页：count 只数该任务的作品
     _, filtered = client.request("GET", f"/api/records?page=1&page_size=3&run_id={run_a}")

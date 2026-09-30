@@ -330,6 +330,7 @@ class DownloadJob:
     urls: List[str] = field(default_factory=list)  # 备用地址，首个失败时轮换
     width: int = 0                 # 媒体宽高，写下载记录用（0 = 未知）
     height: int = 0
+    create_time: int = 0           # 作品发布时间（unix 秒），写下载记录用（0 = 未知）
 
     def __post_init__(self) -> None:
         if not self.title:

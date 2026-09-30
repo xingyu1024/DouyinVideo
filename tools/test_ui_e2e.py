@@ -481,6 +481,14 @@ def check_interface(desktop: "Desktop") -> None:
         page.wait_for_timeout(520)
         check("作品记录有清空入口",
               page.locator('[data-test="records-clear"]').count() == 1)
+        record_heads = page.eval_on_selector_all(
+            '[data-test="records-table"] th',
+            "els => els.map(e => e.innerText.trim())",
+        )
+        # 两个时间各一列：作品什么时候发的、什么时候下的，是两件不同的事
+        check("作品记录把「发布时间」与「下载时间」分成两列",
+              "发布时间" in record_heads and "下载时间" in record_heads,
+              str(record_heads))
         # 行内删除按钮：每行操作列都有（有数据才查得到行）
         row_delete = page.locator('[data-test="record-delete"]').count()
         check("作品记录每行有删除按钮",

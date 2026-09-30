@@ -68,7 +68,8 @@ def scenario_create_and_identify():
         check("以 sec_uid 为主键", record["sec_uid"] == "MS4wLjABAAAA_uid1")
         check("昵称入库", record["nickname"] == "一只懒羊羊")
         check("作品总数入库", record["total_works"] == 42, record)
-        check("保留了输入链接", record["homepage_url"].endswith("IeEF0PksEe4/"), record)
+        check("短链不落地，存的是展开后的长链",
+              record["homepage_url"].endswith("MS4wLjABAAAA_uid1"), record)
         check("规范化链接已生成", record["canonical_url"].endswith("MS4wLjABAAAA_uid1"))
         check("两个日期都有值", bool(record["created_at"]) and bool(record["updated_at"]))
         check("档案总数 1", db.author_count() == 1)
@@ -83,11 +84,24 @@ def scenario_create_and_identify():
         check("传 None", reg.sync(None) is None)
         check("没有产生脏数据", db.author_count() == 1, db.author_count())
 
+        print("\n[2b] 老库里存的短链：再同步一次就换成长链")
+        legacy = db.upsert_author(sec_uid="MS4wLjABAAAA_old", nickname="老库主播",
+                                  homepage_url="https://v.douyin.com/oldlink/")
+        check("种子里确实是短链",
+              legacy["homepage_url"].startswith("https://v.douyin.com/"), str(legacy))
+        healed = reg.sync(make_author(sec_uid="MS4wLjABAAAA_old", nickname="老库主播"),
+                          homepage_url="https://v.douyin.com/oldlink/")
+        check("短链被展开后的长链替掉",
+              healed["homepage_url"].endswith("MS4wLjABAAAA_old"), str(healed))
+
         print("\n[3] 按 URL 反查档案（供失败标记使用）")
-        found = find_record_by_url(db, "https://v.douyin.com/IeEF0PksEe4/")
-        check("短链能查到", found is not None and found["id"] == record["id"])
-        found2 = find_record_by_url(db, "https://www.douyin.com/user/MS4wLjABAAAA_uid1")
-        check("长链含 sec_uid 也能查到", found2 is not None and found2["id"] == record["id"])
+        found = find_record_by_url(db, "https://www.douyin.com/user/MS4wLjABAAAA_uid1")
+        check("规范化长链能查到", found is not None and found["id"] == record["id"], str(found))
+        found2 = find_record_by_url(db, "https://www.douyin.com/user/MS4wLjABAAAA_uid1?tt=1")
+        check("带参数的长链也能查到（靠 sec_uid 兜住）",
+              found2 is not None and found2["id"] == record["id"], str(found2))
+        check("短链不再能反查：清单里不存短链，反查得用展开后的地址",
+              find_record_by_url(db, "https://v.douyin.com/IeEF0PksEe4/") is None)
         db.close()
 
 

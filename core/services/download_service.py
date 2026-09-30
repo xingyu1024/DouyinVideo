@@ -438,6 +438,9 @@ class DownloadService:
         之后的采集循环与下载。为什么浏览器省不掉：昵称与 sec_uid 只活在页面的
         RENDER_DATA 里，`/user/<sec_uid>` 地址本身不含昵称，而没有昵称就推不出
         目录名（`upsert_author` 也会直接拒建）。
+
+        不留任务历史：任务历史是「一次采集一行」的流水账，这一趟一个文件都不下，
+        记下来只有满屏的 0；「什么时候加进清单的」看 `author.created_at`。
         """
         self.apply_settings()
         target = self._resolve_url(url, "请输入主页链接（可直接粘贴整段分享文案）：")
@@ -452,7 +455,6 @@ class DownloadService:
         author = None if data.get("_error") else AuthorInfo.from_front_page(
             data, fallback_sec_uid=extract_sec_uid(target))
         if author is None:
-            # 与 _author_task 一样：这种早退没写任务历史，只留日志与档案错误标记
             self.last_error = data.get("_error") or "首页数据解析失败"
             self._mark_author_error(target, self.last_error)
             self.ctx.log(f"没能认出这位主播：{self.last_error}", "error")
@@ -479,7 +481,8 @@ class DownloadService:
                 + "——还没采集，要下载请点「采集这一位」或「采集全部」",
                 "info",
             )
-        self._begin_task_run("author", target, display)
+        # 上一趟若半路崩了会留下没收尾的 run，别让这次建档去补写它的计数
+        self._current_run_id = None
         self._finish(True, "加入主页清单")
         return self.stats
 
@@ -577,7 +580,10 @@ class DownloadService:
         try:
             from core.services.author_service import find_record_by_url
 
-            record = find_record_by_url(self.db, url)
+            # 清单里只存展开后的长链，粘进来的短链查不到，
+            # 就用浏览器跳完之后的地址再找一次（走到这里页面早就打开了）。
+            record = find_record_by_url(self.db, url) or \
+                find_record_by_url(self.db, self.browser.current_url() or "")
             self.author_registry.mark_error(record, message)
         except Exception as exc:  # noqa: BLE001
             self.ctx.log(f"记录作者错误失败：{exc}", "warn")
@@ -681,6 +687,32 @@ class DownloadService:
             self.ctx.log(f"读取下载记录失败：{exc}", "warn")
             return set()
 
+    @staticmethod
+    def _published_text(create_time: Any) -> str:
+        """作品发布时间（unix 秒）→ 'YYYY-MM-DD HH:MM:SS'，未知给空串。
+
+        刻意不借 name_rule 的 datetime_format：那是文件名模板，用户把它改成
+        '%Y%m%d' 就会把发布时间写成没法排序的样子。
+        """
+        if not create_time:
+            return ""
+        try:
+            return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(int(create_time)))
+        except (TypeError, ValueError, OSError):
+            return ""
+
+    def _backfill_published(self, pairs: Sequence[tuple]) -> None:
+        """把这次认到的发布时间补进还没有它的老记录（只在跳过分支里攒出来）。"""
+        db = self.db
+        if db is None or not pairs or not hasattr(db, "fill_missing_published_at"):
+            return
+        try:
+            filled = db.fill_missing_published_at(pairs)
+            if filled:
+                self.ctx.log(f"补上了 {filled} 条老记录的发布时间", "info")
+        except Exception as exc:  # noqa: BLE001 - 补时间失败不该影响采集
+            self.ctx.log(f"回填发布时间失败：{exc}", "warn")
+
     def _write_record(self, job: DownloadJob, result: Any) -> None:
         """把一个文件的结果写进下载记录。
 
@@ -713,6 +745,7 @@ class DownloadService:
                 status="success" if ok else ("skipped" if skipped else "failed"),
                 error_message=str(getattr(result, "error", "") or ""),
                 task_run_id=self._current_run_id,
+                published_at=self._published_text(getattr(job, "create_time", 0) or 0),
             )
         except Exception as exc:  # noqa: BLE001 - 记录失败不能影响下载结果
             self.ctx.log(f"写下载记录失败：{exc}", "warn")
@@ -833,13 +866,22 @@ class DownloadService:
             done = self._recorded_aweme_ids([i.aweme_id for i in items])
 
         jobs: List[DownloadJob] = []
+        skipped_publish: List[tuple] = []
         for item in items:
             if item.aweme_id in done:
                 self._skipped_aweme_count += 1
+                if item.create_time:
+                    # 这一条不再下载，但页面刚把它的发布时间读出来了：老记录是在
+                    # 没有这一列的年代写的，就靠这一步补齐。
+                    skipped_publish.append(
+                        (item.aweme_id, self._published_text(item.create_time))
+                    )
                 label = truncate_desc(item.desc, 18) or item.aweme_id
                 self.ctx.log(f"《{label}》已在下载记录中，跳过", "info")
                 continue
             jobs.extend(self._build_jobs(item, directory))
+
+        self._backfill_published(skipped_publish)
 
         if not jobs:
             if self._skipped_aweme_count:
@@ -917,6 +959,7 @@ class DownloadService:
                         min_size=int(self.settings.get("min_file_size_kb", 1) or 1) * 1024,
                         width=item.width,
                         height=item.height,
+                        create_time=item.create_time,
                     )
                 )
             if self.settings.get("video_cover_download") and item.cover_url:
@@ -924,7 +967,8 @@ class DownloadService:
                     DownloadJob(url=item.cover_url,
                                 dest=os.path.join(base_dir, f"{title}.jpeg"),
                                 kind="cover", title=f"{title}.jpeg",
-                                aweme_id=item.aweme_id, min_size=0)
+                                aweme_id=item.aweme_id, min_size=0,
+                                create_time=item.create_time)
                 )
             if self.settings.get("video_music_download") and item.music_url:
                 music_name = f"{title}_{sanitize(item.music_name)}.mp3"
@@ -932,7 +976,8 @@ class DownloadService:
                     DownloadJob(url=item.music_url,
                                 dest=os.path.join(base_dir, music_name),
                                 kind="music", title=music_name,
-                                aweme_id=item.aweme_id, min_size=0)
+                                aweme_id=item.aweme_id, min_size=0,
+                                create_time=item.create_time)
                 )
             if self.settings.get("video_desc_download") and item.desc:
                 self._write_text(os.path.join(base_dir, f"{title}.txt"), item.desc)
@@ -960,7 +1005,8 @@ class DownloadService:
                                 is_primary=(index == 1),  # 首图代表整个图集
                                 min_size=0,
                                 width=image.width,
-                                height=image.height)
+                                height=image.height,
+                                create_time=item.create_time)
                 )
             if self.settings.get("image_music_download") and item.music_url:
                 music_name = f"{sanitize(item.music_name)}.mp3"
@@ -968,7 +1014,8 @@ class DownloadService:
                     DownloadJob(url=item.music_url,
                                 dest=os.path.join(album_dir, music_name),
                                 kind="music", title=music_name,
-                                aweme_id=item.aweme_id, min_size=0)
+                                aweme_id=item.aweme_id, min_size=0,
+                                create_time=item.create_time)
                 )
             if self.settings.get("image_desc_download") and item.desc:
                 self._write_text(os.path.join(album_dir, f"{album}.txt"), item.desc)

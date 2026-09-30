@@ -264,6 +264,12 @@ EXTRA_COLUMNS: Dict[str, Dict[str, str]] = {
         # （见 docs/数据层.md §5 与 docs/界面.md §2）。
         "save_dir": "TEXT DEFAULT ''",
     },
+    "download_record": {
+        # 作品发布时间（v4 追加），来自 aweme 的 create_time。
+        # 固定 'YYYY-MM-DD HH:MM:SS'：界面按它倒序排，字典序必须等于时间序，
+        # 所以不能借用文件名那套可配置的 datetime_format。空串 = 还不知道。
+        "published_at": "TEXT DEFAULT ''",
+    },
 }
 
 SCHEMA_SQL = f"""
@@ -1277,6 +1283,7 @@ class ConfigDB:
         status: str = "success",
         error_message: str = "",
         task_run_id: Optional[int] = None,
+        published_at: str = "",
     ) -> Optional[int]:
         """写一条下载记录；同一 (作品, 文件) 重复写会覆盖。
 
@@ -1293,8 +1300,8 @@ class ConfigDB:
                 INSERT INTO download_record
                     (aweme_id, author_sec_uid, author_name, title, media_type,
                      file_path, file_size, width, height, status, error_message,
-                     task_run_id, downloaded_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     task_run_id, downloaded_at, published_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (aweme_id, file_path) DO UPDATE SET
                     title = excluded.title,
                     media_type = excluded.media_type,
@@ -1303,13 +1310,47 @@ class ConfigDB:
                     height = excluded.height,
                     status = excluded.status,
                     error_message = excluded.error_message,
-                    downloaded_at = excluded.downloaded_at
+                    downloaded_at = excluded.downloaded_at,
+                    published_at = CASE WHEN excluded.published_at <> ''
+                                        THEN excluded.published_at
+                                        ELSE download_record.published_at END
                 """,
                 (aweme_id, author_sec_uid, author_name, title, media_type,
                  file_path, int(file_size or 0), int(width or 0), int(height or 0),
-                 status, error_message, task_run_id, _now()),
+                 status, error_message, task_run_id, _now(), published_at or ""),
             )
             return cursor.lastrowid
+
+    def fill_missing_published_at(self, pairs: Iterable[tuple]) -> int:
+        """按作品 ID 补上还没有发布时间的记录，返回补了多少条。
+
+        给「跳过已下载作品」那一步用：老记录是在没有这一列的年代写下的，
+        只有重新采集时才再从 aweme 上认一次发布时间。
+        数量用 UPDATE 前先数一次得来 —— `executemany` 的 rowcount 口径不可靠，
+        而这条数字要进日志，不能虚报。
+        """
+        rows = [(str(ts or ""), str(aweme_id or "").strip())
+                for aweme_id, ts in pairs
+                if str(aweme_id or "").strip() and ts]
+        if not rows:
+            return 0
+        missing = "(published_at = '' OR published_at IS NULL)"
+        ids = list(dict.fromkeys(aweme_id for _, aweme_id in rows))
+        with self.tx() as conn:
+            filled = 0
+            for start in range(0, len(ids), 500):     # 避开 SQLite 变量个数上限
+                chunk = ids[start:start + 500]
+                filled += int(conn.execute(
+                    f"SELECT COUNT(*) FROM download_record WHERE {missing} "
+                    f"AND aweme_id IN ({','.join('?' * len(chunk))})",
+                    chunk,
+                ).fetchone()[0])
+            conn.executemany(
+                f"UPDATE download_record SET published_at = ? "
+                f"WHERE aweme_id = ? AND {missing}",
+                rows,
+            )
+            return filled
 
     def downloaded_aweme_ids(self, aweme_ids: Iterable[str]) -> set:
         """这批作品里哪些**成功下载过**。供去重使用（一次查完，别在循环里查）。"""
@@ -1329,15 +1370,25 @@ class ConfigDB:
             found.update(r["aweme_id"] for r in rows)
         return found
 
+    # 排序档位，规则同 AUTHOR_SORTS：值直接是 ORDER BY 片段，只认这张表里的键。
+    # published 给作品记录页（按发布时间倒序，还没补上发布时间的老记录自然沉底）；
+    # downloaded 给主页「最近下载」——那一栏说的就是刚下下来的东西。
+    RECORD_SORTS: Dict[str, str] = {
+        "published": "published_at DESC, id DESC",
+        "downloaded": "downloaded_at DESC, id DESC",
+    }
+
     def get_download_records(self, limit: int = 200,
                              aweme_id: str = "",
                              task_run_id: Optional[int] = None,
-                             offset: int = 0) -> List[Dict[str, Any]]:
+                             offset: int = 0,
+                             order: str = "downloaded") -> List[Dict[str, Any]]:
         """下载记录。task_run_id 是给界面「从任务历史跳到该次明细」用的。
 
         offset 是界面分页翻页用的：只取当页那几行，别把几百上千条一次拉进内存。
         """
         tail = " LIMIT ? OFFSET ?" if offset else " LIMIT ?"
+        sort_sql = self.RECORD_SORTS.get(order) or self.RECORD_SORTS["downloaded"]
         if aweme_id:
             args: tuple = (aweme_id, limit, offset) if offset else (aweme_id, limit)
             rows = self.conn.execute(
@@ -1347,13 +1398,13 @@ class ConfigDB:
         elif task_run_id:
             args = (int(task_run_id), limit, offset) if offset else (int(task_run_id), limit)
             rows = self.conn.execute(
-                "SELECT * FROM download_record WHERE task_run_id = ? "
-                "ORDER BY id DESC" + tail, args
+                f"SELECT * FROM download_record WHERE task_run_id = ? "
+                f"ORDER BY {sort_sql}" + tail, args
             ).fetchall()
         else:
             args = (limit, offset) if offset else (limit,)
             rows = self.conn.execute(
-                "SELECT * FROM download_record ORDER BY id DESC" + tail, args
+                f"SELECT * FROM download_record ORDER BY {sort_sql}" + tail, args
             ).fetchall()
         return [dict(r) for r in rows]
 

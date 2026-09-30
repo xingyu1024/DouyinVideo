@@ -336,15 +336,19 @@ class ApiApp:
 
     def records_payload(self, limit: int = 200,
                         task_run_id: Optional[int] = None,
-                        page: int = 1, page_size: int = 0) -> Dict[str, Any]:
+                        page: int = 1, page_size: int = 0,
+                        order: str = "downloaded") -> Dict[str, Any]:
         """下载记录：哪个作品、下到了哪、多大。
 
         分页在 SQL 里做（`download_record` 是全局去重表，只会越来越长）；
         `page_size` 为 0 时退回原来的「取最近 limit 条」旧行为，老调用点不受影响。
+        `order` 是排序档位（见 `ConfigDB.RECORD_SORTS`）：作品记录页按发布时间倒序，
+        主页「最近下载」按下载时间倒序，脏值一律回落到下载时间。
         """
         if not page_size:
             rows = [_as_row(r) for r in
-                    self.db.get_download_records(limit=limit, task_run_id=task_run_id)]
+                    self.db.get_download_records(limit=limit, task_run_id=task_run_id,
+                                                 order=order)]
             return {"rows": rows, "count": self.db.download_record_count(task_run_id)}
 
         page = max(1, int(page or 1))
@@ -353,7 +357,8 @@ class ApiApp:
         pages = max(1, (total + page_size - 1) // page_size)
         page = min(page, pages)
         rows = [_as_row(r) for r in self.db.get_download_records(
-            limit=page_size, task_run_id=task_run_id, offset=(page - 1) * page_size)]
+            limit=page_size, task_run_id=task_run_id, offset=(page - 1) * page_size,
+            order=order)]
         return {
             "rows": rows, "count": total, "total": total,
             "page": page, "pages": pages, "page_size": page_size,
@@ -964,6 +969,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                     self._query_int("run_id", 0, minimum=0) or None,
                     page=self._query_int("page", 1),
                     page_size=self._query_int("page_size", 0),
+                    order=self._query_text("order", "downloaded"),
                 ))
             if path == "/api/runs":
                 return self._json(self.app.runs_payload(

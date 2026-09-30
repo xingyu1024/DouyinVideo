@@ -2,7 +2,7 @@
 """
 下载记录与任务历史测试（P2 数据层）。
 
-两件事要守住：
+三件事要守住：
 
 1. **按作品去重**。以前判断「下过没有」靠 `os.path.exists(文件名)`，
    只要改了文件名模板或保存目录，同一个作品就会被重新下一遍。
@@ -10,6 +10,9 @@
 2. **任务历史**。每次任务留下一条 `task_run`，记录状态与计数。
    注意 pool 的统计是跨任务累计的，必须靠基线差值算「本次」的量，
    否则第二条历史会把第一条的量也算进去。
+3. **发布时间**。`download_record.published_at` 是后加的一列：新下载的作品写记录时
+   直接带上，已有的老记录只能靠「重新采集时命中跳过」补齐。界面按它倒序，
+   空值必须排到最后。
 
 写操作都在临时库与临时目录里，不碰真实数据。
 """
@@ -19,6 +22,7 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -278,6 +282,73 @@ def scenario_record_reads() -> None:
             service.db.close()
 
 
+def scenario_publish_time() -> None:
+    print("\n[8] 作品发布时间：新记录直接写、老记录靠跳过补齐、按它排序")
+    stamp = 1700000000
+    expect = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(stamp))
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+
+        # 模拟"这一列是后加的"：先塞一条没有发布时间的记录
+        seed = make(tmp, ts.FakeBrowser(payloads=[]), ts.FakeFetcher())
+        try:
+            seed.db.add_download_record(aweme_id="7001", file_path="video/x/7001.mp4",
+                                        title="老记录", author_sec_uid="MS4wLjABAAAA",
+                                        author_name="测试作者")
+            old = seed.db.get_download_records(aweme_id="7001")[0]
+            check("老记录没有发布时间", old["published_at"] == "", str(old))
+        finally:
+            seed.close()
+            seed.db.close()
+
+        # 重新采集：这条作品命中「已下载跳过」，发布时间应当被补进去
+        f1 = ts.FakeFetcher()
+        s1 = make(tmp, ts.FakeBrowser(
+            payloads=[ts.payload([ts.video_aweme("7001", create_time=stamp)])]), f1)
+        try:
+            s1.download_home(URL)
+            row = s1.db.get_download_records(aweme_id="7001")[0]
+            check("跳过已下载时也把发布时间补齐", row["published_at"] == expect, str(row))
+            check("补时间不算重新下载", not f1.jobs, str(f1.jobs))
+        finally:
+            s1.close()
+            s1.db.close()
+
+        # 新下载的作品：写记录时直接带上发布时间
+        s2 = make(tmp, ts.FakeBrowser(
+            payloads=[ts.payload([ts.video_aweme("7002", create_time=stamp)])]),
+            ts.FakeFetcher())
+        try:
+            s2.download_home(URL)
+            row = s2.db.get_download_records(aweme_id="7002")[0]
+            check("新下载的记录自带发布时间", row["published_at"] == expect, str(row))
+        finally:
+            s2.close()
+            s2.db.close()
+
+        # 排序档位
+        s3 = make(tmp, ts.FakeBrowser(payloads=[]), ts.FakeFetcher())
+        db = s3.db
+        try:
+            db.add_download_record(aweme_id="8001", file_path="video/x/8001.mp4",
+                                   published_at="2024-06-01 10:00:00")
+            db.add_download_record(aweme_id="8002", file_path="video/x/8002.mp4",
+                                   published_at="2024-01-01 10:00:00")
+            db.add_download_record(aweme_id="8003", file_path="video/x/8003.mp4")
+            by_pub = [r["aweme_id"] for r in db.get_download_records(order="published")]
+            check("作品记录按发布时间倒序", by_pub[:2] == ["8001", "8002"], str(by_pub))
+            check("还没发布时间的排最后", by_pub[-1] == "8003", str(by_pub))
+            by_dl = [r["aweme_id"] for r in db.get_download_records(order="downloaded")]
+            check("下载时间那一档仍是后下的在前", by_dl[:2] == ["8003", "8002"], str(by_dl))
+            check("脏排序键回落到默认档（不进 SQL）",
+                  [r["aweme_id"] for r in
+                   db.get_download_records(order="id; DROP TABLE download_record")] == by_dl)
+            check("表还在", db.download_record_count() == len(by_dl))
+        finally:
+            s3.close()
+            s3.db.close()
+
+
 if __name__ == "__main__":
     print("=" * 62)
     print("下载记录与任务历史测试（P2 数据层，写操作都在临时库）")
@@ -289,6 +360,7 @@ if __name__ == "__main__":
     scenario_failure_recorded()
     scenario_cancelled_run()
     scenario_record_reads()
+    scenario_publish_time()
 
     print("\n" + "=" * 62)
     print(f"结果：通过 {PASSED} 项，失败 {len(FAILED)} 项")

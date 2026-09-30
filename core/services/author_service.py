@@ -21,9 +21,23 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 from core.domain import AuthorInfo
 from core.naming import sanitize
 from core.paths import data_path
+from core.url_parser import LinkKind, classify_url
 
 # 作者目录可能出现在这些模式目录下（保存根目录的下一级）
 MODE_DIRS: Sequence[str] = ("主页", "喜欢", "收藏", "合集")
+
+
+def _long_homepage(candidates: Sequence[str], canonical: str) -> str:
+    """从候选地址里挑第一个不是短链的；全是短链就用 sec_uid 拼出来的长链。
+
+    短链不落地：它是「用户当时粘的那一份」，可同一个主播在清单里一会儿是
+    `v.douyin.com/xxx`、一会儿是 `douyin.com/user/<sec_uid>` 就没法比了，
+    而且每次采集都得让浏览器再跳一次。canonical 由 sec_uid 直接拼出，不联网。
+    """
+    for url in candidates:
+        if url and classify_url(url) != LinkKind.SHORT:
+            return url
+    return canonical
 
 
 class AuthorRegistry:
@@ -50,8 +64,10 @@ class AuthorRegistry:
              referer_page: str = "") -> Optional[Dict[str, Any]]:
         """建档或更新档案。返回档案行 dict；无法建档返回 None。
 
-        referer_page 是浏览器跳转后的实际地址（已展开的长链），比用户输入的短链
-        更适合存为 homepage_url，但两者都保留，UI 里显示输入过的那个。
+        存进 `homepage_url` 的必须是展开后的长链：界面两个入口过去一个存长链
+        （主页，前端会先把短链展开再提交）、一个存短链（「加入主播」弹窗只做本地
+        识别），清单里于是两种形状并存。短链只是用户输入的那一份，识别不出这位
+        主播是谁，采集时还得让浏览器多跳一次。
         """
         if author is None or not author.sec_uid or not author.nickname:
             # 把缺哪个字段、以及当时用的地址一并记下来：真机上曾因为只写
@@ -72,7 +88,7 @@ class AuthorRegistry:
             return None
 
         folder_name = author.safe_name
-        page_url = homepage_url or referer_page or author.canonical_url or ""
+        page_url = _long_homepage((homepage_url, referer_page), author.canonical_url)
         record = self.db.get_author_by_sec_uid(author.sec_uid)
 
         if record is None:
@@ -130,15 +146,17 @@ class AuthorRegistry:
                      page_url: str) -> Dict[str, Any]:
         """算出需要更新的字段。
 
-        homepage_url 只在库里还空着时才填：用户当初粘贴的短链才是他认得的那份，
-        后续访问不该把长链覆盖上去。
+        `homepage_url` 空着就填，存的还是短链时也换成长链（老库跑一次采集就自愈）；
+        已经是长链的不动——那是当初展开过、也认得出来的那一份。
         """
         changes: Dict[str, Any] = {}
         if not record["folder_name"]:
             changes["folder_name"] = folder_name
         if author.aweme_count and record["total_works"] != author.aweme_count:
             changes["total_works"] = author.aweme_count
-        if page_url and not record["homepage_url"]:
+        stored = record["homepage_url"] or ""
+        if page_url and (not stored or classify_url(stored) == LinkKind.SHORT):
+            # 空着就填；存的是短链也换成长链 —— 老库跑一次采集就自愈
             changes["homepage_url"] = page_url
         if author.canonical_url and record["canonical_url"] != author.canonical_url:
             changes["canonical_url"] = author.canonical_url

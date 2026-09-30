@@ -35,6 +35,7 @@ from core.ports import (  # noqa: E402
     NullObserver,
 )
 from core.services import DownloadService  # noqa: E402
+from core.services.author_service import find_record_by_url  # noqa: E402
 from core.storage import ConfigDB  # noqa: E402
 
 import core.services.download_service as ds  # noqa: E402
@@ -170,7 +171,8 @@ class FakeFetcher(FetcherPort):
 
 
 def video_aweme(aweme_id: str = "1001", desc: str = "测试作品",
-                nickname: str = "测试作者") -> Dict[str, Any]:
+                nickname: str = "测试作者",
+                create_time: int = 1700000000) -> Dict[str, Any]:
     """视频作品样本。
 
     nickname 单独作为参数：抖音改昵称后，接口返回的 aweme.author.nickname
@@ -179,7 +181,7 @@ def video_aweme(aweme_id: str = "1001", desc: str = "测试作品",
     return {
         "aweme_id": aweme_id,
         "desc": desc,
-        "create_time": 1700000000,
+        "create_time": create_time,
         "author": {"nickname": nickname, "sec_uid": "MS4wLjABAAAA"},
         "video": {
             "play_addr": {"url_list": [f"https://cdn.example.com/{aweme_id}.mp4"]},
@@ -235,6 +237,23 @@ class UrlFrontBrowser(FakeBrowser):
 
     def front_page_data(self) -> Optional[Dict[str, Any]]:
         return self.fronts.get(self.current_url(), self.front_data)
+
+
+class RedirectBrowser(UrlFrontBrowser):
+    """goto 之后浏览器停在**展开后的长链**上——短链在真机就是这个形状。
+
+    FakeBrowser 的 `current_url()` 原样回吐输入地址，短链展开这一环就测不到：
+    清单里存的是哪一份地址、失败标记反查不反得到，都取决于跳完之后的当前地址。
+    """
+
+    def __init__(self, fronts: Dict[str, Dict[str, Any]], expanded: str,
+                 payloads: Optional[List[Dict[str, Any]]] = None) -> None:
+        super().__init__(fronts, payloads)
+        self.expanded = expanded
+
+    def goto(self, url: str, *args: Any, **kwargs: Any) -> None:
+        super().goto(url, *args, **kwargs)
+        self.visited[-1] = self.expanded
 
 
 def make_service(tmp: Path, browser: FakeBrowser, fetcher: FakeFetcher,
@@ -743,11 +762,11 @@ def test_register_author() -> None:
         check("一个文件都不下（头像也不算）", not fetcher.jobs, str(fetcher.jobs))
         check("本次确实没有已下载数", bool(record) and record["downloaded_count"] == 0,
               str(record and record["downloaded_count"]))
-        runs = db.get_task_runs(limit=5)
-        check("任务历史记的是 author", bool(runs) and runs[0]["task_type"] == "author",
-              str(runs[:1]))
-        check("任务历史算已完成", bool(runs) and runs[0]["status"] == "completed",
-              str(runs[:1]))
+        check("建档不写任务历史（任务历史只记有产出的采集）",
+              not db.get_task_runs(limit=5), str(db.get_task_runs(limit=5)))
+        check("加入时间落在档案的 created_at 上",
+              bool(record) and bool(record["created_at"]),
+              str(record and record["created_at"]))
 
         service.register_author(url)
         rows = db.get_authors(only_enabled=False)
@@ -773,8 +792,43 @@ def test_register_author_failure() -> None:
         check("认不出就不建档", not service.db.get_authors(only_enabled=False),
               str(service.db.get_authors(only_enabled=False)))
         check("没下载", not fetcher.jobs, str(fetcher.jobs))
-        check("认不出主播时不写任务历史（与主页任务同一口径）",
+        check("认不出主播时同样不留任务历史",
               not service.db.get_task_runs(limit=5), str(service.db.get_task_runs(limit=5)))
+        service.close()
+        service.db.close()
+
+
+def test_short_link_entry() -> None:
+    print("\n[18] 两个入口都收短链：清单里只存长链，失败也标得起")
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+        sec = "MS4wLjABAAAA_short"
+        long_url = f"https://www.douyin.com/user/{sec}"
+        short = "https://v.douyin.com/SHORT001/"
+
+        # 「加入主播」弹窗只做本地识别，交给内核的就是用户粘的那份短链
+        browser = RedirectBrowser({long_url: author_front(sec, "短链主播")}, long_url)
+        service = make_service(tmp, browser, FakeFetcher())
+        db = service.db
+
+        service.register_author(short)
+        record = db.get_author_by_sec_uid(sec)
+        check("认出了主播", bool(record) and record["nickname"] == "短链主播", str(record))
+        check("清单里存的是跳完之后的长链，不是粘进来的短链",
+              record and record["homepage_url"] == long_url,
+              str(record and record["homepage_url"]))
+
+        # 同一位主播再来一次，这回页面打不开：输入是短链，档案里只有长链
+        check("短链本身反查不到档案，标记只能靠跳完之后的地址",
+              find_record_by_url(db, short) is None)
+        browser.fronts[long_url] = {"_error": "用户不存在"}
+        service.register_author(short)
+        again = db.get_author_by_sec_uid(sec)
+        check("失败仍然标到了那位主播身上",
+              again and again["last_error"] == "用户不存在", str(again and again["last_error"]))
+        check("标的还是原来那一行，没另建档案", again and again["id"] == record["id"],
+              str(again))
+        check("清单里只有一行", db.author_count() == 1, str(db.author_count()))
         service.close()
         service.db.close()
 
@@ -798,6 +852,7 @@ def main() -> int:
     test_run_summary()
     test_register_author()
     test_register_author_failure()
+    test_short_link_entry()
     print("\n" + "=" * 60)
     print(f"结果：通过 {PASSED}，失败 {FAILED}")
     print("=" * 60)

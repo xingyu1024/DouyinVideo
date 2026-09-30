@@ -103,6 +103,8 @@ export async function refreshRecords(patch = {}) {
     page: String(query.page),
     page_size: String(query.page_size),
     run_id: String(query.run_id || 0),
+    // 作品记录页按发布时间倒序（这一列是表的默认排序依据，翻页要保持稳定）
+    order: "published",
   });
   const result = await get(`/api/records?${params.toString()}`);
   if (result.rows) data.records = result;
@@ -117,6 +119,8 @@ export async function refreshRecords(patch = {}) {
 export async function refreshRecent(limit = 3) {
   const params = new URLSearchParams({
     page: "1", page_size: String(limit), run_id: "0",
+    // 「最近下载」说的就是刚下下来的东西，别跟着作品记录页改成按发布时间排
+    order: "downloaded",
   });
   const result = await get(`/api/records?${params.toString()}`);
   if (result.rows) {

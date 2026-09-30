@@ -87,17 +87,17 @@ unset ELECTRON_RUN_AS_NODE          # Git Bash
 
 ## 测试
 
-20 个套件、共 **1012 项**，全部离线可跑（下载 / 服务端测试起本地 HTTP，e2e 真起 Electron）：
+20 个套件、共 **1035 项**，全部离线可跑（下载 / 服务端测试起本地 HTTP，e2e 真起 Electron）：
 
 ```bash
 python tools/test_storage.py         #  77   配置库
 python tools/test_url_parser.py      #  35   链接识别
 python tools/test_naming.py          #  52   文件名模板
 python tools/test_downloader.py      #  38   多线程下载（起本地 HTTP 服务）
-python tools/test_service.py         #  72   采集模式编排（假浏览器，含主页批量 / 只加入清单）
-python tools/test_record.py          #  40   数据层去重与任务历史
-python tools/test_author.py          #  92   主页档案与改名
-python tools/test_server.py          # 163   内核 REST 接口
+python tools/test_service.py         #  78   采集模式编排（假浏览器，含主页批量 / 只加入清单 / 短链入口）
+python tools/test_record.py          #  49   数据层去重、任务历史与发布时间
+python tools/test_author.py          #  95   主页档案与改名
+python tools/test_server.py          # 167   内核 REST 接口
 python tools/test_cli.py             #  11   命令行参数拼装
 python tools/test_logging.py         #  29   日志系统
 python tools/test_paths.py           #  17   路径锚点：APP_ROOT / DATA_ROOT 各形态
@@ -109,7 +109,7 @@ python tools/test_packaging.py       #  45   出包契约：builder 配置/脚�
 python tools/test_protocol_guard.py  #  13   架构边界：core 不许依赖 adapters
 python tools/test_updater.py         #  80   自动更新：形态分档 + 版本比较 + 有无更新源（要 node）
 python tools/test_ui_style.py        #  19   样式守卫：禁色值字面量 / 对比度
-python tools/test_ui_e2e.py          #  96   界面端到端（真起 Electron）
+python tools/test_ui_e2e.py          #  97   界面端到端（真起 Electron）
 ```
 
 改界面后按固定四步验证：

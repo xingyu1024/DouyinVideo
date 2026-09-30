@@ -241,7 +241,11 @@ const recordColumns = [
       row.width && row.height ? `${row.width}×${row.height}` : "—"),
   },
   {
-    title: "时间", key: "downloaded_at", width: 172,
+    title: "发布时间", key: "published_at", width: 172,
+    render: (row) => h("span", { class: "mono t-aux t-mute" }, row.published_at || "—"),
+  },
+  {
+    title: "下载时间", key: "downloaded_at", width: 172,
     render: (row) => h("span", { class: "mono t-aux t-mute" }, row.downloaded_at || "—"),
   },
   {
