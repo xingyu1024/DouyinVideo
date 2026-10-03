@@ -2,7 +2,7 @@
 """
 组合根：唯一知道全部具体实现的地方。
 
-把「配置库 + 事件总线 + 终端界面 + 浏览器 + 下载器」装配成一个可运行的整体。
+把「配置库 + 终端界面 + 浏览器 + 下载器」装配成一个可运行的整体。
 将来换成 Flet UI，只需要在这里把 TerminalUI 换成 FletUI（同样实现
 TaskContext / DownloadObserver），服务层与核心层一行都不用改。
 """
@@ -18,7 +18,6 @@ from adapters.file_log import FileContext, FileLog, FileObserver, clean_logs
 from adapters.terminal_context import TerminalUI
 from core.cancel import CancellationToken
 from core.errors import format_error_report
-from core.events import BusContext, BusObserver, EventBus
 from core.ports import DownloadObserver, MulticastContext, MulticastObserver, TaskContext
 from core.services import DownloadService
 from core.storage import ConfigDB, get_db
@@ -29,7 +28,6 @@ class Runtime:
     """一次运行所需的全部对象，统一关闭避免资源泄漏。"""
 
     db: ConfigDB
-    bus: EventBus
     token: CancellationToken
     ui: TerminalUI
     context: MulticastContext
@@ -114,7 +112,6 @@ def build_runtime(
     if workers is None:
         workers = int(settings.get("thread_count", 4) or 4)
 
-    bus = EventBus()
     token = CancellationToken()
 
     # 文件日志：一次运行一个文件，同时追加到当天日志
@@ -130,14 +127,14 @@ def build_runtime(
     parts: list = []
     if with_ui:
         parts.append(ui)
-    parts.extend([file_ctx, BusContext(bus)])
+    parts.append(file_ctx)
     parts.extend(extra_contexts)
     context = MulticastContext(*parts)
 
     observer_parts: list = []
     if with_ui:
         observer_parts.append(ui)
-    observer_parts.extend([FileObserver(log), BusObserver(bus)])
+    observer_parts.append(FileObserver(log))
     observer_parts.extend(extra_observers)
     observer = MulticastObserver(*observer_parts)
 
@@ -203,7 +200,6 @@ def build_runtime(
 
     return Runtime(
         db=db,
-        bus=bus,
         token=token,
         ui=ui,
         context=context,

@@ -132,7 +132,7 @@ class CallbackContext(TaskContext):
 
 
 class MulticastContext(TaskContext):
-    """同时喂给多个上下文：例如「终端输出 + 事件总线」，未来加 UI 只要多挂一个。"""
+    """同时喂给多个上下文：例如「终端输出 + 文件日志」，未来加 UI 只要多挂一个。"""
 
     def __init__(self, *contexts: TaskContext) -> None:
         self.contexts: List[TaskContext] = list(contexts)
@@ -203,7 +203,7 @@ class NullObserver(DownloadObserver):
 
 
 class MulticastObserver(DownloadObserver):
-    """把下载进度同时喂给多个观察者（终端进度条 + 事件总线 + 未来的 UI）。"""
+    """把下载进度同时喂给多个观察者（终端进度条 + 文件日志 + 内核 API）。"""
 
     def __init__(self, *observers: DownloadObserver) -> None:
         self.observers: List[DownloadObserver] = list(observers)
@@ -229,7 +229,7 @@ class MulticastObserver(DownloadObserver):
 
 
 class CancellationTokenPort(abc.ABC):
-    """停止信号。原先 demo.py 里有 stopFlag 字段但从未使用，这里正式接上。"""
+    """停止信号。旧实现有 stopFlag 字段但从未使用，这里正式接上。"""
 
     @abc.abstractmethod
     def is_cancelled(self) -> bool:
