@@ -194,8 +194,7 @@
    必须 !important：naive 的样式是运行时注入的无分层样式，排在所有 @layer 之后
    （见本文件开头那条说明），普通声明抢不过它。 */
 .n-data-table .n-data-table-td {
-  background-image: linear-gradient(var(--row-tint, transparent),
-                                    var(--row-tint, transparent));
+  background-image: linear-gradient(var(--row-tint, transparent), var(--row-tint, transparent));
 }
 .n-data-table .n-data-table-td--fixed-left,
 .n-data-table .n-data-table-td--fixed-right {

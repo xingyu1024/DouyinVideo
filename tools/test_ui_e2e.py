@@ -308,23 +308,26 @@ RECENT_LIST_JS = """
 }
 """
 
-# 表格右侧固定列（sticky）在悬浮时的底色与横向溢出。
+# 表格右侧固定列（sticky）的底色不透明度与整表横向溢出（静止、悬浮都会读一次）。
 # 固定列盖在旁边那列上面，底色一旦是半透明的，底下那列的字就会"印"到按钮上。
 FIXED_COL_JS = """
 (sel) => {
   const table = document.querySelector(sel);
   if (!table) return { error: 'no table' };
   const track = table.querySelector('.n-scrollbar');
-  const row = [...table.querySelectorAll('tbody tr')][1]
-    || table.querySelector('tbody tr');
+  const rows = table.querySelectorAll('tbody tr');
+  const row = rows[1] || rows[0];
   const cell = row && row.querySelector('.n-data-table-td--fixed-right');
   if (!cell) return { error: 'no fixed cell' };
   const bg = getComputedStyle(cell).backgroundColor;
   const m = /rgba?\\(([^)]*)\\)/.exec(bg);
   const parts = m ? m[1].split(',').map((s) => parseFloat(s)) : [];
+  // rgb() 只有三段、本身就是一条不透明的色；认不出色值按"不透明=false"算，
+  // 宁可红一次让人来看一眼，也别把真正的透色放过去
+  const alpha = parts.length >= 4 ? parts[3] : (parts.length === 3 ? 1 : 0);
   return {
     bg,
-    opaque: parts.length < 4 || parts[3] >= 0.999,
+    opaque: alpha >= 0.999,
     overflow: track ? track.scrollWidth - track.clientWidth : -1,
     client: track ? track.clientWidth : 0,
   };
@@ -526,17 +529,22 @@ def check_interface(desktop: "Desktop") -> None:
         # 固定列是 sticky 盖在邻居上面的，底色必须不透明；列宽也不能超出可视区，
         # 否则窗口一窄就真有一列被压住。静止与悬浮两种状态各测一次。
         if row_delete:
+            # 探针读的是第二行（只有一行时退回首行），悬浮就得跟它同一行
+            tr_index = 1 if row_delete > 1 else 0
             idle_col = page.evaluate(FIXED_COL_JS, '[data-test="records-table"]') or {}
-            page.locator('[data-test="records-table"] tbody tr').nth(1).locator(
+            page.locator('[data-test="records-table"] tbody tr').nth(tr_index).locator(
                 '[data-test="record-delete"]').first.hover()
             page.wait_for_timeout(320)
             hover_col = page.evaluate(FIXED_COL_JS, '[data-test="records-table"]') or {}
             check("作品记录的操作列底色不透明（悬浮时也不许透出底下那列）",
                   idle_col.get("opaque") is True and hover_col.get("opaque") is True,
                   f"静止 {idle_col} / 悬浮 {hover_col}")
+            # overflow 取不到（没有滚动轨道、或探针直接返回 error）也算失败：
+            # 缺字段判绿等于这条永远不用真过关
+            overflow = hover_col.get("overflow")
             check("作品记录在默认窗口下不必横向滚动（列宽没超出可视区）",
-                  (hover_col.get("overflow") or 0) <= 1,
-                  f"溢出 {hover_col.get('overflow')}px / 可视 {hover_col.get('client')}px")
+                  isinstance(overflow, int) and 0 <= overflow <= 1,
+                  f"溢出 {overflow}px / 可视 {hover_col.get('client')}px")
         else:
             print("  [跳过] 作品记录没有数据，跳过固定列底色与横向溢出的检查")
         page.locator('[data-test="record-tabs"] .n-tabs-tab').nth(0).click()
