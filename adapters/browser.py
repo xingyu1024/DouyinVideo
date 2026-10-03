@@ -28,10 +28,18 @@ from typing import Any, Dict, List, Optional
 from core.domain import AuthorInfo
 from core.paths import APP_ROOT, IS_FROZEN
 from core.ports import BrowserPort, NullContext, TaskContext
+# 代理清理只保留一处实现（app/bootstrap.py），这里重导出以兼容既有调用方
+# （tools/diagnose_frontpage.py 等仍从本模块 import）。
+from app.bootstrap import strip_proxy_env
 
 # Electron 的内嵌浏览器视图会先加载一个带这个标记的本地页面，
 # 本适配器据此从 /json/list 的众多 target 里认出它（UI 窗口本身也在列表里）。
 BROWSER_VIEW_MARKER = "__browser_view"
+
+# 登录检测相关的等待：_bootstrap 里导航后给页面留出落 cookie / 跳转的时间；
+# _wait_for_login 用轮询而非长睡，登录一同步进库就立刻返回。
+BOOTSTRAP_SETTLE = 2.0
+LOGIN_POLL_INTERVAL = 1.0
 
 try:  # 延迟到使用时再报缺失，方便单元测试导入本模块
     from playwright.sync_api import (
@@ -47,23 +55,6 @@ except ImportError:  # pragma: no cover
 
     class PlaywrightTimeoutError(PlaywrightError):  # type: ignore[no-redef]
         pass
-
-
-def strip_proxy_env() -> List[str]:
-    """清掉进程里的代理变量，返回被清掉的键名。
-
-    POC 实测踩到的坑：环境里有 HTTP_PROXY 时，Playwright 抓 /json/version 会走代理，
-    返回里的 webSocketDebuggerUrl 被改写成代理端口，表现为连到一个陌生端口后
-    socket hang up。接管本地浏览器之前必须调用它。
-    """
-    removed = []
-    for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
-                "http_proxy", "https_proxy", "all_proxy"):
-        if os.environ.pop(key, None) is not None:
-            removed.append(key)
-    os.environ["NO_PROXY"] = "*"
-    os.environ["no_proxy"] = "*"
-    return removed
 
 
 def find_chromium(root: Path = APP_ROOT) -> Optional[str]:
@@ -290,7 +281,7 @@ class PlaywrightBrowser(BrowserPort):
             # 每一步都用 _safe_goto：抖音页面里的 JS 跳转很常见，
             # 用裸 goto 的话任何一次跳转都会把整个接管流程打断。
             self._safe_goto("https://www.douyin.com/user/self", timeout=45)
-            time.sleep(2)
+            time.sleep(BOOTSTRAP_SETTLE)
             if not self._store_has_login():
                 self.ctx.log("请在 60 秒内完成扫码登录与人机验证", "warn")
                 self._wait_for_login(60)
@@ -311,7 +302,7 @@ class PlaywrightBrowser(BrowserPort):
             init_url = (self.settings.get("init_url") or "").strip()
             if init_url:
                 self._safe_goto(init_url, timeout=60)
-                time.sleep(2)
+                time.sleep(BOOTSTRAP_SETTLE)
                 try:
                     self.page.wait_for_function(
                         "document.title.includes('- 抖音')", timeout=60000
@@ -346,7 +337,7 @@ class PlaywrightBrowser(BrowserPort):
                 return True
             if self.ctx.is_stopped():
                 raise TimeoutError("已取消等待登录")
-            time.sleep(1.0)
+            time.sleep(LOGIN_POLL_INTERVAL)
         raise TimeoutError("登录或人机校验超时，请重试")
 
     def close(self) -> None:

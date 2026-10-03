@@ -30,6 +30,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 UI = ROOT / "ui"
+sys.path.insert(0, str(ROOT))
+
+from app.bootstrap import PROXY_ENV_KEYS  # noqa: E402
 
 PASSED = 0
 FAILED: list = []
@@ -77,8 +80,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def clean_env() -> dict:
     env = dict(os.environ)
-    for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
-                "http_proxy", "https_proxy", "all_proxy"):
+    for key in PROXY_ENV_KEYS:
         env.pop(key, None)
     env.pop("ELECTRON_RUN_AS_NODE", None)   # 否则会以纯 Node 模式启动
     env["NO_PROXY"] = "*"

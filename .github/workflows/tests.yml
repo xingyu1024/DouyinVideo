@@ -1,0 +1,32 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+# 同一分支的新提交取消上一轮，避免排队堆积
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  kernel:
+    # 项目只发 Windows 包，路径/编码相关的行为都以 Windows 为准，因此这里也用 windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: 同步依赖（用锁文件）
+        run: uv sync --frozen
+
+      # 跑内核侧套件（不依赖 node/Electron）。依赖 Electron 的 e2e 需要本地
+      # 装好 ui/node_modules 并真起窗口，放在开发者机器上按 README 的四步验证跑，
+      # 不进 CI。
+      - name: 批量测试（跳过 node/Electron 套件）
+        run: uv run python tools/run_tests.py --skip-node

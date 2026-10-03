@@ -1589,10 +1589,18 @@ class ConfigDB:
             try:
                 text = raw.decode("utf-8")
             except UnicodeDecodeError:
-                import chardet
+                # 老 config.ini 多数是中文 Windows 的 GBK/GB18030。先按 GB18030
+                # 硬试（它是 GBK 的超集，能可靠覆盖这些文件），比 chardet 更准：
+                # chardet 对短文本经常给出高置信度的错误猜测（实测把 GBK 认成
+                # MacRoman），照它解码会静默产出乱码。GB18030 失败再退回 chardet
+                # 兜底，最后才用 replace 保证不因编码问题整份导入失败。
+                try:
+                    text = raw.decode("gb18030")
+                except UnicodeDecodeError:
+                    import chardet
 
-                enc = chardet.detect(raw)["encoding"] or "utf-8"
-                text = raw.decode(enc, errors="replace")
+                    enc = chardet.detect(raw)["encoding"] or "utf-8"
+                    text = raw.decode(enc, errors="replace")
 
             cf = configparser.RawConfigParser()
             cf.read_string(text)

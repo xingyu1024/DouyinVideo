@@ -19,8 +19,10 @@ import os
 import urllib.parse
 from typing import Dict, Optional
 
-PROXY_KEYS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
-              "http_proxy", "https_proxy", "all_proxy")
+from app.bootstrap import PROXY_ENV_KEYS as PROXY_KEYS
+
+# PROXY_KEYS 与进程级实现（app.bootstrap.strip_proxy_env）共用同一份清单，
+# 避免两处各写一遍漏改。
 
 
 def _clean(mapping: Dict[str, str]) -> Dict[str, str]:

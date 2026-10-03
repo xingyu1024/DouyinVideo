@@ -236,16 +236,46 @@ def main() -> int:
         check("无备用地址时始终用唯一地址",
               single.url_for_attempt(5) == "https://only/1.mp4")
 
-        # 8. 架构边界：核心层不得依赖适配器
+        # 8. 架构边界：核心层零外部依赖
         print("\n[8] 架构边界")
+        import ast
         import pathlib
 
-        violations = []
+        # core/ 只允许依赖标准库（以及 core 内部模块）。外部库必须留在适配器层，
+        # 需要时用函数内延迟 import（如 core/url_parser.py 里的 requests），
+        # 因此这里只查**模块顶层**的 import：函数内的延迟 import 不算违规。
+        forbidden_roots = {"adapters", "app", "playwright", "requests", "rich", "selenium"}
+        top_violations: List[str] = []
+        lazy_imports: List[str] = []
         for path in pathlib.Path(ROOT / "core").rglob("*.py"):
-            text = path.read_text(encoding="utf-8")
-            if "from adapters" in text or "import adapters" in text:
-                violations.append(str(path))
-        check("core/ 未 import adapters", not violations, str(violations))
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in tree.body:  # 只看模块顶层
+                if isinstance(node, ast.Import):
+                    names = [a.name.split(".")[0] for a in node.names]
+                elif isinstance(node, ast.ImportFrom):
+                    names = [(node.module or "").split(".")[0]]
+                else:
+                    continue
+                for name in names:
+                    if name in forbidden_roots:
+                        top_violations.append(f"{path.name}: {name}")
+            # 记录（不判违规）函数内的延迟 import，方便日后 review
+            top_nodes = set(id(n) for n in tree.body)
+            for sub in ast.walk(tree):
+                if id(sub) in top_nodes:
+                    continue
+                if isinstance(sub, ast.Import):
+                    lazy_imports.extend(
+                        a.name.split(".")[0] for a in sub.names
+                        if a.name.split(".")[0] in forbidden_roots
+                    )
+                elif isinstance(sub, ast.ImportFrom):
+                    root = (sub.module or "").split(".")[0]
+                    if root in forbidden_roots:
+                        lazy_imports.append(root)
+        check("core/ 顶层不 import adapters/app/外部库", not top_violations,
+              str(top_violations))
+        print(f"  （core/ 内的延迟 import：{sorted(set(lazy_imports)) or '无'}）")
 
         # 9. 导航容错：抖音短链是页面内 JS 跳转，Playwright 会把它报成
         #    「被另一个导航打断」。这条回归锁住的是：这种情况不能再让

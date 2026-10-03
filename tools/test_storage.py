@@ -205,15 +205,14 @@ def test_legacy_import():
         with tempfile.TemporaryDirectory() as td:
             td = Path(td)
             legacy_ini = td / "config.ini"
-            # 故意写成非 UTF-8：验证解码兜底分支不会崩，而不是断言中文能还原。
-            # chardet 对短文本的编码判定并不可靠（实测把 GBK 认成 MacRoman），
-            # 所以这里只要求"导入成功、字段非空"，不把错误的猜测固化成期望值。
+            # 故意写成 GBK（非 UTF-8）：老 config.ini 多是中文 Windows 留下的。
+            # 迁移逻辑先按 GB18030 硬试，所以中文应当被原样还原，而不是乱码。
             legacy_ini.write_bytes(
                 (
                     "[NameRule]\n"
                     "dateTimeFormat=%Y%m%d\n"
                     "descLength=8\n"
-                    "videoName=%id_legacy\n"
+                    "videoName=%id_旧配置导出\n"
                     "\n"
                     "[DownloadSettings]\n"
                     "forceBestQuality=1\n"
@@ -229,9 +228,9 @@ def test_legacy_import():
             source = db.import_legacy()
             check("import_legacy 返回 INI 来源", source == str(legacy_ini), source)
             nr = db.get_name_rule()
-            check("非 UTF-8 INI 命名规则已导入（兜底不崩）",
+            check("GBK INI 命名规则已导入且中文正确还原",
                   nr["datetime_format"] == "%Y%m%d" and nr["desc_length"] == 8
-                  and bool(nr["video_name"]), nr)
+                  and nr["video_name"] == "%id_旧配置导出", nr)
             ds = db.get_download_settings()
             check("INI 下载设置已导入",
                   ds["init_url"] == "https://www.douyin.com/user/INI"

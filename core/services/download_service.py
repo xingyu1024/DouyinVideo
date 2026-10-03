@@ -60,6 +60,13 @@ MAX_EMPTY_ROUNDS = 6
 SELF_URL = "https://www.douyin.com/user/self"
 FAVORITE_URL = "https://www.douyin.com/user/self?showTab=favorite_collection"
 
+# 导航后的等待时长。BrowserPort.goto() 只等 DOMContentLoaded，而抖音的作品
+# 数据是页面加载后再由 XHR 填进来的；立刻取 front_page_data() 会拿到空壳。
+# 这里刻意用固定等待而不是 wait_for_function：接口路径与渲染时机随版本变化，
+# 绑死选择器/接口反而更脆。数值是实测够用的下限，抽成常量便于统一调整。
+SETTLE_AFTER_GOTO = 2.0       # 主页/作品页：等 SSR 数据就位
+SETTLE_AFTER_TAB_SWITCH = 5.0  # 切到「喜欢/收藏」标签：等新一页 XHR 回来
+
 
 class DownloadService:
     """用例编排：把「采集 → 解析 → 生成下载任务 → 并发下载」串起来。"""
@@ -234,7 +241,7 @@ class DownloadService:
         self._current_mode = "single"
         self.browser.ensure_ready()
         self.browser.goto(target)
-        time.sleep(2)
+        time.sleep(SETTLE_AFTER_GOTO)
         self.browser.refresh_cookies()
 
         data = self.browser.front_page_data() or {}
@@ -448,7 +455,7 @@ class DownloadService:
         self.last_error = None
         self.browser.ensure_ready()
         self.browser.goto(target)
-        time.sleep(2)
+        time.sleep(SETTLE_AFTER_GOTO)
         self.browser.refresh_cookies()
 
         data = self.browser.front_page_data() or {}
@@ -507,7 +514,7 @@ class DownloadService:
         self._current_mode = mode
         self.browser.ensure_ready()
         self.browser.goto(url)
-        time.sleep(2)
+        time.sleep(SETTLE_AFTER_GOTO)
         self.browser.refresh_cookies()
 
         data = self.browser.front_page_data() or {}
@@ -540,10 +547,10 @@ class DownloadService:
             target = with_query_param(self.browser.current_url() or url, showTab="like")
             self.ctx.log("跳转到喜欢页", "info")
             self.browser.goto(target)
-            time.sleep(5)
+            time.sleep(SETTLE_AFTER_TAB_SWITCH)
         elif mode == "favorite":
             self.browser.goto(FAVORITE_URL)
-            time.sleep(5)
+            time.sleep(SETTLE_AFTER_TAB_SWITCH)
 
         self._collect_loop(LISTEN_PATHS[mode])
         self._commit_author_stats()
