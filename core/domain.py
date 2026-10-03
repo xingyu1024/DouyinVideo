@@ -307,13 +307,22 @@ class MediaItem:
         return item
 
 
+# 下载任务 kind 的合法值（DownloadJob.kind）。放在领域模型里是为了只留一份：
+# `adapters/fetcher.py` 拿它判"媒体请求收到 text/html 一定是风控页"，
+# `tools/test_record.py` 拿它对照下载服务里的 kind 字面量。
+# 注意与 `core/storage.py` 的 RECORD_MEDIA_TYPES 不是同一张表：记录侧多一个
+# `image_album`（图集首图那条记录用它标记"这条是作品本体"），那是记录分类，
+# 不是下载任务的类型。
+DOWNLOAD_KINDS = ("video", "image", "music", "cover", "avatar")
+
+
 @dataclass
 class DownloadJob:
     """一次文件下载任务（一个视频 / 一张图 / 一段音乐）。"""
 
     url: str
     dest: str
-    kind: str = "video"          # video / image / music / cover / avatar
+    kind: str = "video"          # 合法值见下面的 DOWNLOAD_KINDS
     title: str = ""              # 用于日志与进度显示
     aweme_id: str = ""
     min_size: int = 1024         # 小于该字节数视为异常

@@ -45,6 +45,9 @@ LIST_TYPES = ("home", "like", "collection")
 # 下载记录与任务历史的白名单。
 # 刻意不写成 SQL 的 CHECK 约束：约束写进表结构后想扩充就得重建表，
 # 而 list_type 已经吃过一次这个亏（见 docs/数据层.md §3.2、笔记 N21）。
+# RECORD_MEDIA_TYPES 是**记录分类**，比下载任务的 kind（core.domain.DOWNLOAD_KINDS）
+# 多一个 image_album：图集首图那条记录用它标记"这条是这个作品的本体"。
+# 两张表的关系由 tools/test_record.py【9】钉住，别再各改一边。
 RECORD_MEDIA_TYPES = ("video", "image_album", "image", "music", "cover", "avatar")
 RECORD_STATUSES = ("success", "failed", "partial", "skipped")
 RUN_STATUSES = ("running", "completed", "cancelled", "failed")
@@ -1284,12 +1287,25 @@ class ConfigDB:
         """写一条下载记录；同一 (作品, 文件) 重复写会覆盖。
 
         返回记录 id；aweme_id 为空时返回 None（没有作品 ID 的记录无法用于去重）。
+
+        media_type / status 不在白名单里**直接报错**，不再静默改写成
+        video / success：那样写出来的错数据看着一切正常，查起来只能靠猜
+        （调用方是 download_service._write_record，它把异常记成一条 warn，
+        不会影响下载结果本身）。
         """
         aweme_id = str(aweme_id or "").strip()
         if not aweme_id:
             return None
-        media_type = media_type if media_type in RECORD_MEDIA_TYPES else "video"
-        status = status if status in RECORD_STATUSES else "success"
+        media_type = str(media_type or "").strip()
+        if media_type not in RECORD_MEDIA_TYPES:
+            raise ValueError(
+                f"未知的媒体类型：{media_type!r}（合法值：{'/'.join(RECORD_MEDIA_TYPES)}）"
+            )
+        status = str(status or "").strip()
+        if status not in RECORD_STATUSES:
+            raise ValueError(
+                f"未知的记录状态：{status!r}（合法值：{'/'.join(RECORD_STATUSES)}）"
+            )
         with self.tx() as conn:
             cursor = conn.execute(
                 """

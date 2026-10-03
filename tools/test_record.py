@@ -13,6 +13,9 @@
 3. **发布时间**。`download_record.published_at` 是后加的一列：新下载的作品写记录时
    直接带上，已有的老记录只能靠「重新采集时命中跳过」补齐。界面按它倒序，
    空值必须排到最后。
+4. **类型白名单**。下载任务的 kind（`core.domain.DOWNLOAD_KINDS`）与记录的
+   media_type（`core.storage.RECORD_MEDIA_TYPES`）是两张相关的表，写库时
+   不在白名单里要报错，不能静默改写成 video（见 [9]）。
 
 写操作都在临时库与临时目录里，不碰真实数据。
 """
@@ -20,6 +23,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 import tempfile
 import time
@@ -29,7 +33,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import tools.test_service as ts  # noqa: E402
-from core.domain import DownloadResult  # noqa: E402
+from core.domain import DOWNLOAD_KINDS, DownloadJob, DownloadResult  # noqa: E402
+from core.storage import RECORD_MEDIA_TYPES, RECORD_STATUSES, ConfigDB  # noqa: E402
 
 URL = "https://www.douyin.com/user/MS4wLjABAAAA"
 
@@ -349,6 +354,71 @@ def scenario_publish_time() -> None:
             s3.db.close()
 
 
+def scenario_kind_whitelist() -> None:
+    """[9] 下载 kind 与记录 media_type 的白名单口径一致，写错值直接报错。
+
+    D48 那类漂移的病根是"同一个枚举抄了两份"：下载侧原来在
+    `adapters/fetcher.py` 自带一份 MEDIA_KINDS，记录侧在 `core/storage.py` 是
+    RECORD_MEDIA_TYPES。现在下载侧那份从 `core.domain.DOWNLOAD_KINDS` 派生，
+    这里再把两张表互相钉住 —— 谁只改一边就会红。
+    """
+    print("\n[9] 类型白名单单源与写库校验")
+
+    check("下载 kind 都在记录白名单里",
+          set(DOWNLOAD_KINDS) <= set(RECORD_MEDIA_TYPES),
+          f"记录侧没有：{sorted(set(DOWNLOAD_KINDS) - set(RECORD_MEDIA_TYPES))}")
+    check("记录白名单只比下载 kind 多 image_album",
+          set(RECORD_MEDIA_TYPES) - set(DOWNLOAD_KINDS) == {"image_album"},
+          str(sorted(set(RECORD_MEDIA_TYPES) - set(DOWNLOAD_KINDS))))
+    check("DownloadJob 默认 kind 合法",
+          DownloadJob(url="", dest="x").kind in DOWNLOAD_KINDS,
+          DownloadJob(url="", dest="x").kind)
+
+    # 下载服务里出现的 kind 字面量：不能有白名单外的，也不能漏掉白名单里的
+    # （漏掉说明那个 kind 已经没人用，白名单该跟着收）
+    source = (ROOT / "core" / "services" / "download_service.py").read_text(
+        encoding="utf-8")
+    used = set(re.findall(r'kind="([^"]+)"', source))
+    check("下载服务用到的 kind 都在白名单里", used <= set(DOWNLOAD_KINDS),
+          f"白名单外的：{sorted(used - set(DOWNLOAD_KINDS))}")
+    check("白名单里的每个 kind 都真被用到", used == set(DOWNLOAD_KINDS),
+          f"没人用：{sorted(set(DOWNLOAD_KINDS) - used)}")
+
+    with tempfile.TemporaryDirectory() as raw:
+        db = ConfigDB(Path(raw) / "c.db")
+        db.init_schema(auto_migrate=False)
+        try:
+            for bad in ("other", "", "mp4", "VIDEO"):
+                try:
+                    db.add_download_record(aweme_id=f"K-{bad}", media_type=bad)
+                    raised = False
+                except ValueError:
+                    raised = True
+                check(f"非法 media_type {bad!r} 直接报错", raised, "被静默接受了")
+
+            try:
+                db.add_download_record(aweme_id="K-status", status="done")
+                raised = False
+            except ValueError:
+                raised = True
+            check("非法 status 直接报错", raised, "被静默接受了")
+            check("非法值一条都没落库", db.download_record_count() == 0,
+                  str(db.download_record_count()))
+
+            # 合法值照常写：六个记录类型 + 四种状态
+            for index, media_type in enumerate(RECORD_MEDIA_TYPES):
+                db.add_download_record(aweme_id=f"OK-{index}", media_type=media_type,
+                                       file_path=f"video/x/{index}.mp4")
+            for index, status in enumerate(RECORD_STATUSES):
+                db.add_download_record(aweme_id=f"ST-{index}", status=status,
+                                       file_path=f"video/x/st{index}.mp4")
+            check("合法值全部照常写入",
+                  db.download_record_count() == len(RECORD_MEDIA_TYPES) + len(RECORD_STATUSES),
+                  str(db.download_record_count()))
+        finally:
+            db.close()
+
+
 if __name__ == "__main__":
     print("=" * 62)
     print("下载记录与任务历史测试（P2 数据层，写操作都在临时库）")
@@ -361,6 +431,7 @@ if __name__ == "__main__":
     scenario_cancelled_run()
     scenario_record_reads()
     scenario_publish_time()
+    scenario_kind_whitelist()
 
     print("\n" + "=" * 62)
     print(f"结果：通过 {PASSED} 项，失败 {len(FAILED)} 项")

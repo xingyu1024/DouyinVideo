@@ -17,12 +17,12 @@ from typing import Any, Dict, Optional
 import requests
 
 from core.cancel import CancelledError
-from core.domain import DEFAULT_REFERER, DownloadJob, DownloadResult
+from core.domain import DEFAULT_REFERER, DOWNLOAD_KINDS, DownloadJob, DownloadResult
 from core.ports import CancellationTokenPort, DownloadObserver, FetcherPort, NullObserver
 
 # 这些 kind 下载的都是磁盘上的媒体文件。它们收到 text/html 一定是风控/登录页，
-# 见 _stream_to_file 里的判定。
-MEDIA_KINDS = frozenset({"video", "image", "music", "cover", "avatar"})
+# 见 _stream_to_file 里的判定。集合来自 core.domain 的单一来源，不再本地抄一份。
+MEDIA_KINDS = frozenset(DOWNLOAD_KINDS)
 
 # 抖音 CDN 靠 Referer 做防盗链：不带就是 403（实测确认）。
 # 反过来，带上"浏览器导航风格"的完整头（authority / sec-fetch-dest: document 等）

@@ -16,7 +16,14 @@ import time
 from typing import Any, Dict, List, Optional, Sequence
 
 from core.cancel import CancellationToken, CancellationTokenPort
-from core.domain import DEFAULT_REFERER, AuthorInfo, DownloadJob, MediaItem, TaskStats
+from core.domain import (
+    DEFAULT_REFERER,
+    DOWNLOAD_KINDS,
+    AuthorInfo,
+    DownloadJob,
+    MediaItem,
+    TaskStats,
+)
 from core.downloader import BatchOutcome, DownloadPool, PoolConfig
 from core.errors import NoneDataError
 from core.naming import ensure_dir, format_size, render, sanitize, truncate_desc
@@ -676,12 +683,20 @@ class DownloadService:
 
     @staticmethod
     def _media_type_of(job: DownloadJob) -> str:
-        """把下载任务的 kind 映射成记录里的 media_type。"""
+        """把下载任务的 kind 映射成记录里的 media_type。
+
+        kind 与记录侧同名，只有 image 要分档：图集首图记 image_album（作品本体），
+        其余几张记 image。认不出的 kind 直接报错而不是回落成某个值 ——
+        `_write_record` 会把异常记成一条 warn，而原来那句 `or "other"` 造出来的
+        "other" 并不在记录白名单里，只会被存储层静默改写成 video。
+        """
         if job.kind == "video":
             return "video"
         if job.kind == "image":
             return "image_album" if job.is_primary else "image"
-        return job.kind or "other"
+        if job.kind in DOWNLOAD_KINDS:
+            return job.kind
+        raise ValueError(f"未知的下载类型：{job.kind!r}")
 
     def _recorded_aweme_ids(self, aweme_ids: Sequence[str]) -> set:
         """这批作品里哪些已经在下载记录中（去重依据）。"""

@@ -323,6 +323,9 @@ function createBrowserView(win, cdpPort) {
       // 用独立的持久化 session：登录态能留到下次启动，不必每次扫码
       partition: "persist:douyin",
       webSecurity: true,
+      // 与主窗口同理：这里也关掉拼写检查，否则 Electron 会在进程 CWD
+      // （测试时是仓库根或 ui/）落一份拼写字典目录，凭空多出乱码文件夹
+      spellcheck: false,
     },
   });
   view.setBackgroundColor(WINDOW_BG);
