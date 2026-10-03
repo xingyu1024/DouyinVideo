@@ -168,10 +168,25 @@ def guard_sources() -> None:
 # ---------------------------------------------------------------- 【2】令牌流转
 
 def node_exe() -> str:
-    managed = (Path.home() / ".workbuddy" / "binaries" / "node" / "versions"
-               / "22.22.2-3" / "node.exe")
-    if managed.exists():
-        return str(managed)
+    """挑一个能把 tokens.js 当 ESM 读的 node。
+
+    ui/package.json 没写 "type": "module"，认不认 .js 里的 `import` 全看 node 的
+    模块语法探测（20.19 / 22.6 起才有）：本机 PATH 上是 v20.18.0，拿它读 tokens.js
+    直接 `SyntaxError: Unexpected token 'export'`，整套样式守卫跟着全红，
+    看着倒像令牌本身坏了（2026-10-03）。
+    workbuddy 托管的 22.x 能读，但目录后缀会随升级变（22.22.2-3 → -5），所以跟着
+    versions/current 指针找；指针缺失或指向已被清掉的版本时退到目录里最新的那份，
+    最后才回落到 PATH。
+    """
+    root = Path.home() / ".workbuddy" / "binaries" / "node" / "versions"
+    pointer = root / "current"
+    if pointer.is_file():
+        named = root / pointer.read_text(encoding="utf-8").strip() / "node.exe"
+        if named.exists():
+            return str(named)
+    versions = sorted(root.glob("*/node.exe"))
+    if versions:
+        return str(versions[-1])  # 版本名按字面排序，最后一个当作最新
     found = shutil.which("node")
     if not found:
         raise RuntimeError("找不到 node，无法读取 tokens.js")
