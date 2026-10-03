@@ -7,7 +7,7 @@
  *
  * 三处刻意的取舍：
  *  - **链接列窄、操作列宽**：链接靠 tooltip 补全，操作要放四个按钮；
- *  - **不放次级信息**：行高统一，作品数与已下载数各自一列，不再拆小字；
+ *  - **不放次级信息**：行高统一，作品数、采集数、已下载数各自一列，不再拆小字；
  *  - **失败原因不占列**：有问题的行在编号前点一个小红点，悬停看原因。
  *
  * 两个采集入口都是「起任务」，不是「改数据」：内核的任务槽是忙则拒绝的串行单槽，
@@ -224,13 +224,28 @@ function renderLink(row) {
   );
 }
 
-function renderWorks(row) {
-  const total = Number(row.total_works || 0);
+/** 纯数字列：0 或缺值统一画成灰色的「—」，别让人以为下过东西。 */
+function renderCount(value) {
+  const n = Number(value || 0);
   return h(
     "span",
-    { class: "mono", style: total ? undefined : { color: "var(--text-3)" } },
-    total ? String(total) : "—"
+    { class: "mono", style: n ? undefined : { color: "var(--text-3)" } },
+    n ? String(n) : "—"
   );
+}
+
+function renderWorks(row) {
+  return renderCount(row.total_works);
+}
+
+/** 采集数：最近一次翻接口数到的作品条数（视频、图文各算一条，不按文件数）。
+ *  它和左边的「作品数」是两个口径：作品数取自抖音主页 SSR 的 aweme_count，那个计数
+ *  会把审核中、仅自己可见、刚删还没回收的作品也算进来。2026-10-03 用户报 Ke08
+ *  「266 条只采到 265」，而两趟都翻到 has_more=0、每批条数一模一样——差值摆在这列
+ *  就一眼看得出是上游计数对不上，不是漏采。这列跟着「最近一次」覆盖写，所以开了
+ *  快速下载或中途停定时只数到已滚过的部分，可能比右边的已下载小。 */
+function renderCollected(row) {
+  return renderCount(Number(row.video_count || 0) + Number(row.image_count || 0));
 }
 
 /** 已下载数：进度条 + 数字。满=青、部分=黄，一眼看出是否下完。 */
@@ -259,6 +274,7 @@ const columns = [
   { title: "昵称", key: "nickname", minWidth: 180, ellipsis: { tooltip: true } },
   { title: "链接", key: "homepage_url", width: 176, render: renderLink },
   { title: "作品数", key: "total_works", width: 80, align: "right", render: renderWorks },
+  { title: "采集数", key: "collected", width: 80, align: "right", render: renderCollected },
   {
     title: "已下载", key: "downloaded_count", width: 132, align: "right",
     render: renderDownloaded,
@@ -282,6 +298,13 @@ const columns = [
 onMounted(() => {
   refreshAuthors();
 });
+
+/* scroll-x 必须 ≥ 列宽合计，否则 naive 按 scroll-x 把表格压扁、昵称列被迫换行
+   （同 RecordsView 里那个 minTableWidth 的道理）。多给的 60 是加这列之前就有的富余。
+   合计也别顶破默认可视区 1060，一超窗口就开始横向滚动。 */
+const tableScrollX = columns.reduce(
+  (sum, col) => sum + (col.width || col.minWidth || 0), 0
+) + 60;
 </script>
 
 <template>
@@ -350,7 +373,7 @@ onMounted(() => {
         :bordered="false"
         :single-line="false"
         :row-key="(row) => row.id"
-        :scroll-x="912"
+        :scroll-x="tableScrollX"
         :row-props="() => ({ class: 'author-row' })"
         size="small"
         flex-height

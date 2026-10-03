@@ -420,8 +420,8 @@ def check_interface(desktop: "Desktop") -> None:
             '[data-test="authors-table"] th',
             "els => els.map(e => e.innerText.trim())",
         )
-        expected_cols = ["", "编号", "昵称", "链接", "作品数", "已下载", "操作"]
-        check("清单表头就是约定的七列（头像 + 六项，没有次级信息列）",
+        expected_cols = ["", "编号", "昵称", "链接", "作品数", "采集数", "已下载", "操作"]
+        check("清单表头就是约定的八列（头像 + 七项，没有次级信息列）",
               headers == expected_cols, f"实际 {headers}")
         check("清单有分页控件", page.locator('[data-test="authors-pagination"]').count() == 1)
         filters = page.eval_on_selector_all(
@@ -466,6 +466,58 @@ def check_interface(desktop: "Desktop") -> None:
         check("清单表格包在卡片里、内容不越出卡片", fit.get("fits") is True, str(fit))
         check("清单卡片不越出页面", fit.get("cardInPage") is True, str(fit))
         check("清单页不产生整页滚动", (fit.get("pageOverflow") or 0) <= 1, str(fit))
+
+        # ---- 「采集数」这列是来解释「作品数 266、只采到 265」的（2026-10-03 用户报）。
+        #      作品数取自抖音主页 SSR 的 aweme_count，采集数取自我们自己翻接口数到的
+        #      那批作品（video_count + image_count）。两个口径本来就对得上是运气，
+        #      对不上时得让人一眼看出差在上游计数，不是漏采。
+        #      开发库是空的、真数据只在打包目录里，所以这列的算术只能桩出来验。
+        stub_rows = [
+            {"id": 10, "nickname": "桩·差一条", "sec_uid": "S10", "user_id": "",
+             "homepage_url": "https://www.douyin.com/user/S10",
+             "total_works": 266, "video_count": 255, "image_count": 10,
+             "downloaded_count": 265, "last_collect_at": "2026-10-03 16:56:36",
+             "enabled": 1, "last_error": None, "remark": "", "save_dir": "",
+             "folder_name": "桩·差一条", "avatar_url": "", "dir": "video/主页/桩"},
+            {"id": 9, "nickname": "桩·只有视频", "sec_uid": "S9", "user_id": "",
+             "homepage_url": "https://www.douyin.com/user/S9",
+             "total_works": 25, "video_count": 25, "image_count": 0,
+             "downloaded_count": 29, "last_collect_at": "2026-10-03 16:55:56",
+             "enabled": 1, "last_error": None, "remark": "", "save_dir": "",
+             "folder_name": "桩·只有视频", "avatar_url": "", "dir": "video/主页/桩"},
+        ]
+        authors_route = re.compile(r"/api/authors\?")
+        page.route(authors_route, lambda route: route.fulfill(
+            status=200, content_type="application/json",
+            body=json.dumps({
+                "rows": stub_rows, "count": len(stub_rows), "total": len(stub_rows),
+                "page": 1, "pages": 1, "page_size": 20,
+                "status": "all", "keyword": "桩", "sort": "default",
+                "counts": {"all": 2, "complete": 0, "incomplete": 2,
+                           "failed": 0, "disabled": 0},
+            })))
+        try:
+            # 搜索框是这里唯一能就地逼出一次取数的入口：切视图不保证重挂，
+            # 上一版改成「切走再切回等 tbody」就是这么超时死的。
+            page.locator('[data-test="authors-search"] input').fill("桩")
+            page.wait_for_timeout(1400)  # onSearch 有 320ms 防抖
+            if "采集数" in headers:
+                col = headers.index("采集数")
+                got = page.evaluate(
+                    "() => [...document.querySelectorAll("
+                    "'[data-test=\"authors-table\"] tbody tr')]"
+                    ".map(tr => (tr.querySelectorAll('td')[%d] || {}).innerText)" % col
+                )
+                got = [str(g or "").strip() for g in got]
+                check("采集数 = 本次采集的视频数 + 图文数（跟抖音标称各算各的）",
+                      got == ["265", "25"], f"实际 {got}")
+            else:
+                check("采集数列存在", False, f"表头 {headers}")
+        finally:
+            page.unroute(authors_route)
+            # 清掉关键字，让清单回到真数据，别把桩留在后面几步的检查里
+            page.locator('[data-test="authors-search"] input').fill("")
+            page.wait_for_timeout(1400)
 
         # ---- 修改弹窗：只留三个字段
         if page.locator('[data-test="row-edit"]').count():

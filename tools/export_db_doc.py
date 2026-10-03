@@ -46,7 +46,7 @@ TABLES: dict[str, tuple[str, dict[str, str], str]] = {
             "avatar_url": "头像地址",
             "homepage_url": "主页链接，一律存展开后的长链（www.douyin.com/user/<sec_uid>）；老库里的短链会在下次采集时被替掉",
             "canonical_url": "规范化后的主页链接（www.douyin.com/user/<sec_uid>）",
-            "total_works": "最近一次采集的作品总数（覆盖写）",
+            "total_works": "抖音主页 SSR 报的作品计数（aweme_count）；建档和昵称未变的同步时覆盖，采集收尾不写它，所以跟实际采到的条数允许对不上",
             "video_count": "最近一次采集中视频的个数（覆盖写）",
             "image_count": "最近一次采集中图集的个数（覆盖写）",
             "downloaded_count": "累计已下载作品数，按 aweme_id 去重；新建档案时按 download_record 回填",
@@ -328,9 +328,11 @@ def main() -> int:
         "- 多线程访问必须走 `ConfigDB.conn`（`_GuardedConnection`），不要持有裸连接："
         "共用连接时 cursor 是惰性的，execute 与 fetchone 之间被别的线程插队会拿到 None。",
         "- 改表结构不要重建库：用 `_ensure_columns` + 新增表原地升级，保住 cookie 与设置。",
-        "- `downloaded_count` 是**累计**字段（按 aweme_id 去重），`video_count`/`image_count`/"
-        "`total_works` 是**最近一次采集**的覆盖写；任务计数用 `task_run` 的基线差值，"
-        "不要用 `pool.stats`（那是进程累计值）。",
+        "- `downloaded_count` 是**累计**字段（按 aweme_id 去重），`video_count`/`image_count` 是"
+        "**最近一次采集**的覆盖写（界面「采集数」列 = 这两项之和）；`total_works` **不是采集出来的**，"
+        "它来自抖音主页 SSR 的 `aweme_count`，只在建档与昵称未变的同步里按计数覆盖，采集收尾不碰它——"
+        "所以它跟上面三个字段允许对不上（主页计数会把审核中、仅自己可见、刚删还没回收的作品也算进去）。"
+        "任务计数用 `task_run` 的基线差值，不要用 `pool.stats`（那是进程累计值）。",
         "- 删除作者档案只删记录：磁盘文件一律不动，`download_record` 保留（它是全局去重表）。",
         "",
         "---",
