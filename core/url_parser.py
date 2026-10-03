@@ -139,7 +139,10 @@ def classify_url(url: str) -> LinkKind:
             return LinkKind.HOME
 
     if path.startswith("/user/self"):
-        return LinkKind.FAVORITE if "favorite" in tab else LinkKind.FAVORITE
+        # 自己的主页固定是「我的收藏」入口；「我的喜欢」由调用方显式传 like 模式，
+        # 不靠这里判（早先写的是 `FAVORITE if "favorite" in tab else FAVORITE`，
+        # 两个分支一样，等于没判）。
+        return LinkKind.FAVORITE
     if path.startswith("/user/"):
         if tab == "like":
             return LinkKind.LIKE

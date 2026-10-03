@@ -8,7 +8,7 @@
  * 这里只负责"抽屉"这件事本身：原生 WebContentsView 永远盖在 DOM 上，
  * z-index 对它无效，所以抽屉打开时必须把视图挪到 1×1 角落，关掉再摆回来。
  */
-import { computed, watch } from "vue";
+import { computed, onBeforeUnmount, watch } from "vue";
 import { NDrawer, NDrawerContent } from "naive-ui";
 import AppIcon from "./AppIcon.vue";
 import TaskDetailPanels from "./TaskDetailPanels.vue";
@@ -29,6 +29,9 @@ watch(
     else popOverlay();
   }
 );
+
+// 抽屉还开着就被卸载时补一次 pop，否则遮罩计数只增不减（见 stores/ui.js）
+onBeforeUnmount(() => { if (props.show) popOverlay(); });
 </script>
 
 <template>

@@ -214,6 +214,8 @@ def scenario_allowlist() -> None:
         "snssdk1128://feed",
         "ms-windows-store://home",
         "javascript:alert(1)",
+        "data:text/html,<h1>hi</h1>",
+        "blob:https://www.douyin.com/abc",
         "",
     ]
     exe = UI / "node_modules" / "electron" / "dist" / "electron.exe"
@@ -245,6 +247,10 @@ def scenario_allowlist() -> None:
     check("snssdk1128:// 拦截", table.get("snssdk1128://feed") is False)
     check("ms-windows-store:// 拦截", table.get("ms-windows-store://home") is False)
     check("javascript: 拦截", table.get("javascript:alert(1)") is False)
+    check("data: 顶层导航拦截（远程页面换壳钓鱼的手法）",
+          table.get("data:text/html,<h1>hi</h1>") is False)
+    check("blob: 导航拦截（本项目没有一处靠它导航）",
+          table.get("blob:https://www.douyin.com/abc") is False)
     check("空地址拦截", table.get("") is False)
 
 

@@ -20,14 +20,6 @@ class NoneDataError(BaseError):
     """连续多次未采集到数据。上层可据此重试。"""
 
 
-class TimeoutException(BaseError):
-    """登录或人机验证超时。"""
-
-
-class CancelledByUser(BaseError):
-    """用户主动停止。"""
-
-
 def format_error_report(
     error: Any,
     context: Optional[Dict[str, Any]] = None,

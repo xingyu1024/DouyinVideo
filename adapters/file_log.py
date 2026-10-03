@@ -291,9 +291,8 @@ class FileObserver(DownloadObserver):
                 f"（{result.size / 1024:.0f}KB{elapsed}）", "INFO"
             )
             return
-        level = "WARN" if getattr(result, "reason", "") == "small" else "ERROR"
         self._log.write(
-            f"下载失败 [{slot}] {result.job.title}：{result.error}{elapsed}", level
+            f"下载失败 [{slot}] {result.job.title}：{result.error}{elapsed}", "ERROR"
         )
         self._log.write(f"  URL {result.job.url[:160]}", "DEBUG")
 

@@ -229,12 +229,6 @@ class MediaItem:
     # 图集
     images: List[ImageRef] = field(default_factory=list)
 
-    @property
-    def create_time_text(self) -> str:
-        if not self.create_time:
-            return ""
-        return str(self.create_time)
-
     @classmethod
     def from_aweme(cls, aweme: Dict[str, Any], best_quality: bool = False,
                    prefer_h264: bool = True) -> "MediaItem":
@@ -357,11 +351,17 @@ class DownloadResult:
     skipped: bool = False
     size: int = 0
     error: str = ""
+    # 用户按了「停止」而中止，不是下载本身出错。必须与失败分开计：
+    # 否则点一次停止，在飞的每个文件都会刷一条红色「下载失败」，
+    # 失败计数也跟着虚高（还会写进 task_run 历史）。
+    cancelled: bool = False
 
     @property
     def status(self) -> str:
         if self.skipped:
             return "skip"
+        if self.cancelled:
+            return "cancel"
         if self.ok:
             return "ok"
         return "fail"
@@ -375,6 +375,7 @@ class TaskStats:
     success: int = 0
     failed: int = 0
     skipped: int = 0
+    cancelled: int = 0
     bytes: int = 0
     started_at: float = field(default_factory=time.time)
 
@@ -384,6 +385,7 @@ class TaskStats:
             "success": self.success,
             "failed": self.failed,
             "skipped": self.skipped,
+            "cancelled": self.cancelled,
             "bytes": self.bytes,
         }
 
@@ -392,9 +394,6 @@ class TaskStats:
         self.success += other.success
         self.failed += other.failed
         self.skipped += other.skipped
+        self.cancelled += other.cancelled
         self.bytes += other.bytes
         return self
-
-    @property
-    def elapsed(self) -> float:
-        return max(time.time() - self.started_at, 0.0)

@@ -57,9 +57,25 @@ except ImportError:  # pragma: no cover
         pass
 
 
+def _chromium_version(path: Path) -> int:
+    """从 `.../chromium-1148/chrome-win64/chrome.exe` 里取出 1148。
+
+    不能直接按路径字符串排序：字典序下 `chromium-1148` < `chromium-998`，
+    两个版本并存时会选中更旧的那个。取不到数字给 -1，排在所有真版本前面。
+    """
+    for part in path.parts:
+        if part.startswith("chromium-"):
+            tail = part[len("chromium-"):]
+            return int(tail) if tail.isdigit() else -1
+    return -1
+
+
 def find_chromium(root: Path = APP_ROOT) -> Optional[str]:
     """在 browsers/ 下找 chromium 可执行文件，取版本号最大的一个。"""
-    candidates = sorted((root / "browsers").glob("chromium-*/chrome-win64/chrome.exe"))
+    candidates = sorted(
+        (root / "browsers").glob("chromium-*/chrome-win64/chrome.exe"),
+        key=_chromium_version,
+    )
     if candidates:
         return str(candidates[-1])
     legacy = root / "Chrome" / "chrome.exe"
@@ -127,6 +143,9 @@ class PlaywrightBrowser(BrowserPort):
         self.context = None
         self.page = None
         self._responses: List[Any] = []
+        # 只有走完 _bootstrap 才算真就绪。不能用 `browser is not None` 当判据：
+        # 连接/启动半途失败时 browser 已经有值，那样会看着"就绪"其实什么都不能用。
+        self._ready = False
 
     @property
     def is_attached(self) -> bool:
@@ -142,19 +161,44 @@ class PlaywrightBrowser(BrowserPort):
     # ---------- 生命周期 ----------
 
     def ensure_ready(self) -> None:
-        if self.browser is not None:
+        if self._ready:
             return
         if sync_playwright is None:
             raise RuntimeError("未安装 playwright，请先 pip install playwright")
 
-        if self._cdp_endpoint:
-            self._attach_remote()
-        else:
-            self._reject_headless_launch()
-            self._launch_own()
+        try:
+            if self._cdp_endpoint:
+                self._attach_remote()
+            else:
+                self._reject_headless_launch()
+                self._launch_own()
+        except BaseException:
+            # 连接/启动没成功就回滚。不回滚会留下"self.browser 有值、self.page 为
+            # None"的半死状态：下一次 ensure_ready 看着就绪直接返回，而
+            # set_cdp_endpoint 又以"已就绪"为由拒绝重连 —— 用户只能重启内核，
+            # 那条 CDP 连接和 Playwright 驱动也一直挂着。
+            self._abort_init()
+            raise
 
         self.page.on("response", self._on_response)
         self._bootstrap()
+        self._ready = True
+
+    def _abort_init(self) -> None:
+        """初始化中途失败的回滚：停掉 Playwright 驱动、把字段复位。
+
+        **不能直接调 close()**：接管模式下 self.browser 是 Electron 的浏览器，
+        close() 会连它一起关掉（整个内嵌视图黑掉）。playwright.stop() 只断开
+        连接、不关远端浏览器，正好是要的效果；自己拉起的那种浏览器由驱动一并收走。
+        """
+        try:
+            if self.playwright:
+                self.playwright.stop()
+        except Exception:  # noqa: BLE001 - 收尾失败不该盖住原始异常
+            pass
+        self.context = self.browser = self.page = self.playwright = None
+        self._attached = False
+        self._ready = False
 
     def _reject_headless_launch(self) -> None:
         """冻结内核没有"自己拉浏览器"这条路，缺 cdp_endpoint 就直接说清楚。
@@ -178,6 +222,11 @@ class PlaywrightBrowser(BrowserPort):
         Chromium（见 _attach_remote 与打包设计稿 r2）。这条路径服务的是 CLI 与诊断工具。
         """
         self.ctx.state("starting", "初始化浏览器")
+        # 必须在 launch() **之前**清：Chromium 启动时就把 HTTP(S)_PROXY 读进去了，
+        # 启动后再清对它没用（接管那条路是在 connect 之前清的，两条路要一致）。
+        cleared = strip_proxy_env()
+        if cleared:
+            self.ctx.log(f"已临时清理代理变量：{', '.join(cleared)}")
         self.playwright = sync_playwright().start()
 
         executable_path = find_chromium()
@@ -203,7 +252,6 @@ class PlaywrightBrowser(BrowserPort):
             user_agent=user_agent,
             viewport={"width": 1280, "height": 800},
         )
-        strip_proxy_env()  # 即便独立启动，后续也可能受益；保险起见统一清理
 
         cookies = self._load_cookies()
         if cookies:
@@ -354,6 +402,7 @@ class PlaywrightBrowser(BrowserPort):
                 pass
             self.context = self.browser = self.page = self.playwright = None
             self._attached = False
+            self._ready = False
             return
 
         for closer in (self.context, self.browser):
@@ -368,6 +417,7 @@ class PlaywrightBrowser(BrowserPort):
         except Exception:
             pass
         self.context = self.browser = self.page = self.playwright = None
+        self._ready = False
 
     # ---------- 页面操作 ----------
 

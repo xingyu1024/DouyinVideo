@@ -15,7 +15,7 @@ import { NButton, NDataTable, NSelect, NTabPane, NTabs, NTag, NTooltip } from "n
 import AppIcon from "../components/AppIcon.vue";
 import MediaPreview from "../components/MediaPreview.vue";
 import Pager from "../components/Pager.vue";
-import { canPreview } from "../utils/media";
+import { canPreview, mediaLabel } from "../utils/media";
 import {
   clearRecords,
   clearRuns,
@@ -67,11 +67,6 @@ const STATUS_META = {
   success: { label: "成功", tone: "success" },
   skipped: { label: "已跳过", tone: "default" },
   partial: { label: "部分成功", tone: "warning" },
-};
-
-const MEDIA_LABELS = {
-  video: "视频", image_album: "图集", image: "图片",
-  music: "音乐", cover: "封面", avatar: "头像",
 };
 
 function statusTag(row) {
@@ -232,7 +227,7 @@ const recordColumns = [
   { title: "主播", key: "author_name", width: 112, ellipsis: { tooltip: true } },
   {
     title: "类型", key: "media_type", width: 64,
-    render: (row) => MEDIA_LABELS[row.media_type] || row.media_type || "—",
+    render: (row) => mediaLabel(row, "—"),
   },
   { title: "状态", key: "status", width: 76, render: statusTag },
   {

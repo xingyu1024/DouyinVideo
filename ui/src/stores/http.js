@@ -13,11 +13,19 @@ export const conn = ref({ base: "", token: "", cdpPort: 0, projectRoot: "" });
 export async function request(method, path, payload) {
   const headers = { "Content-Type": "application/json" };
   if (conn.value.token) headers["X-Auth-Token"] = conn.value.token;
-  const response = await fetch(`${conn.value.base}${path}`, {
-    method,
-    headers,
-    body: payload === undefined ? undefined : JSON.stringify(payload),
-  });
+  let response;
+  try {
+    response = await fetch(`${conn.value.base}${path}`, {
+      method,
+      headers,
+      body: payload === undefined ? undefined : JSON.stringify(payload),
+    });
+  } catch (err) {
+    // 内核没起来 / 中途退出 / 网络断了时 fetch 会直接 reject。不接住的话，
+    // 调用方（onMounted 里的 refreshX、SSE 回调里的刷新）就是一条 unhandled
+    // rejection：界面留着旧数据，也不告诉用户出了什么事。
+    return { ok: false, error: `连不上内核（${err?.message || err}）` };
+  }
   let data = {};
   try {
     data = await response.json();

@@ -53,14 +53,6 @@ RUN_STATUSES = ("running", "completed", "cancelled", "failed")
 # 匿名访问抖音也会拿到几十条 cookie，条数不能当登录态用。
 LOGIN_COOKIE_NAMES = ("sessionid", "sessionid_ss", "sid_tt", "sid_guard", "uid_tt")
 
-DEFAULT_NAME_RULE = {
-    "datetime_format": "%Y%m%d%H%M%S",
-    "desc_length": 50,
-    "video_name": "%authorName_%desc_%id",
-    "image_name": "%basename",
-    "image_album_name": "%authorName_%desc_%id",
-}
-
 DEFAULT_NAME_RULE_SPECS: Dict[str, tuple] = {
     # 键名: (列类型, 默认值)
     "datetime_format": ("TEXT", "%Y%m%d%H%M%S"),
@@ -1036,14 +1028,18 @@ class ConfigDB:
     }
 
     def author_filter_counts(self) -> Dict[str, int]:
-        """各筛选档位的条数，供界面标签上的角标直接用。"""
-        counts: Dict[str, int] = {}
-        for key, where in self.AUTHOR_FILTERS.items():
-            sql = "SELECT COUNT(*) AS n FROM author"
-            if where:
-                sql += f" WHERE {where}"
-            counts[key] = int(self.conn.execute(sql).fetchone()["n"])
-        return counts
+        """各筛选档位的条数，供界面标签上的角标直接用。
+
+        一条 SQL 出全部档位（SUM(CASE WHEN …)），不是每个档位各扫一次表：
+        `/api/authors` 每翻一页、每换一次筛选都会调它，5 次全表扫描是白烧的。
+        条件片段仍取自 AUTHOR_FILTERS —— 不在这里另抄一份，否则筛选与角标会漂移。
+        """
+        parts = [
+            f"SUM(CASE WHEN {where or '1'} THEN 1 ELSE 0 END) AS n_{key}"
+            for key, where in self.AUTHOR_FILTERS.items()
+        ]
+        row = self.conn.execute(f"SELECT {', '.join(parts)} FROM author").fetchone()
+        return {key: int(row[f"n_{key}"] or 0) for key in self.AUTHOR_FILTERS}
 
     # 排序档位。值直接是 ORDER BY 片段，所以只允许这张表里出现过的键 —— 界面传什么都进不来。
     AUTHOR_SORTS: Dict[str, str] = {

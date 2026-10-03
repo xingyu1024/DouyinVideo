@@ -11,7 +11,9 @@
 import { computed, reactive } from "vue";
 import { conn, get, post } from "./http";
 import { notify } from "./ui";
-import { data, refreshAuthors, refreshRecords, refreshRuns } from "./data";
+import {
+  data, refreshAuthors, refreshRecent, refreshRecords, refreshRuns,
+} from "./data";
 
 // health：内核的登录态/账号变了会主动推一条（外壳同步 cookie 后触发），
 // 界面靠它自动翻转登录状态，不必等用户去点什么。
@@ -173,6 +175,9 @@ function handleEvent(kind, payload) {
       refreshRuns();
       refreshAuthors();
       refreshSystemInfo();
+      // 主页「最近下载」也要跟着变：它只在 onMounted 里拉过一次，任务结束时
+      // 不刷的话，用户停在主页时新下的作品不会出现，得切走再切回来。
+      refreshRecent();
     }
     return;
   }

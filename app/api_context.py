@@ -73,11 +73,6 @@ class EventBroadcaster:
         with self._lock:
             return list(self._recent)
 
-    @property
-    def subscriber_count(self) -> int:
-        with self._lock:
-            return len(self._queues)
-
 
 class AskChannel:
     """核心层向 UI 索取输入：发 ask 事件 → 阻塞等待 UI 回话。

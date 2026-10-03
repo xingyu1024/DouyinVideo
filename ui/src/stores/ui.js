@@ -18,6 +18,12 @@ export const loadingBarApi = shallowRef(null);
 /**
  * 遮罩层计数。内嵌浏览器是 Electron 的原生层，永远盖在 DOM 之上，
  * z-index 对它无效 —— 所以模态打开期间要把它临时挪到 1×1 的角落去。
+ *
+ * **计数必须配平**：push 与 pop 是一对，只增不减会把浏览器永久停在 1×1 ——
+ * 表现为「去登录」按钮看着能点、点了没反应，只能重启界面。各处都是
+ * 「打开时 push、关闭时 pop」，所以每个 push 的组件还要在 onBeforeUnmount 里
+ * 补一次 pop：弹窗还开着就被卸载（路由切换、SSE 掉线后 ask 被清）时，
+ * 那个 pop 永远不会来。
  */
 export const ui = reactive({ overlays: 0 });
 

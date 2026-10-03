@@ -74,3 +74,23 @@ export function shortenUrl(url, head = 22) {
   if (text.length <= head + 1) return text;
   return `${text.slice(0, head)}…`;
 }
+
+const EMOJI_RE = /\p{Extended_Pictographic}/u;
+
+/** 这个字符是不是 emoji（emoji 头像不该再套大写、也不该套纯色底）。 */
+export function isEmojiChar(ch) {
+  return EMOJI_RE.test(String(ch || ""));
+}
+
+/**
+ * 头像占位字符：昵称的第一个字符（emoji 原样保留），空昵称给 fallback。
+ *
+ * 侧栏账号卡与主页清单两处都要它。以前两处各写了一份 `Array.from(name)[0]`
+ * 加 `\p{Extended_Pictographic}` 判断，改一处漏一处就会长得不一样。
+ */
+export function avatarChar(name, fallback = "?") {
+  const text = String(name || "").trim();
+  if (!text) return fallback;
+  const ch = Array.from(text)[0];
+  return isEmojiChar(ch) ? ch : ch.toUpperCase();
+}

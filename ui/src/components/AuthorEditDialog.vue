@@ -8,7 +8,7 @@
  * ⚠ 改「主播名称」会联动磁盘目录名（只改目录、不改已下载的文件名），
  * 这是既有约定，所以按钮文案用"保存并改名"而不是含糊的"确定"。
  */
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { NButton, NInput, NModal, useMessage } from "naive-ui";
 import AppIcon from "./AppIcon.vue";
 import { popOverlay, pushOverlay, updateAuthor } from "../api";
@@ -62,6 +62,9 @@ watch(
     }
   }
 );
+
+// 弹窗还开着就被卸载时补一次 pop，否则遮罩计数只增不减（见 stores/ui.js）
+onBeforeUnmount(() => { if (props.show) popOverlay(); });
 
 async function pick() {
   const picked = await pickDirectory();

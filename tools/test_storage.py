@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT))
 import core.storage as storage  # noqa: E402
 from core.storage import ConfigDB, get_db  # noqa: E402
 
-passed, failed = 0, 0
+passed, failed, skipped = 0, 0, 0
 
 
 def check(name, cond, detail=""):
@@ -31,6 +31,17 @@ def check(name, cond, detail=""):
     else:
         failed += 1
         print(f"  [失败] {name} {detail}")
+
+
+def skip(name, reason=""):
+    """数据不在场时的显式跳过：计入跳过数，**不计入通过**。
+
+    不能写成 `check(name, True)`：那样套件会在什么都没验证的情况下显示全绿
+    （干净检出上 CI 就是这么骗过自己的）。跳过数会打印出来，看得见。
+    """
+    global skipped
+    skipped += 1
+    print(f"  [跳过] {name}{('：' + reason) if reason else ''}")
 
 
 def test_temp_db():
@@ -121,13 +132,24 @@ def test_temp_db():
 
 
 def test_real_db():
+    """真实库：只读检查。
+
+    这台机器上真的跑过程序、登录并采集过，库里才有可校验的数据；干净检出
+    （CI、新机器）上 `get_db()` 会现建一个空库。空库时**跳过**而不是断言失败——
+    「真实库有 cookie」是开发机的既有事实，不是这套代码要保证的行为。原来写成
+    `check(..., db.cookie_count() > 0)`，CI 上必然红（见 README「测试」节的
+    `--skip-node` 一节）。
+    """
     print("\n[7] 真实库：只读检查（不写入）")
     db = get_db()
     print(f"  数据库：{db.db_path}")
     print(f"  迁移来源：{db.get_meta('migrated_from')}")
     check("数据库文件存在", db.db_path.exists())
-    check("cookie 已迁移", db.cookie_count() > 0, db.cookie_count())
-    check("下载列表已迁移", db.download_list_count() >= 0, db.download_list_count())
+    cookies = db.cookie_count()
+    if cookies > 0:
+        check("cookie 已迁移", True, cookies)
+    else:
+        skip("cookie 已迁移", "空库（干净检出），没有可校验的历史数据")
     ds = db.get_download_settings()
     print(f"  init_url = {ds['init_url']}")
     print(f"  force_best_quality = {ds['force_best_quality']}")
@@ -480,6 +502,7 @@ if __name__ == "__main__":
     test_concurrent_read()
     test_records_runs_paging_and_delete()
     print("\n" + "=" * 60)
-    print(f"结果：通过 {passed}，失败 {failed}")
+    print(f"结果：通过 {passed}，失败 {failed}"
+          + (f"，跳过 {skipped}" if skipped else ""))
     print("=" * 60)
     sys.exit(1 if failed else 0)

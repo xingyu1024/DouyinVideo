@@ -87,7 +87,7 @@ unset ELECTRON_RUN_AS_NODE          # Git Bash
 
 ## 测试
 
-21 个套件、共 **900+ 项**，全部离线可跑（下载 / 服务端测试起本地 HTTP，e2e 真起 Electron）。
+21 个套件、共 **980+ 项**，全部离线可跑（下载 / 服务端测试起本地 HTTP，e2e 真起 Electron）。
 一条命令跑全部：
 
 ```bash
@@ -96,35 +96,43 @@ python tools/run_tests.py storage    # 只跑文件名含关键词的套件
 python tools/run_tests.py --skip-node  # 跳过依赖 node/Electron 的套件
 ```
 
+`run_tests.py` 只认各套件收尾那行「结果：通过 N，失败 M」——认不出就按失败处理，
+不会静默显示成全绿（子进程按 UTF-8 输出，收尾行才解析得到）。
+
 推上 GitHub 后，`.github/workflows/tests.yml` 会在每次 push / PR 用 `--skip-node`
-跑一遍内核侧套件；依赖 Electron 的 e2e 不进 CI，按下面「改界面后四步验证」在本机跑。
+跑一遍内核侧套件。**这条命令在干净检出上必须能跑绿**：不依赖 `config/config.db`
+（它被 gitignore，CI 上没有）与 `ui/node_modules`。依赖 Electron 的 e2e 与
+`test_protocol_guard.py` 不进 CI，按下面「改界面后四步验证」在本机跑。
 
 `test_ui_e2e.py` 的十几项读 `config/config.db` 里的真实数据（行内采集按钮、修改弹窗、最近下载、
 记录路径能不能还原），空库时它们跳过而不是失败，库里有主播和下载记录时会多出十几项：
 
 ```bash
-python tools/test_storage.py         #  84   配置库（含旧配置迁移）
+python tools/test_storage.py         #  83   配置库（含旧配置迁移；干净检出上空库那节跳过）
 python tools/test_url_parser.py      #  35   链接识别
 python tools/test_naming.py          #  52   文件名模板
-python tools/test_downloader.py      #  38   多线程下载（起本地 HTTP 服务）
+python tools/test_downloader.py      #  43   多线程下载（起本地 HTTP 服务）
 python tools/test_service.py         #  78   采集模式编排（假浏览器，含主页批量 / 只加入清单 / 短链入口）
 python tools/test_record.py          #  49   数据层去重、任务历史与发布时间
 python tools/test_author.py          #  95   主页档案与改名
-python tools/test_server.py          # 172   内核 REST 接口（含静态/媒体/日志的路径护栏）
+python tools/test_server.py          # 179   内核 REST 接口（含静态/媒体/日志/打开目录的路径护栏）
 python tools/test_cli.py             #  11   命令行参数拼装
 python tools/test_logging.py         #  29   日志系统
 python tools/test_paths.py           #  17   路径锚点：APP_ROOT / DATA_ROOT 各形态
 python tools/test_save_root.py       #  28   保存根锚定：产物进数据根而不是 CWD，落库仍是相对串（有记录时 30）
 python tools/test_data_root.py       #  37   外壳数据根判定：PORTABLE 标记决定四种走法（要 node）
 python tools/test_kernel_launch.py   #  32   内核启动计划：源码态/打包态分叉怎么拼 argv（要 node）
-python tools/test_browser.py         #  34   浏览器适配器：三级回退选哪个 + 冻结态缺接管目标怎么报错
+python tools/test_browser.py         #  40   浏览器适配器：三级回退选哪个 + 冻结态缺接管目标怎么报错 + 初始化失败回滚
 python tools/test_packaging.py       #  45   出包契约：builder 配置/脚本顺序/asar 与 resources 的目录名对得上 + 版本单源（要 node）
-python tools/test_protocol_guard.py  #  13   架构边界：core 不许依赖 adapters
+python tools/test_protocol_guard.py  #  15   外部协议拦截：douyin:// 之类不弹 Microsoft Store（要 Electron）
 python tools/test_updater.py         #  80   自动更新：形态分档 + 版本比较 + 有无更新源（要 node）
 python tools/test_ui_style.py        #  19   样式守卫：禁色值字面量 / 对比度
-python tools/test_preview.py         #  12   预览类型单源：图集代表行走弹窗，视图里不许再抄白名单（要 node）
+python tools/test_preview.py         #  16   预览类型单源：图集代表行走弹窗，视图里不许再抄白名单/标签表（要 node）
 python tools/test_ui_e2e.py          #  30+  界面端到端（真起 Electron；清单/记录有数据时更多）
 ```
+
+**架构边界**（`core/` 不许依赖 `adapters/`、`app/` 与外部库）由 `test_downloader.py` 的
+`[8] 架构边界` 守着，不是 `test_protocol_guard.py`——后者管的是外部协议拦截。
 
 e2e 的【3】内嵌浏览器要 `config/config.db` 里还留着登录态：掉登录时内核会等扫码 60 秒再超时，
 那节连着后面的界面探针一起红。本机开发库掉登录时用 `python tools/test_ui_e2e.py --skip-browser`。

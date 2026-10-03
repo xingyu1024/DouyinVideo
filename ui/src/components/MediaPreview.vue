@@ -13,7 +13,7 @@
  *     永远盖在 DOM 上、z-index 无效，只能靠计数把原生视图挪走。
  *  ③ 能渲染哪些类型由 `utils/media.js` 单源决定，别在这里再抄一份。
  */
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { NButton, NModal } from "naive-ui";
 import AppIcon from "./AppIcon.vue";
 import { canPreview, previewTag } from "../utils/media";
@@ -94,6 +94,9 @@ watch(
     else popOverlay();
   }
 );
+
+// 弹窗还开着就被卸载时补一次 pop，否则遮罩计数只增不减（见 stores/ui.js）
+onBeforeUnmount(() => { if (props.show) popOverlay(); });
 </script>
 
 <template>

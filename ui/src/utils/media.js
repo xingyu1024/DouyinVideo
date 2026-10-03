@@ -29,3 +29,28 @@ export function previewTag(row) {
 export function canPreview(row) {
   return Boolean(previewTag(row)) && Boolean(row?.file_path);
 }
+
+/** 类型 → 界面上的中文名。键与 TAG_BY_TYPE / core/storage.RECORD_MEDIA_TYPES 同源。 */
+const LABEL_BY_TYPE = {
+  video: "视频",
+  image_album: "图集",
+  image: "图片",
+  music: "音乐",
+  cover: "封面",
+  avatar: "头像",
+};
+
+/**
+ * 这条记录该显示成什么类型名；认不出的类型退回 fallback。
+ *
+ * 与 previewTag 共用同一张键表。以前主页「最近下载」和下载记录页各抄了一份中文名，
+ * 主页那份漏了 cover/avatar，于是同一条封面记录在主页显示「作品」、在记录页显示
+ * 「封面」——正是 D48 记下的那类漂移（判断条件抽了单源、旁边那张表漏了），别再抄。
+ *
+ * 认不出的类型不该硬编一个中文名：落库侧 `add_download_record` 本来就把白名单
+ * 以外的值改写成 video，所以走到这里说明是"界面比库旧"的过渡期，退回调用方给的
+ * 占位符（主页给「作品」、记录页给「—」）比编一个名字诚实。
+ */
+export function mediaLabel(row, fallback = "作品") {
+  return LABEL_BY_TYPE[row?.media_type] || fallback;
+}

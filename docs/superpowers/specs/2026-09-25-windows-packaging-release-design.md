@@ -187,7 +187,7 @@ r2 把 M1 的**范围收窄**：只验"Python 内核能不能脱离 `.venv` 冻�
 - 新增 `core/paths.py` 作为唯一出口：优先 `DY_DATA_ROOT`，其次冻结态
   （`getattr(sys, "frozen", False)`）回落 `%APPDATA%\DouyinVideo`，都没有则沿用
   `__file__/../..`。放 `core/` 是因为 `adapters → core` 是允许方向，反过来会被
-  `test_protocol_guard.py` 拦住。
+  `test_downloader.py` 的 `[8] 架构边界` 用例拦住。
 - **实现时把根拆成了两个**：`APP_ROOT`（程序在哪，冻结态是 exe 目录）
   与 `DATA_ROOT`（数据写哪，喂库与日志）。合并成一个会立刻踩到新问题是：
   随包资源属只读载荷、不该跟着可写根跑，旧配置迁移文件同理。

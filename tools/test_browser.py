@@ -303,6 +303,10 @@ def _spy_launch(self) -> None:
     self.page = "stub"
 
 
+# 存下真身：这两个是**类属性**，不还原会一直污染后面所有用例（包括别的套件里
+# 那些以为拿到的是真实现的断言）。
+_saved_launch_own = browser_mod.PlaywrightBrowser._launch_own
+_saved_attach_remote = browser_mod.PlaywrightBrowser._attach_remote
 browser_mod.PlaywrightBrowser._launch_own = _spy_launch
 
 _saved_frozen = browser_mod.IS_FROZEN
@@ -342,6 +346,8 @@ try:
     check("源码态照旧走三级回退", _LAUNCHED == [True], str(_LAUNCHED))
 finally:
     browser_mod.IS_FROZEN = _saved_frozen
+    browser_mod.PlaywrightBrowser._launch_own = _saved_launch_own
+    browser_mod.PlaywrightBrowser._attach_remote = _saved_attach_remote
 
 # ============================================================ 【7】
 print("\n【7】_bootstrap 收尾：页面自己在跳时不许把登录成功的会话判成失败")
@@ -462,6 +468,60 @@ _bootstrap_src = inspect.getsource(browser_mod.PlaywrightBrowser._bootstrap)
 check("_bootstrap 里不许出现裸 page.goto（打断一律走 _safe_goto / home）",
       "self.page.goto(" not in _bootstrap_src,
       [ln.strip() for ln in _bootstrap_src.splitlines() if "self.page.goto(" in ln])
+
+# ============================================================ 【8】
+print("\n【8】初始化半途失败要回滚：不留半死状态、不泄漏驱动")
+
+_ABORT_STOPS: List[str] = []
+
+
+class _FakePlaywright:
+    """只实现 _abort_init 会用到的那一个方法。"""
+
+    def stop(self) -> None:
+        _ABORT_STOPS.append("stopped")
+
+
+def _attach_then_fail(self) -> None:
+    # 真机现场：connect_over_cdp 成功、self.browser 已经有值，但列表里找不到
+    # 带标记的页面（Electron 还没把内嵌视图的占位页加载出来就会这样）。
+    self.playwright = _FakePlaywright()
+    self.browser = "cdp-browser"
+    raise RuntimeError("内嵌浏览器里没有找到标记页面")
+
+
+_saved_attach2 = browser_mod.PlaywrightBrowser._attach_remote
+try:
+    browser_mod.PlaywrightBrowser._attach_remote = _attach_then_fail
+    probe = browser_mod.PlaywrightBrowser(cdp_endpoint="http://127.0.0.1:9333")
+    try:
+        probe.ensure_ready()
+        check("半途失败会抛出去", False, "没抛异常")
+    except RuntimeError:
+        check("半途失败会抛出去", True)
+    check("失败后没有留下 browser/page 残值",
+          probe.browser is None and probe.page is None,
+          f"browser={probe.browser!r} page={probe.page!r}")
+    check("失败后停掉了 Playwright 驱动（不泄漏连接）",
+          _ABORT_STOPS == ["stopped"], str(_ABORT_STOPS))
+    check("失败后不算就绪（下一次还能重来）", probe._ready is False)
+
+    # 关键回归：以前 ensure_ready 用 `browser is not None` 早返回，于是重试时
+    # 看着"已就绪"直接返回，而 set_cdp_endpoint 又以"已就绪"为由拒绝重连——
+    # 用户被卡到只能重启内核。现在两个判据都改看 _ready / 真连接。
+    try:
+        probe.set_cdp_endpoint("http://127.0.0.1:9334")
+        check("失败后还能重新指定接管目标", probe._cdp_endpoint.endswith(":9334"),
+              probe._cdp_endpoint)
+    except RuntimeError as exc:
+        check("失败后还能重新指定接管目标", False, str(exc))
+    try:
+        probe.ensure_ready()
+        check("失败后重试会真的再走一次初始化", False, "没有重新初始化")
+    except RuntimeError:
+        check("失败后重试会真的再走一次初始化", True)
+finally:
+    browser_mod.PlaywrightBrowser._attach_remote = _saved_attach2
 
 # ============================================================ 汇总
 

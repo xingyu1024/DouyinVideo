@@ -197,6 +197,10 @@ class ApiApp:
         self.runner = TaskRunner(self.bus, executor=self.executor)
         self.runtime: Optional[Runtime] = None
         self._lock = threading.Lock()
+        # 退出信号：/api/system/shutdown 与 Ctrl+C 都汇到这里，主线程据此走收尾。
+        # 早先那条接口是起个线程 os._exit(0)，把 main() 的 finally 整个跳过 ——
+        # runtime.close() 里的 WAL checkpoint、断开浏览器、日志落盘全没了。
+        self.stop_event = threading.Event()
 
     # ---------- 内核装配 ----------
 
@@ -517,8 +521,10 @@ class ApiApp:
             "log_dir": log_dir,
             "records": db.download_record_count() if db else 0,
             "runs": db.task_run_count() if db else 0,
-            "authors": len(db.get_authors(only_enabled=False)) if db else 0,
-            "list": len(db.get_download_list(only_enabled=False)) if db else 0,
+            # 用 COUNT(*) 而不是把整表拉进内存再 len()：这两张表会越用越长，
+            # 而这段在每次 bootstrap（界面首屏）与 /api/system/info 上都会跑。
+            "authors": db.author_count() if db else 0,
+            "list": db.download_list_count() if db else 0,
             "cookies": db.cookie_count() if db else 0,
             "uptime": round(time.time() - self.started_at, 1),
         }
@@ -590,6 +596,30 @@ class ApiApp:
                 pass
         return {"ok": True}
 
+    def _open_roots(self) -> List[Path]:
+        """允许「打开」的根目录。
+
+        默认就是数据根。但 save_dir / log_dir 这两个设置项可以被用户写成绝对路径
+        （产物存 D 盘、日志放别处），那种情况下文件本来就落在数据根之外，
+        不把它们算进来，自己的护栏反而会让「打开目录」按钮失效。
+        最多三处，且都来自本机配置，不构成新的越界面。
+        """
+        roots: List[Path] = [DATA_ROOT]
+        if self.runtime:
+            try:
+                settings = self.db.get_download_settings()
+            except Exception:  # noqa: BLE001 - 读不到设置就只留数据根
+                settings = {}
+            for key in ("save_dir", "log_dir"):
+                value = str(settings.get(key) or "").strip()
+                if not value:
+                    continue
+                candidate = Path(value)
+                roots.append(
+                    candidate if candidate.is_absolute() else DATA_ROOT / candidate
+                )
+        return roots
+
     def open_path(self, target: str, select: bool = True) -> Dict[str, Any]:
         """在资源管理器里打开目录/文件（给 UI 的"打开目录"按钮用）。
 
@@ -601,6 +631,11 @@ class ApiApp:
             path = Path(target)
             if not path.is_absolute():
                 path = DATA_ROOT / path
+            # 与 _media / _static / read_log 同一套护栏。这里是唯一会**启动外部
+            # 程序**的接口（select=False 时用系统默认程序打开文件），没有护栏时，
+            # 任何拿到 token 的请求都能 os.startfile("C:\\Windows\\System32\\calc.exe")。
+            if not any(_within(path, root) for root in self._open_roots()):
+                return {"ok": False, "error": "不允许打开数据根以外的路径"}
             if path.is_dir():
                 os.startfile(str(path))  # type: ignore[attr-defined]
             elif path.is_file():
@@ -1180,16 +1215,21 @@ class ApiHandler(BaseHTTPRequestHandler):
         if path == "/api/system/note":
             return app.note(str(payload.get("message", "")), str(payload.get("level", "info")))
         if path == "/api/system/shutdown":
-            # Electron 退出时调用：给内核一个收尾的机会（落日志、断开浏览器）
+            # Electron 退出时调用：给内核一个收尾的机会（落日志、断开浏览器、
+            # checkpoint WAL）。延迟一下是为了让这个响应先发出去。
             app.api_context.log("收到退出指令，正在收尾…", "info")
             threading.Thread(target=self._delayed_shutdown, daemon=True).start()
             return {"ok": True, "shutting_down": True}
         return {"ok": False, "error": f"未知接口：{path}"}
 
-    @staticmethod
-    def _delayed_shutdown(delay: float = 0.8) -> None:
+    def _delayed_shutdown(self, delay: float = 0.8) -> None:
+        """稍等片刻再叫醒主线程去收尾。
+
+        只设事件、不 os._exit：真正的清理在 main() 的 finally 里（app.shutdown()
+        → runtime.close()），必须让它跑完。
+        """
         time.sleep(delay)
-        os._exit(0)
+        self.app.stop_event.set()
 
     # ---- 具体动作 ----
 
@@ -1497,13 +1537,18 @@ def main(argv: Optional[List[str]] = None) -> int:
     app.boot()
     print(f"READY http://{app.host}:{app.port}", flush=True)
     try:
-        while True:
-            time.sleep(0.5)
+        # 等退出信号：Ctrl+C，或外壳调 /api/system/shutdown 后由 _delayed_shutdown
+        # 设起 stop_event。主线程必须醒着走到 finally，收尾才不会被跳过。
+        app.stop_event.wait()
     except KeyboardInterrupt:
         pass
     finally:
         app.shutdown()
         server.shutdown()
+        try:
+            server.server_close()
+        except Exception:  # noqa: BLE001 - 已经关掉了就别再报错
+            pass
     return 0
 
 

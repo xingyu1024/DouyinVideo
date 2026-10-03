@@ -1151,7 +1151,8 @@ class DownloadService:
             # 跨任务的累计值——否则同一个程序里跑第二次任务，汇总会把第一次的
             # 也算进来。库里存的也是这个口径，两边对得上。
             stats = self._task_summary or {
-                key: 0 for key in ("total", "success", "failed", "skipped", "bytes")
+                key: 0 for key in ("total", "success", "failed", "skipped",
+                                   "cancelled", "bytes")
             }
             self._task_summary = None
             self.ctx.log("=" * 53)
@@ -1161,6 +1162,10 @@ class DownloadService:
             self.ctx.log(f"* 成功下载：{stats['success']}")
             self.ctx.log(f"* 跳过已存在：{stats['skipped']}")
             self.ctx.log(f"* 失败：{stats['failed']}")
+            if stats.get("cancelled"):
+                # 取消不计进文件总数（见 DownloadPool._record），单独说一句，
+                # 否则"停了以后什么都没下"看着像出了错
+                self.ctx.log(f"* 已取消：{stats['cancelled']}")
             self.ctx.log(f"* 总流量：{format_size(stats['bytes'])}")
             self.ctx.log("=" * 53)
 

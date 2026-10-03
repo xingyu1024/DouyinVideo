@@ -9,7 +9,7 @@
  * 识别只做本地字符匹配（与首屏同一套 `recognize`）：认得出是主播主页就允许提交，
  * 短链也放行——它展开成什么由内核那一步的页面说了算，界面上不重复联网跳一次。
  */
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { NButton, NInput, NModal } from "naive-ui";
 import AppIcon from "./AppIcon.vue";
 import { diagnose, notify, popOverlay, pushOverlay, recognize, startTask, task } from "../api";
@@ -53,6 +53,9 @@ watch(
     }
   }
 );
+
+// 弹窗还开着就被卸载时补一次 pop，否则遮罩计数只增不减（见 stores/ui.js）
+onBeforeUnmount(() => { if (props.show) popOverlay(); });
 
 async function add() {
   if (!canStart.value) return;

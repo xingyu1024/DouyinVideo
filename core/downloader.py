@@ -159,7 +159,7 @@ class DownloadPool:
     def _run_one(self, job: DownloadJob) -> DownloadResult:
         """工作线程入口：取槽位 → 下载 → 归还槽位 → 记统计。"""
         if self.token.is_cancelled():
-            result = DownloadResult(job=job, ok=False, error="已取消")
+            result = DownloadResult(job=job, ok=False, error="已取消", cancelled=True)
             self._record(result)
             return result
 
@@ -167,7 +167,7 @@ class DownloadPool:
         try:
             result = self.fetcher.download(job, self.observer, slot, self.token)
         except CancelledError as exc:
-            result = DownloadResult(job=job, ok=False, error=str(exc))
+            result = DownloadResult(job=job, ok=False, error=str(exc), cancelled=True)
         except Exception as exc:
             result = DownloadResult(job=job, ok=False, error=str(exc))
         finally:
@@ -178,17 +178,27 @@ class DownloadPool:
 
     def _record(self, result: DownloadResult) -> None:
         with self._lock:
-            self.stats.total += 1
-            if result.skipped:
+            if result.cancelled:
+                # 「用户点了停止」不是一次下载：不计进 failed（否则点一次停止就刷
+                # 一串红色"下载失败"、失败计数还写进任务历史），也**不计进 total**
+                # —— 计进去会破坏 `total = success + failed + skipped` 这个口径，
+                # 而库里 task_run 存的正是这几个数。任务状态由 token 判成 cancelled。
+                self.stats.cancelled += 1
+            elif result.skipped:
+                self.stats.total += 1
                 self.stats.skipped += 1
             elif result.ok:
+                self.stats.total += 1
                 self.stats.success += 1
                 self.stats.bytes += result.size
             else:
+                self.stats.total += 1
                 self.stats.failed += 1
         if self.ctx:
             if result.skipped:
                 self.ctx.log(f"{result.job.title} 已存在，跳过", "info")
+            elif result.cancelled:
+                self.ctx.log(f"{result.job.title} 已取消", "warn")
             elif result.ok:
                 self.ctx.log(f"{result.job.title} 下载完成", "success")
             else:

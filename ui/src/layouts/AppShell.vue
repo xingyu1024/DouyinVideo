@@ -10,7 +10,7 @@
  * 只在需要人工介入（登录 / 人机验证）或用户点主页链接时才占位置。
  * 之所以是"挪成 1×1"而不是隐藏，是因为隐藏会让页面停止渲染、采集随之卡住。
  */
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { NButton, NInput, NModal, NTooltip } from "naive-ui";
 import AppIcon from "../components/AppIcon.vue";
@@ -19,6 +19,7 @@ import TaskBar from "../components/TaskBar.vue";
 import TaskDetailDrawer from "../components/TaskDetailDrawer.vue";
 import { answerAsk, batchRow, browser, data, hasDesktop, loggedIn, openBrowser, popOverlay, pushOverlay, session, task, taskbarHidden } from "../api";
 import { parkBrowserView } from "../utils/browser-view";
+import { avatarChar as pickAvatarChar } from "../utils/format";
 
 const router = useRouter();
 const route = useRoute();
@@ -75,13 +76,8 @@ const detailOpen = ref(false);
    记下来的，读不到就只显示登录状态，不显示昵称。 */
 const accountName = computed(() => session.health.account?.nickname || "");
 
-/** 头像占位：取昵称首个字符，与主页清单同一套做法；没昵称时用「抖」。 */
-const avatarChar = computed(() => {
-  const name = accountName.value.trim();
-  if (!name) return "抖";
-  const ch = Array.from(name)[0];
-  return /\p{Extended_Pictographic}/u.test(ch) ? ch : ch.toUpperCase();
-});
+/** 头像占位：取昵称首个字符，与主页清单共用 utils/format.avatarChar；没昵称时用「抖」。 */
+const avatarChar = computed(() => pickAvatarChar(accountName.value, "抖"));
 
 function openAccount() {
   openBrowser(loggedIn.value ? "manual" : "login");
@@ -113,6 +109,9 @@ watch(
     }
   }
 );
+
+// 提问弹窗还开着就被卸载时补一次 pop，否则遮罩计数只增不减（见 stores/ui.js）
+onBeforeUnmount(() => { if (task.ask) popOverlay(); });
 
 function submitAsk() {
   answerAsk(askValue.value);

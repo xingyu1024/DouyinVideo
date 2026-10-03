@@ -69,15 +69,20 @@ def load_preview_table() -> Dict[str, Any]:
     script = (
         "import * as m from " + json.dumps(MEDIA_MODULE.as_uri()) + ";"
         "const row = (t, p) => ({ media_type: t, file_path: p });"
-        "const tags = {};"
-        "for (const t of process.env.DY_TYPES.split(',')) tags[t] = m.previewTag(row(t, 'a.jpg'));"
+        "const tags = {}; const labels = {};"
+        "for (const t of process.env.DY_TYPES.split(',')) {"
+        "  tags[t] = m.previewTag(row(t, 'a.jpg'));"
+        "  labels[t] = m.mediaLabel(row(t, ''));"
+        "}"
         "console.log(JSON.stringify({"
-        "  tags,"
+        "  tags, labels,"
         "  noPath: m.canPreview(row('image', '')),"
         "  unknown: m.canPreview(row('other', 'a.bin')),"
         "  known: m.canPreview(row('image', 'a.jpg')),"
         "  album: m.canPreview(row('image_album', 'a.jpeg')),"
         "  noType: m.previewTag(null),"
+        "  unknownLabel: m.mediaLabel(row('other', '')),"
+        "  nullLabel: m.mediaLabel(null),"
         "}));"
     )
     proc = subprocess.run(
@@ -125,6 +130,16 @@ def guard_type_table() -> None:
     check("类型表以外的 media_type（如 other）不预览", table["unknown"] is False)
     check("空行不炸（预览入口拿到的可能是 null）", table["noType"] == "")
 
+    labels = table["labels"]
+    missing_labels = [t for t in RECORD_MEDIA_TYPES if not labels.get(t)]
+    check("库里每个 media_type 都有中文名", not missing_labels,
+          f"这些类型没有名字：{missing_labels}")
+    check("中文名互不相同（图集和图片不能都叫一个名字）",
+          len(set(labels.values())) == len(RECORD_MEDIA_TYPES), str(labels))
+    check("认不出的类型退回「作品」而不是空白",
+          table["unknownLabel"] == "作品" and table["nullLabel"] == "作品",
+          f"other={table['unknownLabel']!r} null={table['nullLabel']!r}")
+
 
 # ---------------------------------------------------------------- 【2】源码守卫
 
@@ -160,6 +175,21 @@ def guard_single_source() -> None:
                 offenders.append(path.relative_to(ROOT).as_posix())
     check("媒体类型白名单没有第二份字面量（视图里再抄一处就会再错一处）",
           not offenders, f"这些文件里还写着枚举：{sorted(offenders)}")
+
+    # 中文名也必须是单源。主页「最近下载」与下载记录页曾各抄一份，主页那份漏了
+    # cover/avatar，同一条封面记录在两边显示不同的名字 —— 与 D48 同一类漂移。
+    # 指纹取"两个中文类型名同处一个文件"（现在只有 media.js 同时出现这两个词），
+    # 比按单个词抓稳：主页文案里本来就会单独出现「视频」。
+    label_offenders: List[str] = []
+    for pattern in ("*.vue", "*.js"):
+        for path in UI_SRC.rglob(pattern):
+            if path == MEDIA_MODULE:
+                continue
+            text = strip_comments(path.read_text(encoding="utf-8"))
+            if "视频" in text and "图集" in text:
+                label_offenders.append(path.relative_to(ROOT).as_posix())
+    check("媒体类型中文名没有第二份（主页与记录页必须同名）",
+          not label_offenders, f"这些文件里还写着标签：{sorted(label_offenders)}")
 
     not_imported = []
     for path in CALL_SITES:

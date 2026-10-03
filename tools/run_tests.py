@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -36,6 +37,7 @@ NODE_SUITES = {
     "test_kernel_launch.py",
     "test_packaging.py",
     "test_preview.py",
+    "test_protocol_guard.py",
     "test_updater.py",
     "test_ui_e2e.py",
     "test_ui_style.py",
@@ -72,6 +74,14 @@ def main() -> int:
                         help="跳过依赖 node/Electron 的套件")
     args = parser.parse_args()
 
+    # 回放失败套件的输出时，里面可能有本控制台编码装不下的字符（GBK 控制台
+    # 遇到生僻字/替换符会直接抛 UnicodeEncodeError，把整批汇总带走）。降级替换，
+    # 别让"打印一行日志"把测试跑挂。
+    try:
+        sys.stdout.reconfigure(errors="replace")
+    except Exception:  # noqa: BLE001 - 老解释器没有 reconfigure 就算了
+        pass
+
     suites = _discover(args.keywords)
     if args.skip_node:
         suites = [s for s in suites if s.name not in NODE_SUITES]
@@ -85,10 +95,19 @@ def main() -> int:
     print(f"批量测试：{len(suites)} 个套件（解释器：{sys.executable}）")
     print("=" * 64)
 
+    # 子进程一律按 UTF-8 输出。默认在中文 Windows 上它们会按 cp936 写管道，
+    # 而这里按 UTF-8 解，于是收尾行「结果：通过 N，失败 M」整个变成乱码、
+    # 一条都解析不出来 —— 之前每个套件都被记成「0 项通过」却仍显示 OK，
+    # 汇总恒为 0/0，整套聚合等于空转。
+    child_env = dict(os.environ)
+    child_env["PYTHONUTF8"] = "1"
+    child_env.setdefault("PYTHONIOENCODING", "utf-8")
+
     for suite in suites:
         proc = subprocess.run(
             [sys.executable, str(suite)],
             cwd=str(ROOT),
+            env=child_env,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -102,10 +121,13 @@ def main() -> int:
             total_fail += failed
             detail = f"通过 {passed} / 失败 {failed}"
         else:
+            # 认不出结果行不能算绿：某个套件改了收尾格式，就会静默变成「0 项通过」
+            # 却仍显示 OK —— 看着全绿，其实什么都没验。按失败处理，逼着收尾行
+            # 保持 _PASS_PATTERNS 能解析的形状。
             passed = failed = 0
-            detail = "未识别到结果行"
+            detail = "未识别到结果行（按失败处理）"
 
-        ok = proc.returncode == 0 and failed == 0
+        ok = proc.returncode == 0 and failed == 0 and counts is not None
         if not ok:
             failed_suites.append(suite.name)
         print(f"  [{'OK ' if ok else 'FAIL'}] {suite.name:<28} {detail}"

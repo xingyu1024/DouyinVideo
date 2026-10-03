@@ -182,18 +182,6 @@ def check_datetime_format(fmt: str) -> Tuple[Optional[str], str]:
     return "", ""
 
 
-def unique_path(path: str) -> str:
-    """目标文件已存在且需要覆盖时返回原名；这里提供 -1/-2 后缀的备选名。"""
-    if not os.path.exists(path):
-        return path
-    root, ext = os.path.splitext(path)
-    index = 1
-    while True:
-        candidate = f"{root}-{index}{ext}"
-        if not os.path.exists(candidate):
-            return candidate
-        index += 1
-
 
 def format_size(size: Any) -> str:
     """人类可读的文件大小。"""
@@ -208,19 +196,3 @@ def format_size(size: Any) -> str:
             return f"{num:.1f}{unit}"
         num /= 1024.0
     return f"{num:.1f}TB"
-
-
-def template_variables(author: str = "", desc: str = "", aweme_id: str = "",
-                       create_time: str = "", width: Any = "", height: Any = "",
-                       ratio: str = "", basename: str = "") -> Dict[str, Any]:
-    """构造渲染变量字典，键名与 PLACEHOLDERS 对应。"""
-    return {
-        "authorName": author,
-        "desc": desc,
-        "id": aweme_id,
-        "createTime": create_time,
-        "resolutionWidth": width,
-        "resolutionHeight": height,
-        "ratio": ratio,
-        "basename": basename,
-    }

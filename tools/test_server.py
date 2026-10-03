@@ -344,6 +344,21 @@ def scenario_misc(client: Client, app: ApiApp) -> None:
     check("可以清空下载记录", data.get("ok") is True, str(data)[:160])
 
 
+def scenario_shutdown(client: Client, app: ApiApp) -> None:
+    """退出接口：必须叫醒主线程去收尾，而不是直接 os._exit(0)。
+
+    早先的写法是起个线程 0.8 秒后 os._exit(0)，把 main() 的 finally 整个跳过——
+    runtime.close() 里的 WAL checkpoint、断开浏览器、日志落盘全都没跑，用户退出后
+    手工 cp 出来的 config.db 是旧快照（storage.py close() 的注释专门解释过）。
+    这里只验「信号确实发出去了」，真正的收尾在 main() 里。放在最后跑。
+    """
+    print("\n【退出】收尾信号")
+    _, data = client.request("POST", "/api/system/shutdown", {})
+    check("退出接口接受请求", data.get("ok") is True, str(data)[:160])
+    check("退出接口叫醒主线程（不是 os._exit 一走了之）",
+          app.stop_event.wait(3.0), "stop_event 在 3 秒内没有置位")
+
+
 def scenario_author_and_system(client: Client, app: ApiApp, tmp: Path) -> None:
     print("\n【7】档案改名、系统信息与备份")
     from core.services.author_service import AuthorRegistry
@@ -844,6 +859,27 @@ def scenario_path_guard(client: Client, app: ApiApp, tmp: Path) -> None:
     finally:
         server_module.DATA_ROOT = old_data_root
 
+    # 打开目录接口：这是唯一会**启动外部程序**的接口（select=False 时用系统
+    # 默认程序打开文件），同样必须拒绝数据根以外的路径。只测拒绝那一路 ——
+    # 接受那一路会真的调 os.startfile 弹出资源管理器窗口。
+    server_module.DATA_ROOT = root
+    try:
+        _, data = client.request(
+            "POST", "/api/system/open-dir",
+            {"path": str(evil / "secret.txt"), "select": False})
+        check("打开目录拒绝数据根以外的绝对路径", data.get("ok") is False,
+              str(data)[:160])
+        _, data = client.request(
+            "POST", "/api/system/open-dir",
+            {"path": "../root_evil/secret.txt", "select": False})
+        check("打开目录拒绝相对路径穿越", data.get("ok") is False, str(data)[:160])
+        # 数据根内的路径必须仍然放行（这里只验判定，不真去打开）
+        check("打开目录放行数据根内的路径",
+              any(server_module._within(root / "ok", r) for r in app._open_roots()),
+              str(app._open_roots()))
+    finally:
+        server_module.DATA_ROOT = old_data_root
+
     # 日志接口：把运行日志指到临时目录，免得在真实日志目录旁边造兄弟目录
     real_log_path = app.runtime.log.path
     logs = guard / "logs"
@@ -869,7 +905,10 @@ def scenario_path_guard(client: Client, app: ApiApp, tmp: Path) -> None:
 def main() -> int:
     tmp = Path(tempfile.mkdtemp(prefix="api_test_"))
     db_path = tmp / "config.db"
-    shutil.copy(ROOT / "config" / "config.db", db_path)
+    # 空库起跑，不复刻 config/config.db：各 scenario 自己造数据、期望值也从库里
+    # 现算（见 scenario_author_paging 的注释），而真实库是 gitignore 的，干净检出
+    # （CI / 新机器）上根本不存在——原来这里是无条件 shutil.copy，一推上去就
+    # FileNotFoundError 把整个套件带走。ApiApp 会用 init_schema 把空库建起来。
 
     app = ApiApp(host="127.0.0.1", port=0, token="test-token-local",
                  db_path=str(db_path))
@@ -896,6 +935,7 @@ def main() -> int:
         scenario_author_paging(client, app, tmp)
         scenario_records_runs(client, app)
         scenario_cookie_bridge(client, app)
+        scenario_shutdown(client, app)
     finally:
         app.shutdown()
         server.shutdown()

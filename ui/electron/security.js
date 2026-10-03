@@ -11,12 +11,18 @@
  *
  * 这里**只**放行常规 Web 协议，其余一律不交给系统；http/https 仍按原样放行，
  * 所以不影响正常使用。
+ *
+ * 白名单刻意不含 `data:` 与 `blob:`：本项目没有任何一处靠它们做**导航**
+ * （界面走内核的 http，占位页也是 http），而 `data:` 顶层导航是现成的钓鱼手法
+ * —— 远程页面能把顶层框架换成一段自造的 HTML，地址栏还停在原处。
+ * `file:` / `chrome:` / `devtools:` 保留：前者是"直接打开 dist/index.html"
+ * 那种用法要用的，后两者是 DevTools 自己的窗口，与本应用的页面无关。
  */
 
 const { shell } = require("electron");
 
 const ALLOWED_SCHEMES = new Set([
-  "http:", "https:", "about:", "data:", "blob:", "file:", "chrome:", "devtools:",
+  "http:", "https:", "about:", "file:", "chrome:", "devtools:",
 ]);
 
 /** URL 是否属于允许在窗口内导航的协议。解析失败一律视为不允许。 */

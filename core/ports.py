@@ -137,10 +137,6 @@ class MulticastContext(TaskContext):
     def __init__(self, *contexts: TaskContext) -> None:
         self.contexts: List[TaskContext] = list(contexts)
 
-    def add(self, context: TaskContext) -> "MulticastContext":
-        self.contexts.append(context)
-        return self
-
     def log(self, message: str, level: str = "info") -> None:
         for ctx in self.contexts:
             ctx.log(message, level)
@@ -207,10 +203,6 @@ class MulticastObserver(DownloadObserver):
 
     def __init__(self, *observers: DownloadObserver) -> None:
         self.observers: List[DownloadObserver] = list(observers)
-
-    def add(self, observer: DownloadObserver) -> "MulticastObserver":
-        self.observers.append(observer)
-        return self
 
     def on_start(self, slot: int, job: DownloadJob, total: int) -> None:
         for observer in self.observers:

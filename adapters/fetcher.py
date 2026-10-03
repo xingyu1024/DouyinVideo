@@ -16,8 +16,13 @@ from typing import Any, Dict, Optional
 
 import requests
 
+from core.cancel import CancelledError
 from core.domain import DEFAULT_REFERER, DownloadJob, DownloadResult
 from core.ports import CancellationTokenPort, DownloadObserver, FetcherPort, NullObserver
+
+# 这些 kind 下载的都是磁盘上的媒体文件。它们收到 text/html 一定是风控/登录页，
+# 见 _stream_to_file 里的判定。
+MEDIA_KINDS = frozenset({"video", "image", "music", "cover", "avatar"})
 
 # 抖音 CDN 靠 Referer 做防盗链：不带就是 403（实测确认）。
 # 反过来，带上"浏览器导航风格"的完整头（authority / sec-fetch-dest: document 等）
@@ -127,7 +132,7 @@ class RequestsFetcher(FetcherPort):
         for attempt in range(self.retries + 1):
             if token and token.is_cancelled():
                 self._remove(part)
-                return DownloadResult(job=job, ok=False, error="已取消")
+                return DownloadResult(job=job, ok=False, error="已取消", cancelled=True)
             # 重试换一个 CDN 节点：抖音偶发对某个节点返回 403，换一个常常立刻成功
             current = job.url_for_attempt(attempt)
             try:
@@ -140,6 +145,10 @@ class RequestsFetcher(FetcherPort):
                 os.replace(part, dest)
                 observer.on_finish(slot, DownloadResult(job=job, ok=True, size=size))
                 return DownloadResult(job=job, ok=True, size=size)
+            except CancelledError:
+                # 用户点了停止：立刻收工，别把它当成一次可重试的失败
+                self._remove(part)
+                return DownloadResult(job=job, ok=False, error="已取消", cancelled=True)
             except Exception as exc:  # noqa: BLE001 - 统一转成失败结果
                 last_error = str(exc) or exc.__class__.__name__
                 self._remove(part)
@@ -153,7 +162,8 @@ class RequestsFetcher(FetcherPort):
                 self._log(f"{job.title} 第 {attempt + 1} 次失败（{last_error}）"
                           f"{tip}，{wait_seconds}s 后重试")
                 if self._sleep(token, wait_seconds):
-                    return DownloadResult(job=job, ok=False, error="已取消")
+                    return DownloadResult(job=job, ok=False, error="已取消",
+                                          cancelled=True)
 
         result = DownloadResult(job=job, ok=False, error=last_error or "下载失败")
         observer.on_finish(slot, result)
@@ -184,12 +194,14 @@ class RequestsFetcher(FetcherPort):
                     f"HTTP {resp.status_code}"
                     f"（{content_type or '无 content-type'}，{self._host(url)}）"
                 )
-            if job.kind in ("video", "music", "image", "cover") \
-                    and content_type.startswith("text/html"):
-                self._log(
-                    f"{job.title} 返回的不是媒体文件而是 HTML（{content_type}）："
-                    f"多半是 cookie 失效或触发风控",
-                    "warn",
+            if job.kind in MEDIA_KINDS and content_type.startswith("text/html"):
+                # 必须失败，不能只 warn：抖音的登录/验证页有几十 KB，能过
+                # min_file_size 那道闸（图片/封面/音乐的阈值是 0），于是整页 HTML
+                # 会被写成 .mp4/.jpeg 并记为成功 —— 而且 skip_existing 让它永远
+                # 不会重下。抛出去才会走重试/换节点，最后如实报错。
+                raise RuntimeError(
+                    f"返回的是 HTML 页面而不是媒体文件（{content_type}，"
+                    f"{self._host(url)}）：多半是 cookie 失效或触发风控"
                 )
             resp.raise_for_status()
             total = int(resp.headers.get("content-length", 0) or 0)
@@ -198,7 +210,9 @@ class RequestsFetcher(FetcherPort):
             with open(part, "wb") as handle:
                 for chunk in resp.iter_content(chunk_size=self.chunk_size):
                     if token and token.is_cancelled():
-                        raise RuntimeError("已取消")
+                        # 用 CancelledError 而不是普通异常：download() 里它走"立刻
+                        # 收工"分支，不会被当成一次可重试的失败
+                        raise CancelledError("已取消")
                     if not chunk:
                         continue
                     handle.write(chunk)
@@ -224,11 +238,31 @@ class RequestsFetcher(FetcherPort):
             pass
 
     def fetch_json(self, url: str, headers: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+        """请求接口并返回 dict（合集列表用）。
+
+        带重试：合集分页循环一遇到异常就整趟收工（见 download_service
+        `_download_from_api`），单发一次太脆 —— 一次瞬时 403 / 连接重置就废掉
+        整个合集。退避节奏与 download() 一致。
+        """
         merged = dict(self.headers)
         if headers:
             merged.update(headers)
-        resp = self._session().get(url, headers=merged, timeout=self.timeout)
-        self._log(f"[诊断] 接口 HTTP {resp.status_code} host={self._host(url)}", "debug")
-        if resp.status_code >= 400:
-            raise RuntimeError(f"接口返回 HTTP {resp.status_code}（{self._host(url)}）")
-        return resp.json()
+        last_error = ""
+        for attempt in range(self.retries + 1):
+            try:
+                resp = self._session().get(url, headers=merged, timeout=self.timeout)
+                self._log(f"[诊断] 接口 HTTP {resp.status_code} host={self._host(url)}",
+                          "debug")
+                if resp.status_code >= 400:
+                    raise RuntimeError(
+                        f"接口返回 HTTP {resp.status_code}（{self._host(url)}）"
+                    )
+                return resp.json()
+            except Exception as exc:  # noqa: BLE001 - 统一转成重试/最终失败
+                last_error = str(exc) or exc.__class__.__name__
+                if attempt >= self.retries:
+                    break
+                wait_seconds = 5 + 10 * attempt  # 5s / 15s / 25s ...
+                self._log(f"接口请求失败（{last_error}），{wait_seconds}s 后重试")
+                time.sleep(wait_seconds)
+        raise RuntimeError(last_error or "接口请求失败")

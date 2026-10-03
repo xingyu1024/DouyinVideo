@@ -4,13 +4,17 @@
  *
  * 三条容易被忽略的细节：
  *  1. **贴底跟随是可关的** —— 用户往上翻看历史时，新日志不能把他拽回底部；
- *  2. 只渲染筛选后的行，全量 2000 行直接铺进 DOM 会明显掉帧；
+ *  2. 只渲染末尾若干行，见 RENDER_LIMIT：默认级别是「全部」，2000 行全铺进 DOM
+ *     会明显掉帧（而且这份组件在任务抽屉与内嵌浏览器面板里可能同时挂两份）；
  *  3. 级别色只用功能色，不参与品牌色的那套语义。
  */
 import { computed, nextTick, ref, watch } from "vue";
 import { NButton, NSelect, NSwitch, NTooltip } from "naive-ui";
 import AppIcon from "./AppIcon.vue";
 import { notify } from "../api";
+
+/** 最多往 DOM 里放多少行。日志是贴底看的，更早的行用「复制」取全量即可。 */
+const RENDER_LIMIT = 400;
 
 const props = defineProps({
   lines: { type: Array, default: () => [] },
@@ -49,13 +53,22 @@ const filtered = computed(() =>
     : props.lines.filter((line) => normalize(line.level) === level.value)
 );
 
+/** 真正进 DOM 的那一段（末尾 RENDER_LIMIT 行）。 */
+const shown = computed(() => {
+  const rows = filtered.value;
+  return rows.length > RENDER_LIMIT ? rows.slice(-RENDER_LIMIT) : rows;
+});
+
+/** 被挡在窗口外、没渲染的行数，用来在顶部说明一句。 */
+const hiddenCount = computed(() => filtered.value.length - shown.value.length);
+
 /** 有问题时给一眼可见的计数，省得在一堆 info 里翻。 */
 const problems = computed(
   () => props.lines.filter((line) => normalize(line.level) !== "info").length
 );
 
 watch(
-  () => filtered.value.length,
+  () => shown.value.length,
   async () => {
     if (!follow.value) return;
     await nextTick();
@@ -112,8 +125,11 @@ async function copyAll() {
       <div v-if="!filtered.length" class="grid h-full place-items-center t-aux t-dim">
         暂无日志
       </div>
+      <div v-else-if="hiddenCount" class="log-more t-dim" data-test="log-more">
+        更早的 {{ hiddenCount }} 行未展开（用「复制」可拿到全部 {{ filtered.length }} 行）
+      </div>
       <div
-        v-for="(line, index) in filtered" :key="line.id ?? index"
+        v-for="(line, index) in shown" :key="line.id ?? index"
         class="log-line" :class="`lv-${normalize(line.level)}`"
       >
         <span class="log-ts mono">{{ line.ts }}</span>
@@ -141,6 +157,11 @@ async function copyAll() {
   padding: 0 var(--sp-md);
   white-space: pre-wrap;
   word-break: break-all;
+}
+.log-more {
+  padding: 0 var(--sp-md) var(--sp-sm);
+  font-size: var(--fs-note);
+  font-family: var(--font-ui);
 }
 .log-line:hover {
   background: var(--bg-hover);

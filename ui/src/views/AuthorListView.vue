@@ -41,6 +41,7 @@ import {
   startTask,
   task,
 } from "../api";
+import { avatarChar, isEmojiChar } from "../utils/format";
 
 const editing = ref(null);
 const showEdit = ref(false);
@@ -155,9 +156,8 @@ function iconAction(name, label, onClick, danger = false, test = "", disabled = 
 
 /** 头像占位：取昵称第一个非空白字符（emoji 原样保留），纯色圆点底。 */
 function renderAvatar(row) {
-  const nick = (row.nickname || "").trim();
-  const ch = nick ? Array.from(nick)[0] : "?";
-  const isEmoji = /\p{Extended_Pictographic}/u.test(ch);
+  const ch = avatarChar(row.nickname, "?");
+  const isEmoji = isEmojiChar(ch);
   return h(
     "div",
     {
@@ -165,7 +165,7 @@ function renderAvatar(row) {
       "data-test": "row-avatar",
       style: isEmoji ? undefined : { background: "var(--brand-soft)", color: "var(--brand-text)" },
     },
-    isEmoji ? ch : ch.toUpperCase()
+    ch
   );
 }
 

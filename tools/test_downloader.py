@@ -96,6 +96,16 @@ class SlowHandler(http.server.SimpleHTTPRequestHandler):
             cls._active += 1
             cls._peak = max(cls._peak, cls._active)
         try:
+            if "guard_html" in self.path:
+                # 冒充风控/登录页：状态 200、类型 text/html、体积过得了
+                # min_file_size。下载器必须判失败，不能把这一页写成 .mp4。
+                body = b"<html><body>" + b"x" * 40000 + b"</body></html>"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if "slow" in self.path:
                 time.sleep(0.4)
             super().do_GET()
@@ -200,6 +210,16 @@ def main() -> int:
         check("已取消的文件没有落盘",
               not (dest / "cancel").exists() or len(list((dest / "cancel").glob("*.bin"))) < 10,
               f"落盘 {len(list((dest / 'cancel').glob('*.bin')))} 个")
+        # 取消不是失败：以前 fetcher 返回 ok=False/"已取消"，池子把它算进 failed，
+        # 于是点一次停止就刷一串红色「下载失败：已取消」，失败计数还写进任务历史。
+        check("取消不计入失败、也不计入文件总数（总数仍等于成功+失败+跳过）",
+              pool3.stats.failed == 0 and pool3.stats.cancelled > 0
+              and pool3.stats.total == (pool3.stats.success + pool3.stats.failed
+                                        + pool3.stats.skipped),
+              str(pool3.stats.as_dict()))
+        check("取消的结果带 cancelled 标记",
+              all(r.cancelled for r in results3 if "取消" in (r.error or "")),
+              str([r.status for r in results3]))
         pool3.shutdown()
 
         # 4. 失败与重试
@@ -213,6 +233,23 @@ def main() -> int:
         check("失败原因非空", bool(results4[0].error), results4[0].error)
         check("失败计数 +1", pool4.stats.failed == 1, str(pool4.stats.as_dict()))
         pool4.shutdown()
+
+        # 4b. 风控/登录页：状态 200、类型 text/html、体积过得了 min_file_size。
+        # 必须判失败 —— 以前只记一条 warn 就放行，整页 HTML 被写成 .mp4 并记为
+        # 成功，skip_existing 还让它永远不会重下。
+        print("\n[4b] 风控页不能被当成媒体文件存下来")
+        pool4b = DownloadPool(RequestsFetcher(timeout=10, retries=0), NullContext(),
+                              PoolConfig(workers=1, retries=0), PeakObserver())
+        risk_dest = dest / "risk.bin"
+        risk = [DownloadJob(url=f"{base_url}/guard_html.bin", dest=str(risk_dest),
+                            title="risk.bin", kind="video", min_size=1024)]
+        results4b = pool4b.run(risk)
+        check("HTML 响应判为失败", bool(results4b) and not results4b[0].ok,
+              str(results4b[:1]))
+        check("失败原因点明是 HTML 页面",
+              "HTML" in (results4b[0].error or ""), results4b[0].error)
+        check("风控页没有被写成媒体文件", not risk_dest.exists())
+        pool4b.shutdown()
 
         # 5. 过小文件视为异常
         print("\n[5] 小于阈值视为异常文件")

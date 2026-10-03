@@ -21,7 +21,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { NButton, NInput } from "naive-ui";
 import AppIcon from "../components/AppIcon.vue";
 import MediaPreview from "../components/MediaPreview.vue";
-import { canPreview } from "../utils/media";
+import { canPreview, mediaLabel } from "../utils/media";
 import {
   KIND_ACTION, KIND_MODE, data, diagnose, fmt, loggedIn, openBrowser, openPath,
   recognize, resolveUrl, session, startTask, task, refreshRecent,
@@ -50,10 +50,6 @@ const recentScrollable = computed(
 );
 // 与侧栏账号卡同一个口径：看有没有登录凭据，而不是 cookie 条数
 const notLoggedIn = computed(() => !loggedIn.value);
-
-function mediaLabel(row) {
-  return { video: "视频", image_album: "图集", image: "图片", music: "音乐" }[row.media_type] || "作品";
-}
 
 /* —— 点击最近下载直接预览（与下载记录页同一个组件） —— */
 const previewShow = ref(false);

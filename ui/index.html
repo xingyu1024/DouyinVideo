@@ -3,9 +3,16 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      允许连回环地址（127.0.0.1 的任意端口），不只是 'self'：
+      打包态页面由内核托管（同源，'self' 就够），但 `DY_DEV=1` 时页面来自
+      vite（127.0.0.1:5173）、内核在另一个随机端口上，只写 'self' 会把所有
+      fetch / EventSource / <video> 请求拦掉 —— 开发模式表现为"未连接到内核"。
+      回环地址只有本机的服务，放宽到这一档不改变信任边界。
+    -->
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: http://127.0.0.1:*; media-src 'self' http://127.0.0.1:*; connect-src 'self' http://127.0.0.1:*"
     />
     <title>抖音作品下载器</title>
   </head>
