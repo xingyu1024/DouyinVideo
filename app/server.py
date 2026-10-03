@@ -821,7 +821,9 @@ class ApiHandler(BaseHTTPRequestHandler):
         if not safe:
             safe = "index.html"
         target = (root / safe).resolve()
-        if not str(target).startswith(str(root)):
+        # 必须用路径语义判断包含关系：字符串前缀会让 C:\...\video_evil 通过
+        # C:\...\video 的检查。
+        if not target.is_relative_to(root):
             self._fail("非法路径", 403)
             return
         if target.is_dir() or not target.exists():
@@ -859,7 +861,7 @@ class ApiHandler(BaseHTTPRequestHandler):
             target = DATA_ROOT / rel
         target = target.resolve()
         # 与 _static 同一套护栏：只允许读数据根以内的文件
-        if not str(target).startswith(str(DATA_ROOT)):
+        if not target.is_relative_to(DATA_ROOT.resolve()):
             return self._fail("非法路径", 403)
         if not target.is_file():
             return self._fail("文件已不在磁盘上（可能被移动或删除）", 404)

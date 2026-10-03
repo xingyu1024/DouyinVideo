@@ -666,11 +666,22 @@ async function bootstrap() {
   app.disableHardwareAcceleration();
   app.commandLine.appendSwitch("disable-gpu");
   app.commandLine.appendSwitch("disable-software-rasterizer");
-  app.commandLine.appendSwitch("no-sandbox");
+
+  // 关闭 Chromium 沙箱是 POC 阶段的沙箱环境权宜之计（见 POC 报告：GPU 进程反复
+  // 崩溃、沙箱环境起不来）。真机通常不需要，所以默认只在开发模式关；打包态要用
+  // 显式开关才关，否则保留沙箱这一层纵深防御。
+  const allowNoSandbox = DEV_MODE || process.env.DY_ELECTRON_NO_SANDBOX === "1";
+  if (allowNoSandbox) {
+    app.commandLine.appendSwitch("no-sandbox");
+  }
 
   const cdpPort = Number(process.env.DY_CDP_PORT || (await freePort()));
   process.env.DY_CDP_PORT = String(cdpPort);
   app.commandLine.appendSwitch("remote-debugging-port", String(cdpPort));
+  // 这个开关不能收窄成具体 Origin：Playwright 的 CDP WebSocket 握手不带 Origin
+  // 头，Chromium 会按 null 来源校验，只有 `*` 才放行（改成 http://127.0.0.1:<port>
+  // 会直接连不上，界面里的浏览器视图随即失效）。CDP 只监听回环地址，风险面因此
+  // 限定在本机进程；真正的边界是同机进程互信，靠端口随机化降低被扫到的概率。
   app.commandLine.appendSwitch("remote-allow-origins", "*");
 
   // 数据根判定必须排在 ready 之前：`app.setPath('userData')` 过了这个点就失效，

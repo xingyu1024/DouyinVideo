@@ -8,12 +8,14 @@ authors = [
     { name = "maxin" }
 ]
 dependencies = [
+  "chardet>=5.2.0",
   "playwright>=1.57.0",
+  "requests>=2.32.0",
   "rich>=14.2.0",
 ]
 
-[tool.uv]
-dev-dependencies = []
-
-[tool.poetry]
-package-mode = false
+[dependency-groups]
+dev = [
+  # 出包流程用：packaging/build_release.ps1 以 python -m PyInstaller 冻结内核
+  "pyinstaller>=6.17.0",
+]

@@ -148,7 +148,6 @@ adapters/   适配器：终端界面 / Playwright 浏览器 / requests 下载 / 
 ui/         Electron 外壳 + Vue3 界面（Naive UI + Tailwind v4）
 tools/      命令行工具与测试
 docs/       文档（入口 docs/README.md）；history/ 是已归档的旧方案
-legacy/     旧实现 demo.py，仅作对照，不再作为入口
 config/     SQLite 配置库（gitignore，含明文 cookie）
 video/      下载产物与日志（gitignore）
 ```

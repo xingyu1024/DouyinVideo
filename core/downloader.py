@@ -85,7 +85,14 @@ class DownloadPool:
         )
         self._lock = threading.Lock()
         self._pending: List[Future] = []
+        # Future → DownloadJob 映射。as_completed() 只回传 Future，不带原始
+        # 任务；异常归属和 wait() 都需要靠它把结果对回正确的 job。
+        self._job_of: Dict[Future, DownloadJob] = {}
         self._closed = False
+
+    def _job_for(self, future: Future) -> DownloadJob:
+        """取回 Future 对应的任务；映射缺失时退回空任务，保证类型契约成立。"""
+        return self._job_of.get(future) or DownloadJob(url="", dest="")
 
     # ---------- 提交与执行 ----------
 
@@ -96,6 +103,7 @@ class DownloadPool:
         future = self._executor.submit(self._run_one, job)
         with self._lock:
             self._pending.append(future)
+            self._job_of[future] = job
         return future
 
     def submit_many(self, jobs: Iterable[DownloadJob]) -> List[Future]:
@@ -115,14 +123,15 @@ class DownloadPool:
             except CancelledError:
                 break
             except Exception as exc:  # 单个任务异常不影响整批
-                results.append(DownloadResult(job=jobs[0], ok=False, error=str(exc)))
+                results.append(DownloadResult(job=self._job_for(future),
+                                              ok=False, error=str(exc)))
             if self.ctx:
                 # 这是"当前这一步"的量：一批文件的完成数，不是整个任务的完成数。
                 # 走 step 而不是 progress，后者留给批量任务报「第几位/共几位」，
                 # 两条通道各占界面上的一根条子，谁也不覆盖谁。
                 self.ctx.step(index, total, message)
         with self._lock:
-            self._pending = [f for f in self._pending if not f.done()]
+            self._drop_done_locked()
         return results
 
     def wait(self) -> List[DownloadResult]:
@@ -134,10 +143,18 @@ class DownloadPool:
             try:
                 results.append(future.result())
             except Exception as exc:
-                results.append(DownloadResult(job=DownloadJob(url="", dest=""), error=str(exc)))
+                results.append(DownloadResult(job=self._job_for(future),
+                                              ok=False, error=str(exc)))
         with self._lock:
-            self._pending = [f for f in self._pending if not f.done()]
+            self._drop_done_locked()
         return results
+
+    def _drop_done_locked(self) -> None:
+        """清理已完成的 Future 与映射。调用方必须已持有 self._lock。"""
+        self._pending = [f for f in self._pending if not f.done()]
+        for future in list(self._job_of):
+            if future.done():
+                del self._job_of[future]
 
     def _run_one(self, job: DownloadJob) -> DownloadResult:
         """工作线程入口：取槽位 → 下载 → 归还槽位 → 记统计。"""
