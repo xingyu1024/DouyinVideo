@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from app.server import ApiApp, ApiServer  # noqa: E402
+from app import server as server_module  # noqa: E402
 from tools.netutil import safe_url  # noqa: E402
 
 PASSED = 0
@@ -62,7 +63,11 @@ class Client:
                 body = resp.read().decode("utf-8")
                 if raw:
                     return resp.status, body
-                return resp.status, json.loads(body) if body else {}
+                try:
+                    return resp.status, json.loads(body) if body else {}
+                except json.JSONDecodeError:
+                    # /api/media 回的是媒体本体（文本/二进制），不是 JSON
+                    return resp.status, {"raw": body}
         except urllib.error.HTTPError as exc:
             body = exc.read().decode("utf-8")
             if raw:
@@ -805,6 +810,62 @@ def scenario_cookie_bridge(client: Client, app) -> None:
     db.clear_cookies()
 
 
+def scenario_path_guard(client: Client, app: ApiApp, tmp: Path) -> None:
+    """三条读接口的路径护栏：越界一律拒绝，兄弟目录不能靠字符串前缀蒙混过关。
+
+    回归的是「字符串前缀当包含判断」：`C:\\...\\Log` 是 `C:\\...\\Log_evil` 的
+    字符串前缀，旧写法于是把 Log 的兄弟目录当成了自家文件。静态、媒体、日志
+    三处共用 `app.server._within()`，这里既测判断本身，也测两条真接口——
+    媒体的 DATA_ROOT 与日志的运行日志路径都临时指到临时目录，不碰真实数据。
+    """
+    print("\n【路径护栏】越界读一律拒绝")
+
+    guard = tmp / "guard"
+    root = guard / "root"
+    (root / "ok").mkdir(parents=True)
+    (root / "ok" / "fine.txt").write_text("fine", encoding="utf-8")
+    evil = guard / "root_evil"
+    evil.mkdir(parents=True)
+    (evil / "secret.txt").write_text("top secret", encoding="utf-8")
+
+    check("_within 认根内的文件", server_module._within(root / "ok" / "fine.txt", root))
+    check("_within 拒绝字符串前缀相同的兄弟目录",
+          not server_module._within(evil / "secret.txt", root))
+
+    # 媒体接口：DATA_ROOT 是模块级常量，测试期间临时指到 root
+    old_data_root = server_module.DATA_ROOT
+    server_module.DATA_ROOT = root
+    try:
+        status, data = client.request("GET", "/api/media?path=ok/fine.txt")
+        check("媒体接口能读数据根内的文件", status == 200, f"{status} {data}")
+        status, data = client.request(
+            "GET", "/api/media?path=..%2Froot_evil%2Fsecret.txt")
+        check("媒体接口拒绝兄弟目录（403）", status == 403, f"{status} {data}")
+    finally:
+        server_module.DATA_ROOT = old_data_root
+
+    # 日志接口：把运行日志指到临时目录，免得在真实日志目录旁边造兄弟目录
+    real_log_path = app.runtime.log.path
+    logs = guard / "logs"
+    logs.mkdir(parents=True)
+    (logs / "app.log").write_text("hello log", encoding="utf-8")
+    logs_evil = guard / "logs_evil"
+    logs_evil.mkdir(parents=True)
+    (logs_evil / "secret.log").write_text("top secret log", encoding="utf-8")
+    app.runtime.log.path = logs / "app.log"
+    try:
+        status, data = client.request("GET", "/api/logs/app.log")
+        check("日志接口能读日志目录内的文件",
+              status == 200 and data.get("ok") is True
+              and "hello log" in "".join(data.get("lines", [])), f"{status} {data}")
+        status, data = client.request(
+            "GET", "/api/logs/..%2Flogs_evil%2Fsecret.log")
+        check("日志接口拒绝兄弟目录",
+              status == 200 and data.get("ok") is False, f"{status} {data}")
+    finally:
+        app.runtime.log.path = real_log_path
+
+
 def main() -> int:
     tmp = Path(tempfile.mkdtemp(prefix="api_test_"))
     db_path = tmp / "config.db"
@@ -830,6 +891,7 @@ def main() -> int:
         scenario_list(client)
         scenario_task_and_events(client, app)
         scenario_misc(client, app)
+        scenario_path_guard(client, app, tmp)
         scenario_author_and_system(client, app, tmp)
         scenario_author_paging(client, app, tmp)
         scenario_records_runs(client, app)

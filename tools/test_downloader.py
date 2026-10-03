@@ -68,12 +68,40 @@ class PeakObserver(DownloadObserver):
 
 
 class SlowHandler(http.server.SimpleHTTPRequestHandler):
-    """带延迟的静态文件服务，让并发可被观测到。"""
+    """带延迟的静态文件服务，让并发可被观测到。
+
+    并发峰值在**服务端**统计，而不是只看下载观察者的 on_start：延迟发生在响应头
+    之前，几个线程几乎同时被唤醒、又几乎同时把 50KB 读完，谁先谁后全看 GIL 调度
+    ——观察者的 on_start 偶尔只记到 1（实测），那是观察点太靠后，不是真串行。
+    """
+
+    _lock = threading.Lock()
+    _active = 0
+    _peak = 0
+
+    @classmethod
+    def reset_peak(cls) -> None:
+        with cls._lock:
+            cls._active = 0
+            cls._peak = 0
+
+    @classmethod
+    def peak(cls) -> int:
+        with cls._lock:
+            return cls._peak
 
     def do_GET(self) -> None:
-        if "slow" in self.path:
-            time.sleep(0.4)
-        super().do_GET()
+        cls = type(self)
+        with cls._lock:
+            cls._active += 1
+            cls._peak = max(cls._peak, cls._active)
+        try:
+            if "slow" in self.path:
+                time.sleep(0.4)
+            super().do_GET()
+        finally:
+            with cls._lock:
+                cls._active -= 1
 
     def do_HEAD(self) -> None:
         super().do_HEAD()
@@ -131,13 +159,16 @@ def main() -> int:
                             PoolConfig(workers=4, timeout=20, retries=1),
                             observer)
         jobs = make_jobs(base_url, str(dest))
+        SlowHandler.reset_peak()
         started = time.time()
         results = pool.run(jobs)
         elapsed = time.time() - started
         ok_count = sum(1 for r in results if r.ok)
         check("全部下载成功", ok_count == 10, f"实际 {ok_count}")
         check("文件确实落盘", len(list(dest.glob('*.bin'))) == 10)
-        check("并发峰值 > 1（确实并行）", observer.peak > 1, f"峰值 {observer.peak}")
+        # 并行与否看服务端同时在处理的请求数，不看观察者回调的先后（见 SlowHandler）
+        check("服务端并发峰值 > 1（确实并行）", SlowHandler.peak() > 1,
+              f"峰值 {SlowHandler.peak()}")
         check("并发峰值 <= 线程数 4", observer.peak <= 4, f"峰值 {observer.peak}")
         check("槽位复用（未超过 4 个）", len(observer.slots) <= 4,
               f"用到槽位 {sorted(observer.slots)}")

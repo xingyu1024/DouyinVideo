@@ -634,7 +634,7 @@ class ApiApp:
             return {"ok": False, "error": "内核未就绪"}
         log_dir = Path(self.runtime.log.path).parent
         path = (log_dir / name).resolve()
-        if not str(path).startswith(str(log_dir.resolve())):
+        if not _within(path, log_dir):
             return {"ok": False, "error": "不允许读取该路径"}
         if not path.exists():
             return {"ok": False, "error": f"日志文件不存在：{name}"}
@@ -729,6 +729,20 @@ class ApiApp:
 # ---------------- HTTP 层 ----------------
 
 
+def _within(path: Path, root: Path) -> bool:
+    """path 是否落在 root 之内（含 root 自身）。
+
+    必须用**路径语义**判断包含关系，字符串前缀会让 `C:\\...\\Log_evil` 通过
+    `C:\\...\\Log` 的检查——它是兄弟目录，不是子目录。三处读接口
+    （静态资源、媒体文件、日志内容）共用这一个判断，别再各写一份。
+    解析失败（权限/路径过长等）一律按越界处理。
+    """
+    try:
+        return Path(path).resolve().is_relative_to(Path(root).resolve())
+    except OSError:
+        return False
+
+
 class ApiHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "DouyinKernel/1.0"
@@ -821,9 +835,7 @@ class ApiHandler(BaseHTTPRequestHandler):
         if not safe:
             safe = "index.html"
         target = (root / safe).resolve()
-        # 必须用路径语义判断包含关系：字符串前缀会让 C:\...\video_evil 通过
-        # C:\...\video 的检查。
-        if not target.is_relative_to(root):
+        if not _within(target, root):
             self._fail("非法路径", 403)
             return
         if target.is_dir() or not target.exists():
@@ -861,7 +873,7 @@ class ApiHandler(BaseHTTPRequestHandler):
             target = DATA_ROOT / rel
         target = target.resolve()
         # 与 _static 同一套护栏：只允许读数据根以内的文件
-        if not target.is_relative_to(DATA_ROOT.resolve()):
+        if not _within(target, DATA_ROOT):
             return self._fail("非法路径", 403)
         if not target.is_file():
             return self._fail("文件已不在磁盘上（可能被移动或删除）", 404)

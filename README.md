@@ -110,7 +110,7 @@ python tools/test_downloader.py      #  38   多线程下载（起本地 HTTP �
 python tools/test_service.py         #  78   采集模式编排（假浏览器，含主页批量 / 只加入清单 / 短链入口）
 python tools/test_record.py          #  49   数据层去重、任务历史与发布时间
 python tools/test_author.py          #  95   主页档案与改名
-python tools/test_server.py          # 166   内核 REST 接口
+python tools/test_server.py          # 172   内核 REST 接口（含静态/媒体/日志的路径护栏）
 python tools/test_cli.py             #  11   命令行参数拼装
 python tools/test_logging.py         #  29   日志系统
 python tools/test_paths.py           #  17   路径锚点：APP_ROOT / DATA_ROOT 各形态
