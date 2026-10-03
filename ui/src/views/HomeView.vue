@@ -21,6 +21,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { NButton, NInput } from "naive-ui";
 import AppIcon from "../components/AppIcon.vue";
 import MediaPreview from "../components/MediaPreview.vue";
+import { canPreview } from "../utils/media";
 import {
   KIND_ACTION, KIND_MODE, data, diagnose, fmt, loggedIn, openBrowser, openPath,
   recognize, resolveUrl, session, startTask, task, refreshRecent,
@@ -57,13 +58,12 @@ function mediaLabel(row) {
 /* —— 点击最近下载直接预览（与下载记录页同一个组件） —— */
 const previewShow = ref(false);
 const previewRow = ref(null);
-const PREVIEWABLE = ["video", "image", "cover", "avatar", "music"];
 
 function openRecent(row) {
-  if (!row?.file_path) return;
-  // 图集是一个目录、预览不了的类型直接打开文件夹，省一次无效弹窗
-  if (!PREVIEWABLE.includes(row.media_type)) {
-    openPath(row.file_path);
+  // canPreview 含"有没有文件路径"，所以这里不用再单独判一次
+  if (!canPreview(row)) {
+    // 类型表认不出的（如 other）直接开文件夹，省一次无效弹窗
+    if (row?.file_path) openPath(row.file_path);
     return;
   }
   previewRow.value = row;

@@ -87,9 +87,9 @@ unset ELECTRON_RUN_AS_NODE          # Git Bash
 
 ## 测试
 
-20 个套件、共 **1025 项**，全部离线可跑（下载 / 服务端测试起本地 HTTP，e2e 真起 Electron）。
+21 个套件、共 **1038 项**，全部离线可跑（下载 / 服务端测试起本地 HTTP，e2e 真起 Electron）。
 下面两个套件的十几项读 `config/config.db` 里的真实数据（行内采集按钮、修改弹窗、最近下载、
-记录路径能不能还原），空库时它们跳过而不是失败——库里有主播和下载记录时是 1040 项：
+记录路径能不能还原），空库时它们跳过而不是失败——库里有主播和下载记录时是 1054 项：
 
 ```bash
 python tools/test_storage.py         #  77   配置库
@@ -111,7 +111,8 @@ python tools/test_packaging.py       #  45   出包契约：builder 配置/脚�
 python tools/test_protocol_guard.py  #  13   架构边界：core 不许依赖 adapters
 python tools/test_updater.py         #  80   自动更新：形态分档 + 版本比较 + 有无更新源（要 node）
 python tools/test_ui_style.py        #  19   样式守卫：禁色值字面量 / 对比度
-python tools/test_ui_e2e.py          #  88   界面端到端（真起 Electron；清单/记录有数据时 101）
+python tools/test_preview.py         #  12   预览类型单源：图集代表行走弹窗，视图里不许再抄白名单（要 node）
+python tools/test_ui_e2e.py          #  89   界面端到端（真起 Electron；清单/记录有数据时 103）
 ```
 
 e2e 的【3】内嵌浏览器要 `config/config.db` 里还留着登录态：掉登录时内核会等扫码 60 秒再超时，

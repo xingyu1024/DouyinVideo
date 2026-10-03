@@ -15,6 +15,7 @@ import { NButton, NDataTable, NSelect, NTabPane, NTabs, NTag, NTooltip } from "n
 import AppIcon from "../components/AppIcon.vue";
 import MediaPreview from "../components/MediaPreview.vue";
 import Pager from "../components/Pager.vue";
+import { canPreview } from "../utils/media";
 import {
   clearRecords,
   clearRuns,
@@ -253,17 +254,13 @@ const recordColumns = [
   },
   {
     title: "操作", key: "actions", width: 104, align: "right", fixed: "right",
-    render: (row) => {
-      const canPreview = row.file_path &&
-        ["video", "image", "cover", "avatar", "music"].includes(row.media_type);
-      return rowOps(
-        iconButton("image", "预览", () => openPreview(row), "record-preview", !canPreview),
-        iconButton("openFolder", "打开文件所在位置", () => openPath(row.file_path),
-                   "record-open", !row.file_path),
-        iconButton("delete", "删除这条记录（不动磁盘文件）",
-                   () => onDeleteRecord(row), "record-delete")
-      );
-    },
+    render: (row) => rowOps(
+      iconButton("image", "预览", () => openPreview(row), "record-preview", !canPreview(row)),
+      iconButton("openFolder", "打开文件所在位置", () => openPath(row.file_path),
+                 "record-open", !row.file_path),
+      iconButton("delete", "删除这条记录（不动磁盘文件）",
+                 () => onDeleteRecord(row), "record-delete")
+    ),
   },
 ];
 

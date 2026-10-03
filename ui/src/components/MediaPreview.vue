@@ -3,18 +3,20 @@
  * 作品预览弹窗 —— 下载记录页与主页「最近下载」共用。
  *
  * 抽出来的原因：预览有相当多的边界处理（HEVC 解不了、文件被移走、
- * 图集是目录），复制一份到主页必然有一处会漏改。
+ * 类型表认不出的记录），复制一份到主页必然有一处会漏改。
  *
- * 两个坑，改这里时必须记住：
+ * 三个坑，改这里时必须记住：
  *  ① 地址要走内核的 /api/media，不能直接 file:// —— 界面是 http 页面
  *     （webSecurity 开着），Chromium 会拒绝加载本地文件；
  *     token 只能放查询串，<img>/<video> 的 src 带不了自定义 header。
  *  ② 弹窗打开时要 pushOverlay()：内嵌浏览器是原生层（WebContentsView），
  *     永远盖在 DOM 上、z-index 无效，只能靠计数把原生视图挪走。
+ *  ③ 能渲染哪些类型由 `utils/media.js` 单源决定，别在这里再抄一份。
  */
 import { computed, ref, watch } from "vue";
 import { NButton, NModal } from "naive-ui";
 import AppIcon from "./AppIcon.vue";
+import { canPreview, previewTag } from "../utils/media";
 import { conn, openPath, popOverlay, pushOverlay } from "../api";
 
 const props = defineProps({
@@ -29,9 +31,7 @@ const emit = defineEmits(["update:show"]);
 const failed = ref(false);
 const undecodable = ref(false);
 
-const PREVIEWABLE = ["video", "image", "cover", "avatar", "music"];
-
-const type = computed(() => props.row?.media_type || "");
+const tag = computed(() => previewTag(props.row));
 const url = computed(() => {
   const p = props.row?.file_path;
   if (!p) return "";
@@ -39,8 +39,7 @@ const url = computed(() => {
   return `${conn.value.base}/api/media?${query}`;
 });
 const canRender = computed(
-  () => PREVIEWABLE.includes(type.value) && Boolean(url.value)
-    && !failed.value && !undecodable.value
+  () => canPreview(props.row) && !failed.value && !undecodable.value
 );
 
 const hint = computed(() => {
@@ -48,7 +47,6 @@ const hint = computed(() => {
   if (undecodable.value) {
     return "这个视频是 HEVC 编码，内置播放器解不了 —— 点「用系统播放器打开」直接播放，或到所在文件夹用本地播放器看";
   }
-  if (type.value === "image_album") return "图集是一个文件夹，请打开所在目录查看";
   return "暂不支持预览此类型";
 });
 
@@ -113,16 +111,16 @@ watch(
     <div class="preview-body">
       <template v-if="canRender">
         <video
-          v-if="type === 'video'"
+          v-if="tag === 'video'"
           :src="url" controls autoplay
           class="preview-media" @loadedmetadata="onVideoMeta" @error="onVideoError"
         />
         <img
-          v-else-if="['image', 'cover', 'avatar'].includes(type)"
+          v-else-if="tag === 'img'"
           :src="url" class="preview-media" alt="" @error="failed = true"
         />
         <audio
-          v-else-if="type === 'music'" :src="url" controls
+          v-else-if="tag === 'audio'" :src="url" controls
           class="preview-audio" @error="failed = true"
         />
       </template>

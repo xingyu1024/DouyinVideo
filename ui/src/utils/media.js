@@ -1,0 +1,31 @@
+/**
+ * 下载记录的类型 → 预览方式。这条判断只允许有这一处。
+ *
+ * 为什么需要单源：曾经主页点击分流、弹窗渲染分支、记录页预览按钮的置灰条件
+ * 各抄了一份白名单，而三份都写着同一个错误假设——"图集是一个目录"。
+ * `image_album` 其实是图集的**代表行**（`core/services/download_service.py` 里
+ * `is_primary=(index == 1)`），落库的是图集目录内第一张图片文件，不是目录本身。
+ * 于是点首图直接开资源管理器，点同一图集第 2 张（类型是 `image`）反倒能预览
+ * （2026-10-03 用户报）。
+ *
+ * 表里的键对应 `core/storage.py` 的 `RECORD_MEDIA_TYPES`，六个值都是磁盘上的文件。
+ * 认不出的类型返回空串：调用方据此退回"打开所在文件夹"，而不是开一个空白弹窗。
+ */
+const TAG_BY_TYPE = {
+  video: "video",
+  image: "img",
+  image_album: "img",
+  cover: "img",
+  avatar: "img",
+  music: "audio",
+};
+
+/** 这条记录该用哪个标签渲染；类型认不出来时为空串。 */
+export function previewTag(row) {
+  return TAG_BY_TYPE[row?.media_type] || "";
+}
+
+/** 能不能预览：类型认得，并且记录里有文件路径。 */
+export function canPreview(row) {
+  return Boolean(previewTag(row)) && Boolean(row?.file_path);
+}

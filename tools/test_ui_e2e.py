@@ -617,23 +617,35 @@ def check_interface(desktop: "Desktop") -> None:
             check("条目多于 5 行时列表在卡片内滚动",
                   (shown.get("rows") or 0) <= 5 or shown.get("scrollable") is True,
                   str(shown))
-            # 只点可预览的类型：图集会直接开文件夹，不该在测试里弹资源管理器
-            target = page.locator(
-                '[data-test="recent-item"][data-media="video"]').first
-            if target.count() == 0:
-                print("  [跳过] 最近下载里没有视频，跳过预览检查")
-            else:
-                target.click()
+            def open_and_close(target) -> bool:
+                """点一条最近下载，看预览弹窗有没有起来，起来后用 Esc 收掉。"""
+                target.first.click()
                 page.wait_for_timeout(900)
-                check("点最近下载会打开预览弹窗",
-                      page.locator('[data-test="preview-modal"]').count() == 1)
+                opened = page.locator('[data-test="preview-modal"]').count() == 1
                 page.keyboard.press("Escape")
                 page.wait_for_timeout(600)
+                return opened
+
+            video = page.locator('[data-test="recent-item"][data-media="video"]')
+            if video.count() == 0:
+                print("  [跳过] 最近下载里没有视频，跳过预览检查")
+            else:
+                check("点最近下载会打开预览弹窗", open_and_close(video))
                 closed = page.evaluate(
                     "() => { const el = document.querySelector('[data-test=\"preview-modal\"]');"
                     " return !el || !el.getClientRects().length; }"
                 )
                 check("预览弹窗能关掉（Esc）", closed is True)
+            # 图集的代表行是首图那个文件、不是目录，所以点它应当进弹窗。
+            # 曾经它被划到"预览不了"，一下去就弹资源管理器（2026-10-03 用户报），
+            # 这条断言拦的就是那次分流写错。文件被搬走了也没关系：弹窗照样起得来，
+            # 只是里面换成"文件读不出来"，起没起弹窗才是这一项要看的。
+            album = page.locator('[data-test="recent-item"][data-media="image_album"]')
+            if album.count() == 0:
+                print("  [跳过] 最近下载里没有图集，跳过图集预览检查")
+            else:
+                check("点图集首图进预览弹窗（不是打开资源管理器）",
+                      open_and_close(album))
             page.locator('[data-test="recent-toggle"]').first.click()
             page.wait_for_timeout(300)
 
