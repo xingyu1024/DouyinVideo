@@ -1,0 +1,36 @@
+# -*- coding: utf-8 -*-
+"""本地 API 服务回归场景。"""
+
+from .authors import (
+    scenario_author_and_system,
+    scenario_author_paging,
+    scenario_records_runs,
+)
+from .basic import (
+    scenario_bootstrap,
+    scenario_list,
+    scenario_misc,
+    scenario_name_rule,
+    scenario_path_guard,
+    scenario_settings,
+)
+from .tasks import (
+    scenario_cookie_bridge,
+    scenario_shutdown,
+    scenario_task_and_events,
+)
+
+__all__ = [
+    "scenario_author_and_system",
+    "scenario_author_paging",
+    "scenario_bootstrap",
+    "scenario_cookie_bridge",
+    "scenario_list",
+    "scenario_misc",
+    "scenario_name_rule",
+    "scenario_path_guard",
+    "scenario_records_runs",
+    "scenario_settings",
+    "scenario_shutdown",
+    "scenario_task_and_events",
+]
