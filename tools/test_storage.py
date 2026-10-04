@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import core.storage as storage  # noqa: E402
+import core.storage.legacy as legacy  # noqa: E402
 from core.storage import ConfigDB, get_db  # noqa: E402
 
 from tools.testkit import check, finish, section, skip  # noqa: E402
@@ -139,11 +140,12 @@ def test_legacy_import():
     """旧配置迁移：config/config.json 与 config.ini 都要能一次性导入。
 
     为什么单独测：这是老用户升级的唯一入口。`import_legacy()` 读的是
-    模块级 LEGACY_JSON / LEGACY_INI，所以测试用临时文件替换这两个常量，
-    不碰仓库里的真实配置。INI 用例故意用 GBK 写入，覆盖 chardet 兜底分支。
+    `core.storage.legacy` 里的模块级 LEGACY_JSON / LEGACY_INI，所以测试替换
+    那两个常量，不碰仓库里的真实配置。INI 用例故意用 GBK 写入，覆盖
+    chardet 兜底分支。
     """
     section("[8] 旧配置迁移：config.json / config.ini 导入")
-    old_json, old_ini = storage.LEGACY_JSON, storage.LEGACY_INI
+    old_json, old_ini = legacy.LEGACY_JSON, legacy.LEGACY_INI
     try:
         with tempfile.TemporaryDirectory() as td:
             td = Path(td)
@@ -178,8 +180,8 @@ def test_legacy_import():
                 ),
                 encoding="utf-8",
             )
-            storage.LEGACY_JSON = legacy_json
-            storage.LEGACY_INI = td / "config.ini"
+            legacy.LEGACY_JSON = legacy_json
+            legacy.LEGACY_INI = td / "config.ini"
 
             db = ConfigDB(td / "legacy_json.db")
             db.init_schema(auto_migrate=False)
@@ -221,8 +223,8 @@ def test_legacy_import():
                     "cookie=sessionid=legacy-ini\n"
                 ).encode("gbk")
             )
-            storage.LEGACY_JSON = td / "config.json"
-            storage.LEGACY_INI = legacy_ini
+            legacy.LEGACY_JSON = td / "config.json"
+            legacy.LEGACY_INI = legacy_ini
 
             db = ConfigDB(td / "legacy_ini.db")
             db.init_schema(auto_migrate=False)
@@ -239,7 +241,7 @@ def test_legacy_import():
             check("INI cookie 已导入", db.cookie_count() == 1, db.cookie_count())
             db.close()
     finally:
-        storage.LEGACY_JSON, storage.LEGACY_INI = old_json, old_ini
+        legacy.LEGACY_JSON, legacy.LEGACY_INI = old_json, old_ini
 
 
 def test_inplace_upgrade():

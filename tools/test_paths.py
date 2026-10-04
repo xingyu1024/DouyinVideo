@@ -51,7 +51,10 @@ def shape(data_root=None, appdata=None, exe=None):
                 os.environ.pop(key, None)
             else:
                 os.environ[key] = value
-        for module in ("core.paths", "core.storage", "adapters.file_log"):
+        for name in list(sys.modules):
+            if name == "core.storage" or name.startswith("core.storage."):
+                sys.modules.pop(name, None)
+        for module in ("core.paths", "adapters.file_log"):
             sys.modules.pop(module, None)
         importlib.import_module("core.paths")   # 让下游重新拿到源码态的根
 
@@ -78,6 +81,7 @@ def test_downstream_wiring():
     with shape(data_root=target) as paths:
         os.environ["DY_DATA_ROOT"] = str(target)
         storage = importlib.reload(importlib.import_module("core.storage"))
+        legacy = importlib.reload(importlib.import_module("core.storage.legacy"))
         file_log = importlib.reload(importlib.import_module("adapters.file_log"))
 
         check("DEFAULT_DB_PATH 落在数据根下",
@@ -88,9 +92,9 @@ def test_downstream_wiring():
               file_log._default_log_dir())
         # 旧配置是源码树里的历史文件，跟着数据根跑就永远导不进来
         check("LEGACY_JSON 仍指程序目录",
-              storage.LEGACY_JSON.parent.parent == paths.APP_ROOT, str(storage.LEGACY_JSON))
+              legacy.LEGACY_JSON.parent.parent == paths.APP_ROOT, str(legacy.LEGACY_JSON))
         check("LEGACY_INI 仍指程序目录",
-              storage.LEGACY_INI.parent == paths.APP_ROOT, str(storage.LEGACY_INI))
+              legacy.LEGACY_INI.parent == paths.APP_ROOT, str(legacy.LEGACY_INI))
 
 
 def test_frozen_mode():
@@ -117,8 +121,12 @@ def test_frozen_mode():
 
 def test_no_stray_project_root():
     section("【5】回归：各模块不再自己算根")
-    files = ("core/storage.py", "core/errors.py", "adapters/browser.py",
-             "adapters/file_log.py", "tools/log_cli.py", "app/server.py")
+    files = ["core/errors.py", "adapters/browser.py", "adapters/file_log.py",
+             "tools/log_cli.py", "app/server.py"]
+    files.extend(
+        str(path.relative_to(ROOT)).replace("\\", "/")
+        for path in sorted((ROOT / "core" / "storage").glob("*.py"))
+    )
     offenders = [f for f in files
                  if "PROJECT_ROOT" in (ROOT / f).read_text(encoding="utf-8")]
     check("生产代码不再出现 PROJECT_ROOT", not offenders, ", ".join(offenders))

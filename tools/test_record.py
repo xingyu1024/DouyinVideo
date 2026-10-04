@@ -347,7 +347,8 @@ def scenario_kind_whitelist() -> None:
     """[9] 下载 kind 与记录 media_type 的白名单口径一致，写错值直接报错。
 
     D48 那类漂移的病根是"同一个枚举抄了两份"：下载侧原来在
-    `adapters/fetcher.py` 自带一份 MEDIA_KINDS，记录侧在 `core/storage.py` 是
+    `adapters/fetcher.py` 自带一份 MEDIA_KINDS，记录侧在
+    `core/storage/constants.py` 是
     RECORD_MEDIA_TYPES。现在下载侧那份从 `core.domain.DOWNLOAD_KINDS` 派生，
     这里再把两张表互相钉住 —— 谁只改一边就会红。
     """
