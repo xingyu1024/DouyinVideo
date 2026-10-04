@@ -1,0 +1,145 @@
+# -*- coding: utf-8 -*-
+"""Electron 外壳的启动、输出解析与接口调用。"""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+from tools.netutil import safe_url, strip_proxy_env
+
+
+ROOT = Path(__file__).resolve().parents[3]
+UI = ROOT / "ui"
+
+
+def clean_env() -> dict:
+    """清掉代理：否则工具对本机端口的请求会被改写（POC 里踩过）。"""
+    env = strip_proxy_env()
+    env.pop("ELECTRON_RUN_AS_NODE", None)  # 否则 electron.cmd 会以纯 Node 启动
+    return env
+
+
+class Desktop:
+    """把 Electron 进程包起来，负责启动、解析输出、结束。"""
+
+    def __init__(self, dev: bool = False) -> None:
+        self.dev = dev
+        self.lines: list = []
+        self.process: subprocess.Popen | None = None
+        self.reader: threading.Thread | None = None
+        self._ready = threading.Condition()
+        self.api_base = ""
+        self.token = ""
+        self.cdp_port = 0
+
+    def start(self) -> None:
+        if sys.platform == "win32":
+            exe = UI / "node_modules" / "electron" / "dist" / "electron.exe"
+            cmd = [str(exe), "."]
+        else:
+            cmd = [str(UI / "node_modules" / ".bin" / "electron"), "."]
+        env = clean_env()
+        # Codex / CI 的受限进程环境里 Chromium 沙箱拿不到缓存目录权限，
+        # GPU 子进程会以 0x80000003 退出并拖死主进程；测试外壳显式关沙箱。
+        env["DY_ELECTRON_NO_SANDBOX"] = "1"
+        # 这一套验的是外壳、CDP 接管与界面本身，不依赖抖音外网。受限环境里
+        # 生产引导会因 ERR_NETWORK_ACCESS_DENIED 失败，显式走离线引导路径。
+        env["DY_BROWSER_BOOTSTRAP"] = "skip"
+        if self.dev:
+            env["DY_DEV"] = "1"
+        self.process = subprocess.Popen(
+            cmd, cwd=str(UI), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, encoding="utf-8", errors="replace", env=env,
+        )
+        self.reader = threading.Thread(target=self._read_output, daemon=True)
+        self.reader.start()
+
+    def _read_output(self) -> None:
+        """持续排空 stdout；停在 READY 会让长时间 E2E 把管道写满。"""
+        reader = self.process.stdout
+        for line in reader or ():
+            text = line.strip()
+            if not text:
+                continue
+            with self._ready:
+                self.lines.append(text)
+                match = re.search(r"READY\s+(http://\S+)", text)
+                if match:
+                    self.api_base = match.group(1)
+                token = re.search(r"--token\s+([0-9a-f]+)", text)
+                if token:
+                    self.token = token.group(1)
+                cdp = re.search(r"CDP 端口[:：]\s*(\d+)", text)
+                if cdp:
+                    self.cdp_port = int(cdp.group(1))
+                self._ready.notify_all()
+        with self._ready:
+            self._ready.notify_all()
+
+    def wait_ready(self, timeout: float = 45.0) -> bool:
+        deadline = time.time() + timeout
+        with self._ready:
+            while not (self.api_base and self.token and self.cdp_port):
+                if self.process.poll() is not None:
+                    return False
+                remaining = deadline - time.time()
+                if remaining <= 0:
+                    return False
+                self._ready.wait(remaining)
+            return True
+
+    def stop(self) -> None:
+        proc = self.process
+        if not proc:
+            return
+        exit_code = proc.poll()
+        try:
+            proc.terminate()
+            proc.wait(timeout=5)
+        except Exception:  # noqa: BLE001
+            try:
+                proc.kill()
+            except Exception:  # noqa: BLE001
+                pass
+        # Electron 会拉起多个子进程（GPU / 渲染进程），父进程死了它们未必跟着走
+        if sys.platform == "win32":
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                           capture_output=True)
+        if self.reader:
+            self.reader.join(timeout=1)
+        # 兜底：按进程名清理，避免残留占着端口
+        subprocess.run(["taskkill", "/F", "/IM", "electron.exe"], capture_output=True)
+        if exit_code not in (0, None):
+            print(f"\n  外壳提前退出（代码 {exit_code}），最近输出：")
+            for line in self.lines[-40:]:
+                print("   ", line)
+
+    def call(self, method: str, path: str, payload: dict | None = None,
+             timeout: float = 30.0):
+        url = self.api_base + path
+        data = json.dumps(payload).encode("utf-8") if payload is not None else None
+        req = urllib.request.Request(safe_url(url), data=data, method=method)
+        req.add_header("X-Auth-Token", self.token)
+        if data:
+            req.add_header("Content-Type", "application/json")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8") or "{}")
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read().decode("utf-8") or "{}")
+        except Exception as exc:  # noqa: BLE001
+            tail = " || ".join(self.lines[-8:])
+            return 0, {
+                "ok": False,
+                "error": f"{type(exc).__name__}: {exc}",
+                "shell_exit": self.process.poll() if self.process else None,
+                "tail": tail,
+            }

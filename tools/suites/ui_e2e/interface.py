@@ -1,0 +1,599 @@
+# -*- coding: utf-8 -*-
+"""Electron 主窗口的 CDP 界面探针检查。"""
+
+from __future__ import annotations
+
+import json
+import re
+
+from tools.testkit import check, section
+
+
+HOME_MUST_BE_BARE = """
+() => {
+  const home = document.querySelector('[data-page="home"]');
+  if (!home) return { error: '主页没挂载' };
+  return {
+    inputs: home.querySelectorAll('input').length,
+    buttons: home.querySelectorAll('button').length,
+    headings: home.querySelectorAll('h1,h2,h3').length,
+    // 只看真实的图片元素：图标是内联 svg，算不上"装饰"
+    images: home.querySelectorAll('img').length,
+    tables: home.querySelectorAll('table').length,
+    chips: home.querySelectorAll('[data-test="chip-like"],[data-test="chip-favorite"]').length,
+    text: home.innerText.replace(/\\s+/g, ' ').trim().slice(0, 120),
+  };
+}
+"""
+
+
+# 表格卡片是否真的兜住了内容（2026-09-25：清单与记录页的表格都要包卡片）。
+# 判据三条：表格里没有任何元素越过卡片底边、卡片没越过页面底边、
+# 页面自身不产生滚动（滚动只允许发生在卡片内部）。
+# 注意"越过"要减去被滚动容器裁掉的部分：n-scrollbar-content 天生比容器高，
+# 它是被 overflow:scroll 裁掉的，视觉上不会越界，直接量矩形会误判。
+TABLE_CARD_FIT = """
+(sel) => {
+  const table = document.querySelector(sel);
+  const card = table && table.closest('.table-card');
+  const pageEl = document.querySelector('[data-page]');
+  if (!card || !pageEl) return { error: 'no card' };
+  const pr = card.getBoundingClientRect();
+  const pgr = pageEl.getBoundingClientRect();
+  const clipped = (el) => {
+    let p = el.parentElement;
+    while (p && p !== card) {
+      const o = getComputedStyle(p).overflow;
+      if (o !== 'visible') return true;
+      p = p.parentElement;
+    }
+    return false;
+  };
+  let maxBottom = pr.top;
+  card.querySelectorAll('*').forEach((el) => {
+    const r = el.getBoundingClientRect();
+    if (r.height > 0 && r.bottom > maxBottom && !clipped(el)) maxBottom = r.bottom;
+  });
+  return {
+    fits: Math.round(maxBottom - pr.bottom) <= 1,
+    cardInPage: Math.round(pr.bottom - pgr.bottom) <= 1,
+    pageOverflow: pageEl.scrollHeight - pageEl.clientHeight,
+    cardH: Math.round(pr.height),
+  };
+}
+"""
+
+# 展开后的「最近下载」：露出几行、能不能滚。
+RECENT_LIST_JS = """
+() => {
+  const list = document.querySelector('.recent-list');
+  const items = [...document.querySelectorAll('[data-test="recent-item"]')];
+  if (!list || !items.length) return { error: 'empty' };
+  const h = items[0].getBoundingClientRect().height;
+  return {
+    rows: items.length,
+    visible: Math.round(list.clientHeight / (h + 2)),
+    scrollable: list.scrollHeight > list.clientHeight + 1,
+  };
+}
+"""
+
+# 表格右侧固定列（sticky）的底色不透明度与整表横向溢出（静止、悬浮都会读一次）。
+# 固定列盖在旁边那列上面，底色一旦是半透明的，底下那列的字就会"印"到按钮上。
+FIXED_COL_JS = """
+(sel) => {
+  const table = document.querySelector(sel);
+  if (!table) return { error: 'no table' };
+  const track = table.querySelector('.n-scrollbar');
+  const rows = table.querySelectorAll('tbody tr');
+  const row = rows[1] || rows[0];
+  const cell = row && row.querySelector('.n-data-table-td--fixed-right');
+  if (!cell) return { error: 'no fixed cell' };
+  const bg = getComputedStyle(cell).backgroundColor;
+  const m = /rgba?\\(([^)]*)\\)/.exec(bg);
+  const parts = m ? m[1].split(',').map((s) => parseFloat(s)) : [];
+  // rgb() 只有三段、本身就是一条不透明的色；认不出色值按"不透明=false"算，
+  // 宁可红一次让人来看一眼，也别把真正的透色放过去
+  const alpha = parts.length >= 4 ? parts[3] : (parts.length === 3 ? 1 : 0);
+  return {
+    bg,
+    opaque: alpha >= 0.999,
+    overflow: track ? track.scrollWidth - track.clientWidth : -1,
+    client: track ? track.clientWidth : 0,
+  };
+}
+"""
+
+
+def _check_shell_and_home(page, views, switch):
+    check("Vue 应用已挂载", page.locator("#app").count() > 0)
+
+    # ---- 导航：四项，且锚点与路由表一致
+    actual_views = page.eval_on_selector_all(
+        "[data-view]", "els => els.map(e => e.dataset.view)"
+    )
+    check("导航只有四项", len(actual_views) == 4, f"实际 {actual_views}")
+    check("导航项与约定一致（主页 / 主页清单 / 下载记录 / 设置）",
+          sorted(actual_views) == sorted(key for key, _ in views), f"实际 {actual_views}")
+    check("导航里没有独立的「下载」或「日志」页",
+          "download" not in actual_views and "logs" not in actual_views, f"实际 {actual_views}")
+
+    # ---- 主页：字面极简
+    check("默认落在主页", page.locator('[data-page="home"]').count() == 1)
+    bare = page.evaluate(HOME_MUST_BE_BARE) or {}
+    check("主页只有一个输入框", bare.get("inputs") == 1, str(bare))
+    check("主页没有标题 / 图片 / 表格（欢迎语、logo、统计一概不要）",
+          bare.get("headings") == 0 and bare.get("images") == 0
+          and bare.get("tables") == 0, str(bare))
+    # 2026-09-25 用户要求撤掉「我的喜欢 / 我的收藏」两个免链接入口
+    check("主页不再有免链接入口（喜欢 / 收藏已撤）", bare.get("chips") == 0, str(bare))
+    check("主页没有常驻的内嵌浏览器面板",
+          page.locator('[data-test="browser-dock"]').count() == 0)
+
+    # 2026-09-26 用户点名要的第三处破例：认出是主播主页时多一个「只加入清单」。
+    # 只验它在不在，绝不点下去 —— 点了就是真的开浏览器去建档。
+    # 注意锚点在 n-input 的外层 div 上，fill 必须打到里面的 input。
+    home_input = page.locator('[data-test="home-url"] input')
+    home_input.click()
+    home_input.fill("https://www.douyin.com/user/MS4wLjABAAAAprobe")
+    page.wait_for_timeout(400)
+    check("粘到主播主页链接时给出「只加入清单」入口",
+          page.locator('[data-test="home-register"]').count() == 1)
+    home_input.fill("https://www.douyin.com/video/7000000000000000000")
+    page.wait_for_timeout(400)
+    check("作品链接不给「只加入清单」（它不是一位主播）",
+          page.locator('[data-test="home-register"]').count() == 0)
+    home_input.fill("")
+    page.wait_for_timeout(300)
+
+    # ---- 标题栏：无边框窗口的拖拽区
+    check("标题栏是自绘的、标了拖拽区",
+          page.eval_on_selector(
+              '[data-test="titlebar"]', "el => getComputedStyle(el).webkitAppRegion"
+          ) == "drag")
+    check("标题栏按钮排除了拖拽区（否则点不动）",
+          page.eval_on_selector(
+              '[data-test="titlebar"] .app-no-drag',
+              "el => getComputedStyle(el).webkitAppRegion"
+          ) == "no-drag")
+
+    # ---- 设计令牌：品牌色与"文字用品牌色"都在
+    brand = page.evaluate(
+        "getComputedStyle(document.documentElement).getPropertyValue('--brand').trim()"
+    ).lower()
+    check("品牌色令牌已生效", brand == "#fe2c55", f"实际 {brand}")
+    nested = page.evaluate(
+        "getComputedStyle(document.documentElement)"
+        ".getPropertyValue('--brand-text').trim()"
+    ).lower()
+    check("深色主题下文字用品牌色 = 品牌主色", nested == "#fe2c55", f"实际 {nested}")
+
+    # ---- 逐页切换
+    for key, label in views:
+        check(f"能切到「{label}」页", switch(page, key),
+              f'data-page="{key}" 没出现')
+
+    return home_input
+
+
+def _check_authors(page, switch):
+    # ---- 主页清单的骨架
+    switch(page, "authors")
+    page.wait_for_timeout(600)
+    headers = page.eval_on_selector_all(
+        '[data-test="authors-table"] th',
+        "els => els.map(e => e.innerText.trim())",
+    )
+    expected_cols = ["", "编号", "昵称", "链接", "作品数", "采集数", "已下载", "操作"]
+    check("清单表头就是约定的八列（头像 + 七项，没有次级信息列）",
+          headers == expected_cols, f"实际 {headers}")
+    check("清单有分页控件", page.locator('[data-test="authors-pagination"]').count() == 1)
+    filters = page.eval_on_selector_all(
+        "[data-filter]", "els => els.map(e => e.dataset.filter)"
+    )
+    check("清单有五个筛选档位",
+          sorted(filters) == ["all", "complete", "disabled", "failed", "incomplete"],
+          f"实际 {filters}")
+    check("清单有搜索框", page.locator('[data-test="authors-search"]').count() == 1)
+    # 两个采集入口只验"在不在、每行有没有"，绝不真的点下去：
+    # 点了就是真的联网采集，测试会把用户的清单当靶子跑一遍。
+    check("清单页有「采集全部」入口",
+          page.locator('[data-test="authors-collect-all"]').count() == 1)
+    # 「加入主播」只验弹窗开得住、关得掉：按到「加入清单」才是真的起任务
+    check("清单页有「加入主播」入口（只建档、不采集）",
+          page.locator('[data-test="authors-add"]').count() == 1)
+    page.locator('[data-test="authors-add"]').first.click()
+    page.wait_for_selector('[data-test="author-add-ok"]', timeout=6000)
+    page.wait_for_timeout(400)
+    check("加入弹窗没填链接时不给提交",
+          page.eval_on_selector('[data-test="author-add-ok"]', "el => el.disabled")
+          is True)
+    page.locator('[data-test="author-add-url"] input').fill(
+        "https://www.douyin.com/video/7000000000000000000")
+    page.wait_for_timeout(300)
+    check("作品链接在加入弹窗里同样不给提交",
+          page.eval_on_selector('[data-test="author-add-ok"]', "el => el.disabled")
+          is True)
+    page.locator('[data-test="author-add-cancel"]').first.click()
+    page.wait_for_timeout(420)
+    check("加入弹窗关得掉",
+          page.locator('[data-test="author-add-cancel"]').count() == 0)
+    row_count = page.locator('[data-test="row-id"]').count()
+    if row_count:
+        check("每一行都有单独的采集按钮",
+              page.locator('[data-test="row-collect"]').count() == row_count,
+              f"{row_count} 行 / {page.locator('[data-test=\"row-collect\"]').count()} 个按钮")
+    else:
+        print("  [跳过] 清单里没有数据，跳过行内采集按钮的检查")
+    # 表格必须被卡片包住：滚动只发生在卡片内，窗口收窄时不顶破页面边界
+    fit = page.evaluate(TABLE_CARD_FIT, '[data-test="authors-table"]') or {}
+    check("清单表格包在卡片里、内容不越出卡片", fit.get("fits") is True, str(fit))
+    check("清单卡片不越出页面", fit.get("cardInPage") is True, str(fit))
+    check("清单页不产生整页滚动", (fit.get("pageOverflow") or 0) <= 1, str(fit))
+
+    # ---- 「采集数」这列是来解释「作品数 266、只采到 265」的（2026-10-03 用户报）。
+    #      作品数取自抖音主页 SSR 的 aweme_count，采集数取自我们自己翻接口数到的
+    #      那批作品（video_count + image_count）。两个口径本来就对得上是运气，
+    #      对不上时得让人一眼看出差在上游计数，不是漏采。
+    #      开发库是空的、真数据只在打包目录里，所以这列的算术只能桩出来验。
+    stub_rows = [
+        {"id": 10, "nickname": "桩·差一条", "sec_uid": "S10", "user_id": "",
+         "homepage_url": "https://www.douyin.com/user/S10",
+         "total_works": 266, "video_count": 255, "image_count": 10,
+         "downloaded_count": 265, "last_collect_at": "2026-10-03 16:56:36",
+         "enabled": 1, "last_error": None, "remark": "", "save_dir": "",
+         "folder_name": "桩·差一条", "avatar_url": "", "dir": "video/主页/桩"},
+        {"id": 9, "nickname": "桩·只有视频", "sec_uid": "S9", "user_id": "",
+         "homepage_url": "https://www.douyin.com/user/S9",
+         "total_works": 25, "video_count": 25, "image_count": 0,
+         "downloaded_count": 29, "last_collect_at": "2026-10-03 16:55:56",
+         "enabled": 1, "last_error": None, "remark": "", "save_dir": "",
+         "folder_name": "桩·只有视频", "avatar_url": "", "dir": "video/主页/桩"},
+    ]
+    authors_route = re.compile(r"/api/authors\?")
+    page.route(authors_route, lambda route: route.fulfill(
+        status=200, content_type="application/json",
+        body=json.dumps({
+            "rows": stub_rows, "count": len(stub_rows), "total": len(stub_rows),
+            "page": 1, "pages": 1, "page_size": 20,
+            "status": "all", "keyword": "桩", "sort": "default",
+            "counts": {"all": 2, "complete": 0, "incomplete": 2,
+                       "failed": 0, "disabled": 0},
+        })))
+    try:
+        # 搜索框是这里唯一能就地逼出一次取数的入口：切视图不保证重挂，
+        # 上一版改成「切走再切回等 tbody」就是这么超时死的。
+        page.locator('[data-test="authors-search"] input').fill("桩")
+        page.wait_for_timeout(1400)  # onSearch 有 320ms 防抖
+        if "采集数" in headers:
+            col = headers.index("采集数")
+            got = page.evaluate(
+                "() => [...document.querySelectorAll("
+                "'[data-test=\"authors-table\"] tbody tr')]"
+                ".map(tr => (tr.querySelectorAll('td')[%d] || {}).innerText)" % col
+            )
+            got = [str(g or "").strip() for g in got]
+            check("采集数 = 本次采集的视频数 + 图文数（跟抖音标称各算各的）",
+                  got == ["265", "25"], f"实际 {got}")
+        else:
+            check("采集数列存在", False, f"表头 {headers}")
+    finally:
+        page.unroute(authors_route)
+        # 清掉关键字，让清单回到真数据，别把桩留在后面几步的检查里
+        page.locator('[data-test="authors-search"] input').fill("")
+        page.wait_for_timeout(1400)
+
+    # ---- 修改弹窗：只留三个字段
+    if page.locator('[data-test="row-edit"]').count():
+        page.locator('[data-test="row-edit"]').first.click()
+        page.wait_for_selector('[data-test="edit-save"]', timeout=6000)
+        page.wait_for_timeout(500)
+        fields = page.eval_on_selector_all(
+            '[data-test^="edit-"]', "els => els.map(e => e.dataset.test)"
+        )
+        check("修改弹窗只有名称 / 链接 / 保存位置三个字段",
+              sorted(f for f in fields if f.startswith("edit-")
+                     and f not in ("edit-save", "edit-cancel"))
+              == ["edit-homepage", "edit-nickname", "edit-savedir"],
+              f"实际 {fields}")
+        check("弹窗右下角是取消 + 保存两个按钮",
+              page.locator('[data-test="edit-cancel"]').count() == 1
+              and page.locator('[data-test="edit-save"]').count() == 1)
+        page.locator('[data-test="edit-cancel"]').first.click()
+        page.wait_for_timeout(420)
+    else:
+        print("  [跳过] 清单里没有数据，跳过修改弹窗的检查")
+
+    return row_count
+
+
+def _check_records(page, switch):
+    # ---- 下载记录：两个标签
+    switch(page, "records")
+    page.wait_for_timeout(600)
+    tabs = page.eval_on_selector_all(
+        '[data-test="record-tabs"] .n-tabs-tab',
+        "els => els.map(e => e.innerText.trim())",
+    )
+    check("下载记录分成「任务历史 / 作品记录」两栏",
+          len(tabs) == 2, f"实际 {tabs}")
+    # 清空按钮各归各的标签页：用 data-test 定位，别按文案找（文案一改测试就废）
+    # 注意：清空按钮只在有记录时渲染（count==0 显示空态提示）—— 用户清过
+    # 任务历史后这里没有按钮是正常的，两种状态都算通过。
+    check("任务历史有清空入口（无记录时为空态提示）",
+          page.locator('[data-test="runs-clear"]').count() == 1
+          or page.locator("text=还没有任务记录").count() >= 1)
+    page.locator('[data-test="record-tabs"] .n-tabs-tab').nth(1).click()
+    page.wait_for_timeout(520)
+    check("作品记录有清空入口（无记录时为空态提示）",
+          page.locator('[data-test="records-clear"]').count() == 1
+          or page.locator("text=还没有作品记录").count() >= 1)
+    record_heads = page.eval_on_selector_all(
+        '[data-test="records-table"] th',
+        "els => els.map(e => e.innerText.trim())",
+    )
+    # 两个时间各一列：作品什么时候发的、什么时候下的，是两件不同的事
+    check("作品记录把「发布时间」与「下载时间」分成两列",
+          "发布时间" in record_heads and "下载时间" in record_heads,
+          str(record_heads))
+    # 行内删除按钮：每行操作列都有（有数据才查得到行）
+    row_delete = page.locator('[data-test="record-delete"]').count()
+    check("作品记录每行有删除按钮",
+          row_delete == page.locator('[data-test="records-table"] tbody tr').count(),
+          f"{row_delete} 个删除按钮")
+    fit = page.evaluate(TABLE_CARD_FIT, '[data-test="records-table"]') or {}
+    check("作品记录表格包在卡片里、内容不越出卡片", fit.get("fits") is True, str(fit))
+    check("作品记录卡片不越出页面", fit.get("cardInPage") is True, str(fit))
+    check("记录页不产生整页滚动", (fit.get("pageOverflow") or 0) <= 1, str(fit))
+    # 2026-09-30 用户报：鼠标悬浮操作列时，被压在底下的「下载时间」透了出来。
+    # 固定列是 sticky 盖在邻居上面的，底色必须不透明；列宽也不能超出可视区，
+    # 否则窗口一窄就真有一列被压住。静止与悬浮两种状态各测一次。
+    if row_delete:
+        # 探针读的是第二行（只有一行时退回首行），悬浮就得跟它同一行
+        tr_index = 1 if row_delete > 1 else 0
+        idle_col = page.evaluate(FIXED_COL_JS, '[data-test="records-table"]') or {}
+        page.locator('[data-test="records-table"] tbody tr').nth(tr_index).locator(
+            '[data-test="record-delete"]').first.hover()
+        page.wait_for_timeout(320)
+        hover_col = page.evaluate(FIXED_COL_JS, '[data-test="records-table"]') or {}
+        check("作品记录的操作列底色不透明（悬浮时也不许透出底下那列）",
+              idle_col.get("opaque") is True and hover_col.get("opaque") is True,
+              f"静止 {idle_col} / 悬浮 {hover_col}")
+        # overflow 取不到（没有滚动轨道、或探针直接返回 error）也算失败：
+        # 缺字段判绿等于这条永远不用真过关
+        overflow = hover_col.get("overflow")
+        check("作品记录在默认窗口下不必横向滚动（列宽没超出可视区）",
+              isinstance(overflow, int) and 0 <= overflow <= 1,
+              f"溢出 {overflow}px / 可视 {hover_col.get('client')}px")
+    else:
+        print("  [跳过] 作品记录没有数据，跳过固定列底色与横向溢出的检查")
+    page.locator('[data-test="record-tabs"] .n-tabs-tab').nth(0).click()
+    page.wait_for_timeout(420)
+
+
+def _check_recent(page, switch):
+    # ---- 主页「最近下载」：展开 5 行可滚动，点一下能预览
+    switch(page, "home")
+    page.wait_for_timeout(700)
+    if page.locator('[data-test="recent-item"]').count() == 0:
+        print("  [跳过] 库里没有下载记录，跳过最近下载的检查")
+    else:
+        check("折叠时最近下载只露 1 条",
+              page.locator('[data-test="recent-item"]').count() == 1)
+        page.locator('[data-test="recent-toggle"]').first.click()
+        page.wait_for_timeout(450)
+        shown = page.evaluate(RECENT_LIST_JS) or {}
+        check("展开后最多露出 5 行", shown.get("visible") == 5, str(shown))
+        check("条目多于 5 行时列表在卡片内滚动",
+              (shown.get("rows") or 0) <= 5 or shown.get("scrollable") is True,
+              str(shown))
+
+        def open_and_close(target) -> bool:
+            """点一条最近下载，看预览弹窗有没有起来，起来后用 Esc 收掉。"""
+            target.first.click()
+            page.wait_for_timeout(900)
+            opened = page.locator('[data-test="preview-modal"]').count() == 1
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(600)
+            return opened
+
+        video = page.locator('[data-test="recent-item"][data-media="video"]')
+        if video.count() == 0:
+            print("  [跳过] 最近下载里没有视频，跳过预览检查")
+        else:
+            check("点最近下载会打开预览弹窗", open_and_close(video))
+            closed = page.evaluate(
+                "() => { const el = document.querySelector('[data-test=\"preview-modal\"]');"
+                " return !el || !el.getClientRects().length; }"
+            )
+            check("预览弹窗能关掉（Esc）", closed is True)
+        # 图集的代表行是首图那个文件、不是目录，所以点它应当进弹窗。
+        # 曾经它被划到"预览不了"，一下去就弹资源管理器（2026-10-03 用户报），
+        # 这条断言拦的就是那次分流写错。文件被搬走了也没关系：弹窗照样起得来，
+        # 只是里面换成"文件读不出来"，起没起弹窗才是这一项要看的。
+        album = page.locator('[data-test="recent-item"][data-media="image_album"]')
+        if album.count() == 0:
+            print("  [跳过] 最近下载里没有图集，跳过图集预览检查")
+        else:
+            check("点图集首图进预览弹窗（不是打开资源管理器）",
+                  open_and_close(album))
+        page.locator('[data-test="recent-toggle"]').first.click()
+        page.wait_for_timeout(300)
+
+
+def _check_settings_and_tasks(page, home_input, row_count, switch):
+    # ---- 设置：主题切换真的会改变令牌
+    switch(page, "settings")
+    page.wait_for_timeout(700)
+    page.locator('[data-test="nav-appearance"]').first.click()
+    page.wait_for_timeout(500)
+    check("设置里有外观分组与主题选择",
+          page.locator('[data-test="theme-select"]').count() == 1)
+    page.locator('[data-test="theme-select"]').first.click()
+    page.wait_for_timeout(400)
+    page.locator(".n-base-select-option").last.click()
+    page.wait_for_timeout(700)
+    light_text = page.evaluate(
+        "getComputedStyle(document.documentElement)"
+        ".getPropertyValue('--brand-text').trim()"
+    ).lower()
+    check("切浅色后文字用品牌色换成压暗的一档",
+          light_text == "#d81e44", f"实际 {light_text}")
+    light_bg = page.evaluate(
+        "getComputedStyle(document.documentElement)"
+        ".getPropertyValue('--bg-surface').trim()"
+    ).lower()
+    check("浅色主题底色也跟着换", light_bg == "#ffffff", f"实际 {light_bg}")
+
+    # 切回深色，避免把偏好留在浅色
+    page.locator('[data-test="theme-select"]').first.click()
+    page.wait_for_timeout(400)
+    page.locator(".n-base-select-option").first.click()
+    page.wait_for_timeout(600)
+    back = page.evaluate(
+        "getComputedStyle(document.documentElement)"
+        ".getPropertyValue('--bg-base').trim()"
+    ).lower()
+    check("切回深色主题", back == "#101014", f"实际 {back}")
+
+    # ---- 设置保存：改输入框必须能把「保存」点亮。
+    #      曾因草稿判脏用 hasOwnProperty（走 getOwnPropertyDescriptor，
+    #      Vue 不拦截），脏标记计算属性永不失效 → 「保存」永久禁用。
+    page.locator('[data-test="nav-group-2"]').first.click()   # 并发与网络：全输入框
+    page.wait_for_timeout(500)
+    save_btn = page.locator('[data-test="settings-save"]')
+    check("输入框分组渲染出「保存」按钮", save_btn.count() == 1)
+    thread_input = page.locator('[data-key="thread_count"] input')
+    original = (thread_input.input_value() or "4").strip()
+    check("未改动时「保存」是禁用的", not save_btn.is_enabled())
+    target = "9" if original != "9" else "10"
+    thread_input.click()
+    thread_input.fill(target)
+    page.wait_for_timeout(300)
+    check("改完输入框「保存」立刻可点", save_btn.is_enabled())
+    check("改动后出现「有未保存的改动」提示",
+          page.locator(".dirty-hint").count() == 1)
+    thread_input.fill(original)          # 改回原值应自动撤销脏标记
+    page.wait_for_timeout(300)
+    check("改回原值后「保存」重新禁用", not save_btn.is_enabled())
+
+    # ---- 纯开关分组：切换本就即时生效，不该再挂「保存 / 恢复默认」
+    page.locator('[data-test="nav-group-0"]').first.click()   # 下载内容：6 项全开关
+    page.wait_for_timeout(400)
+    check("纯开关分组不给「保存」按钮",
+          page.locator('[data-test="settings-save"]').count() == 0)
+    check("纯开关分组不给「恢复默认」按钮",
+          page.locator('[data-test="settings-reset"]').count() == 0)
+    check("纯开关分组仍是每项一个开关",
+          page.locator('[data-page="settings"] .n-switch').count() == 6)
+
+    # ---- 两个采集入口到底发没发对请求：把 /api/tasks 拦下来只看请求体。
+    #      刻意不让内核真跑起来 —— 那会联网把用户整张清单下一遍，
+    #      测试不该拿下载目录当靶子；回 ok:false，界面只多一条"无法启动"通知。
+    calls: list = []
+
+    def stub_tasks(route):
+        try:
+            calls.append(json.loads(route.request.post_data or "{}"))
+        except json.JSONDecodeError:
+            calls.append({"mode": "", "url": ""})
+        route.fulfill(status=200, content_type="application/json",
+                      body=json.dumps({"ok": False, "error": "e2e 桩：不起真任务"}))
+
+    if row_count:
+        switch(page, "authors")
+        page.wait_for_timeout(500)
+        page.route(re.compile(r"/api/tasks$"), stub_tasks)
+        try:
+            page.locator('[data-test="authors-collect-all"]').first.click()
+            page.wait_for_selector(".n-dialog", timeout=6000)
+            dialog = page.locator(".n-dialog").inner_text()
+            check("「采集全部」先弹确认、并报出主播数", "位主播" in dialog, dialog[:120])
+            page.locator(".n-dialog .n-button", has_text="开始采集").first.click()
+            page.wait_for_timeout(500)
+            check("确认后发的是 mode=authors（整批交给内核自己排队）",
+                  bool(calls) and calls[-1].get("mode") == "authors",
+                  str(calls[-1:])[:160])
+
+            page.locator('[data-test="row-collect"]').first.click()
+            page.wait_for_timeout(500)
+            last = calls[-1] if calls else {}
+            check("行内按钮发的是这一位主播的 home 任务",
+                  last.get("mode") == "home"
+                  and str(last.get("url", "")).startswith("https://"),
+                  str(last)[:160])
+        finally:
+            page.unroute(re.compile(r"/api/tasks$"))
+    else:
+        print("  [跳过] 清单里没有数据，跳过采集入口的请求验证")
+
+    # ---- 建档那趟不许出现任务条（2026-09-30 用户两次反馈，第二次是"框也别画"）。
+    #      只能桩出来：真点一次就是联网开页面往清单里塞一个真人，而这一趟
+    #      一个文件都不下，连下载目录都没得验。桩成"提交成功"就够——
+    #      running / mode 是界面自己在 startTask 里填的（stores/task.js）。
+    switch(page, "home")
+    page.wait_for_timeout(400)
+    probe_home = "https://www.douyin.com/user/MS4wLjABAAAAprobe"
+
+    def accepted(route):
+        route.fulfill(status=200, content_type="application/json",
+                      body=json.dumps({"ok": True, "label": "任务", "task_id": 0}))
+
+    page.route(re.compile(r"/api/tasks$"), accepted)
+    try:
+        home_input.fill(probe_home)
+        page.wait_for_timeout(400)
+        page.locator('[data-test="home-register"]').click()
+        page.wait_for_timeout(600)
+        check("建档那趟整条任务条都不出现（没东西可数就别画框）",
+              page.locator('[data-test="taskbar"]').count() == 0)
+
+        # 反面对照：同一个桩下采集任务必须把条子画出来，
+        # 否则上一条是白过的——mode 判错成"永远没条子"也照样绿。
+        page.locator('[data-test="home-url"] input').fill("")
+        page.wait_for_timeout(200)
+        home_input.fill(probe_home)
+        page.wait_for_timeout(400)
+        page.locator('[data-test="home-start"]').click()
+        page.wait_for_timeout(600)
+        check("采集那趟照常画任务条（对照）",
+              page.locator('[data-test="taskbar"]').count() == 1)
+    finally:
+        page.unroute(re.compile(r"/api/tasks$"))
+        # 桩出来的 running 没人来收尾，重载把 store 归零，
+        # 别带着"永远在运行"的假状态去跑后面的检查（SSE 不断，不能用 networkidle）
+        page.reload(wait_until="domcontentloaded")
+        page.wait_for_timeout(2000)
+
+
+def check_interface(desktop: "Desktop") -> None:
+    section("【5】界面渲染（CDP 探针）")
+
+    from tools.ui_probe import VIEWS, attach as probe_attach, collect_errors, switch
+
+    playwright = browser = None
+    try:
+        playwright, browser, page = probe_attach(desktop.cdp_port, desktop.api_base)
+        errors = collect_errors(page)
+        page.wait_for_timeout(2200)   # 等首屏数据到位
+
+        home_input = _check_shell_and_home(page, VIEWS, switch)
+        row_count = _check_authors(page, switch)
+        _check_records(page, switch)
+        _check_recent(page, switch)
+        _check_settings_and_tasks(page, home_input, row_count, switch)
+
+        switch(page, "home")
+        check("界面没有控制台报错", not errors, "; ".join(errors[:3])[:300])
+    except Exception as exc:  # noqa: BLE001
+        check("界面探针可运行", False, f"{type(exc).__name__}: {exc}")
+        import traceback
+        traceback.print_exc()
+    finally:
+        try:
+            if browser:
+                browser.close()
+        except Exception:  # noqa: BLE001
+            pass
+        if playwright:
+            playwright.stop()
