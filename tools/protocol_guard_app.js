@@ -14,6 +14,12 @@ const path = require("node:path");
 const { guardWebContents } = require(
   path.join(__dirname, "..", "ui", "electron", "security.js")
 );
+const { isolateWindowsCwd } = require(
+  path.join(__dirname, "..", "ui", "electron", "runtime-cwd.js")
+);
+
+// 与产品主进程一致，必须在 BrowserWindow 创建前改。
+isolateWindowsCwd();
 
 const targetUrl = process.argv[process.argv.length - 1];
 const blocked = [];
@@ -24,7 +30,16 @@ app.commandLine.appendSwitch("no-sandbox");
 app.commandLine.appendSwitch("no-proxy-server");   // 探测的是本机端口，别走代理
 
 app.whenReady().then(async () => {
-  const win = new BrowserWindow({ show: false, width: 800, height: 600 });
+  const win = new BrowserWindow({
+    show: false,
+    width: 800,
+    height: 600,
+    webPreferences: {
+      // 与产品窗口一致；只加命令行开关、但仍让窗口启用拼写时，
+      // Chromium 仍会初始化拼写服务并落空目录。
+      spellcheck: false,
+    },
+  });
   guardWebContents(win.webContents, {
     label: "probe",
     onBlocked: (url, kind) => blocked.push({ url, kind }),

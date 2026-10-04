@@ -451,6 +451,22 @@ ctx_ok = run_bootstrap(CleanParkPage())
 check("没有打断时照常走到 idle 并停在空白页",
       ctx_ok.states[-1] == "idle", str(ctx_ok.states))
 
+# 受限环境里的 E2E 要跳过外站导航，但仍必须走完接管后的收尾并进入 idle。
+_saved_bootstrap_mode = os.environ.get(browser_mod.BOOTSTRAP_MODE_ENV)
+try:
+    os.environ[browser_mod.BOOTSTRAP_MODE_ENV] = browser_mod.BOOTSTRAP_SKIP
+    offline_page = ParkInterruptPage()
+    offline_ctx = run_bootstrap(offline_page)
+    check("离线引导开关跳过所有页面导航",
+          offline_page.visited == [], str(offline_page.visited))
+    check("离线引导仍把状态推进到 idle",
+          offline_ctx.states[-1] == "idle", str(offline_ctx.states))
+finally:
+    if _saved_bootstrap_mode is None:
+        os.environ.pop(browser_mod.BOOTSTRAP_MODE_ENV, None)
+    else:
+        os.environ[browser_mod.BOOTSTRAP_MODE_ENV] = _saved_bootstrap_mode
+
 # 同类问题的护栏：_bootstrap 里再来一次裸 page.goto 就会再犯同一个错。
 # 这条不扫源码就守不住——运行时看不出少了哪一次导航。
 _bootstrap_src = inspect.getsource(browser_mod.PlaywrightBrowser._bootstrap)

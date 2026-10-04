@@ -46,6 +46,10 @@ const { guardWebContents } = require("./security");
 const { resolveDataRoot } = require("./data-root");
 const { buildPlan } = require("./kernel-launch");
 const { decideMode, updateSourcePresent, attachUpdater, FEED_ENV } = require("./updater");
+const { isolateWindowsCwd } = require("./runtime-cwd");
+
+// 必须在创建任何 BrowserWindow 之前改；Chromium 按 CWD 决定拼写目录位置。
+isolateWindowsCwd();
 
 // ---------------------------------------------------------------- 路径与工具
 

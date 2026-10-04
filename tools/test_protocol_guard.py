@@ -34,7 +34,7 @@ sys.path.insert(0, str(ROOT))
 
 from app.bootstrap import PROXY_ENV_KEYS  # noqa: E402
 
-from tools.testkit import check, finish, section  # noqa: E402
+from tools.testkit import check, find_spellcheck_shells, finish, section  # noqa: E402
 
 
 # 模拟抖音页面的两种常见写法：直接改 location，以及 window.open 拉起 App
@@ -243,10 +243,21 @@ def scenario_allowlist() -> None:
     check("空地址拦截", table.get("") is False)
 
 
+def scenario_no_spellcheck_shells() -> None:
+    section("[3] Windows 启动后不落拼写空壳目录")
+    shells = find_spellcheck_shells(ROOT)
+    detail = "，".join(
+        repr(str(path.relative_to(ROOT)).encode("unicode_escape").decode("ascii"))
+        for path in shells
+    )
+    check("协议守卫启动真实 Electron 后，仓库根没有拼写空壳目录", not shells, detail)
+
+
 if __name__ == "__main__":
     print("=" * 62)
     print("外部协议守卫测试（真实 Electron 加载主动唤起 App 的页面）")
     print("=" * 62)
     scenario_allowlist()
     scenario_guard()
+    scenario_no_spellcheck_shells()
     finish()

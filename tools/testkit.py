@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 from typing import NoReturn
 
 passed = 0
@@ -45,6 +46,34 @@ def skip(name: str, reason: str = "") -> None:
 def section(title: str) -> None:
     """打印分节标题。编号与文案由调用方原样给出，不参与计数。"""
     print(f"\n{title}")
+
+
+def find_spellcheck_shells(root: Path) -> list[Path]:
+    """返回 `root` 一级子目录下遗留的拼写检查空树。
+
+    Chromium 在 Windows 上可能按进程 CWD 落下
+    `<随机目录>/Microsoft/Spelling/neutral`。只查一级子目录，避免递归扫
+    `node_modules` 与 `.venv`；只把整棵树都没有文件的目录认作空壳。
+    """
+    found: list[Path] = []
+    try:
+        children = list(Path(root).iterdir())
+    except OSError:
+        return found
+
+    for child in children:
+        if not child.is_dir():
+            continue
+        candidates = [child / "Microsoft" / "Spelling" / "neutral"]
+        if child.name.casefold() == "microsoft":
+            candidates.append(child / "Spelling" / "neutral")
+        for target in candidates:
+            try:
+                if target.is_dir() and not any(path.is_file() for path in target.rglob("*")):
+                    found.append(target)
+            except OSError:
+                continue
+    return sorted(set(found))
 
 
 def summary() -> int:

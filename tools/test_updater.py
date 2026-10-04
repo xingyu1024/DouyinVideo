@@ -398,7 +398,10 @@ def main() -> int:
         unavailable("PATH 上没有 node，外壳逻辑属可选验证")
     if not MODULE.is_file():
         unavailable(f"被测模块不存在：{MODULE}")
-    with tempfile.TemporaryDirectory() as raw:
+    # 临时 harness 必须留在仓库内：受限环境里 Node 解析系统临时路径时会
+    # lstat 不到用户目录，EPERM 发生在加载测试代码之前，看起来像 updater
+    # 自身崩溃。目录仍是 TemporaryDirectory，测试结束自动删除。
+    with tempfile.TemporaryDirectory(prefix=".test-updater-", dir=ROOT) as raw:
         global HARNESS_PATH
         HARNESS_PATH = Path(raw) / "harness.js"
         HARNESS_PATH.write_text(HARNESS, encoding="utf-8")

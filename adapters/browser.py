@@ -36,6 +36,11 @@ from app.bootstrap import strip_proxy_env
 # 本适配器据此从 /json/list 的众多 target 里认出它（UI 窗口本身也在列表里）。
 BROWSER_VIEW_MARKER = "__browser_view"
 
+# 仅端到端测试使用：受限环境可能禁止访问外网，但仍要验收 CDP 接管与标记页识别。
+# 生产路径不设置这个变量，仍会打开个人页完成登录检测与账号昵称同步。
+BOOTSTRAP_MODE_ENV = "DY_BROWSER_BOOTSTRAP"
+BOOTSTRAP_SKIP = "skip"
+
 # 登录检测相关的等待：_bootstrap 里导航后给页面留出落 cookie / 跳转的时间；
 # _wait_for_login 用轮询而非长睡，登录一同步进库就立刻返回。
 BOOTSTRAP_SETTLE = 2.0
@@ -326,6 +331,12 @@ class PlaywrightBrowser(BrowserPort):
     def _bootstrap(self) -> None:
         """打开个人页完成登录检测，然后停留到空白页等待任务。"""
         try:
+            if os.environ.get(BOOTSTRAP_MODE_ENV) == BOOTSTRAP_SKIP:
+                self.ctx.log("已跳过浏览器联网引导（仅用于离线端到端测试）", "info")
+                self.refresh_cookies()
+                self.ctx.state("idle", "浏览器准备完毕")
+                return
+
             # 每一步都用 _safe_goto：抖音页面里的 JS 跳转很常见，
             # 用裸 goto 的话任何一次跳转都会把整个接管流程打断。
             self._safe_goto("https://www.douyin.com/user/self", timeout=45)

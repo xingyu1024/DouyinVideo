@@ -24,6 +24,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 import urllib.error
@@ -36,7 +37,7 @@ if str(ROOT) not in sys.path:
 
 from tools.netutil import safe_url, strip_proxy_env  # noqa: E402
 
-from tools.testkit import check, section, summary  # noqa: E402
+from tools.testkit import check, find_spellcheck_shells, section, summary  # noqa: E402
 
 
 def clean_env() -> dict:
@@ -53,6 +54,8 @@ class Desktop:
         self.dev = dev
         self.lines: list = []
         self.process: subprocess.Popen | None = None
+        self.reader: threading.Thread | None = None
+        self._ready = threading.Condition()
         self.api_base = ""
         self.token = ""
         self.cdp_port = 0
@@ -64,22 +67,29 @@ class Desktop:
         else:
             cmd = [str(UI / "node_modules" / ".bin" / "electron"), "."]
         env = clean_env()
+        # Codex / CI 的受限进程环境里 Chromium 沙箱拿不到缓存目录权限，
+        # GPU 子进程会以 0x80000003 退出并拖死主进程；测试外壳显式关沙箱。
+        env["DY_ELECTRON_NO_SANDBOX"] = "1"
+        # 这一套验的是外壳、CDP 接管与界面本身，不依赖抖音外网。受限环境里
+        # 生产引导会因 ERR_NETWORK_ACCESS_DENIED 失败，显式走离线引导路径。
+        env["DY_BROWSER_BOOTSTRAP"] = "skip"
         if self.dev:
             env["DY_DEV"] = "1"
         self.process = subprocess.Popen(
             cmd, cwd=str(UI), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, encoding="utf-8", errors="replace", env=env,
         )
+        self.reader = threading.Thread(target=self._read_output, daemon=True)
+        self.reader.start()
 
-    def wait_ready(self, timeout: float = 45.0) -> bool:
-        deadline = time.time() + timeout
+    def _read_output(self) -> None:
+        """持续排空 stdout；停在 READY 会让长时间 E2E 把管道写满。"""
         reader = self.process.stdout
-        while time.time() < deadline:
-            if self.process.poll() is not None:
-                return False
-            line = reader.readline() if reader else ""
-            if line:
-                text = line.strip()
+        for line in reader or ():
+            text = line.strip()
+            if not text:
+                continue
+            with self._ready:
                 self.lines.append(text)
                 match = re.search(r"READY\s+(http://\S+)", text)
                 if match:
@@ -90,16 +100,27 @@ class Desktop:
                 cdp = re.search(r"CDP 端口[:：]\s*(\d+)", text)
                 if cdp:
                     self.cdp_port = int(cdp.group(1))
-                if self.api_base and self.token and self.cdp_port:
-                    return True
-                continue
-            time.sleep(0.05)
-        return False
+                self._ready.notify_all()
+        with self._ready:
+            self._ready.notify_all()
+
+    def wait_ready(self, timeout: float = 45.0) -> bool:
+        deadline = time.time() + timeout
+        with self._ready:
+            while not (self.api_base and self.token and self.cdp_port):
+                if self.process.poll() is not None:
+                    return False
+                remaining = deadline - time.time()
+                if remaining <= 0:
+                    return False
+                self._ready.wait(remaining)
+            return True
 
     def stop(self) -> None:
         proc = self.process
         if not proc:
             return
+        exit_code = proc.poll()
         try:
             proc.terminate()
             proc.wait(timeout=5)
@@ -112,8 +133,14 @@ class Desktop:
         if sys.platform == "win32":
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
                            capture_output=True)
+        if self.reader:
+            self.reader.join(timeout=1)
         # 兜底：按进程名清理，避免残留占着端口
         subprocess.run(["taskkill", "/F", "/IM", "electron.exe"], capture_output=True)
+        if exit_code not in (0, None):
+            print(f"\n  外壳提前退出（代码 {exit_code}），最近输出：")
+            for line in self.lines[-40:]:
+                print("   ", line)
 
     def call(self, method: str, path: str, payload: dict | None = None,
              timeout: float = 30.0):
@@ -129,7 +156,13 @@ class Desktop:
         except urllib.error.HTTPError as exc:
             return exc.code, json.loads(exc.read().decode("utf-8") or "{}")
         except Exception as exc:  # noqa: BLE001
-            return 0, {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+            tail = " || ".join(self.lines[-8:])
+            return 0, {
+                "ok": False,
+                "error": f"{type(exc).__name__}: {exc}",
+                "shell_exit": self.process.poll() if self.process else None,
+                "tail": tail,
+            }
 
 
 # ---------------------------------------------------------------- 第 2 节：接口
@@ -900,6 +933,12 @@ def main() -> int:
         check("退出指令被接受", shot.get("ok") is True, str(shot)[:160])
     finally:
         desktop.stop()
+        shells = find_spellcheck_shells(UI)
+        detail = "，".join(
+            repr(str(path.relative_to(UI)).encode("unicode_escape").decode("ascii"))
+            for path in shells
+        )
+        check("产品外壳启动后，ui/ 里没有拼写空壳目录", not shells, detail)
 
     return summary()
 
