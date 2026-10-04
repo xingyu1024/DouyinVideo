@@ -125,6 +125,10 @@ def test_no_stray_project_root():
              "tools/log_cli.py", "app/server.py"]
     files.extend(
         str(path.relative_to(ROOT)).replace("\\", "/")
+        for path in sorted((ROOT / "app" / "api").glob("*.py"))
+    )
+    files.extend(
+        str(path.relative_to(ROOT)).replace("\\", "/")
         for path in sorted((ROOT / "core" / "storage").glob("*.py"))
     )
     offenders = [f for f in files

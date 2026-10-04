@@ -1,0 +1,743 @@
+# -*- coding: utf-8 -*-
+"""本地 API 的 HTTP 请求处理器。"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+import traceback
+import urllib.parse
+from http.server import BaseHTTPRequestHandler
+from pathlib import Path
+from typing import Any, Callable, Dict, Optional
+
+from core.naming import check_template
+from core.paths import DATA_ROOT
+
+from app.api.app import (
+    MEDIA_TYPES,
+    VIEW_PAGE_HTML,
+    VIEW_PAGE_PATH,
+    ApiApp,
+    _as_row,
+    _within,
+    setting_error,
+)
+
+
+class ApiHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "DouyinKernel/1.0"
+
+    # ---- 基础工具 ----
+
+    def log_message(self, fmt: str, *args: Any) -> None:
+        """静音默认访问日志：它们混在 stdout 里会干扰宿主的 READY 解析。"""
+
+    @property
+    def app(self) -> ApiApp:
+        return self.server.app  # type: ignore[attr-defined]
+
+    def _auth_ok(self) -> bool:
+        token = self.app.token
+        if not token:
+            return True
+        provided = self.headers.get("X-Auth-Token", "")
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        return provided == token or query.get("token", [""])[0] == token
+
+    def _send(self, status: int, body: bytes, ctype: str,
+              extra: Optional[Dict[str, str]] = None) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        for key, value in (extra or {}).items():
+            self.send_header(key, value)
+        self.end_headers()
+        if self.command != "HEAD":
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionAbortedError):
+                pass
+
+    def _json(self, data: Any, status: int = 200) -> None:
+        body = json.dumps(data, ensure_ascii=False, default=str).encode("utf-8")
+        self._send(status, body, "application/json; charset=utf-8",
+                   {"Access-Control-Allow-Origin": "*"})
+
+    def _fail(self, message: str, status: int = 400) -> None:
+        self._json({"ok": False, "error": message}, status)
+
+    def _body(self) -> Dict[str, Any]:
+        length = int(self.headers.get("Content-Length") or 0)
+        if not length:
+            return {}
+        try:
+            return json.loads(self.rfile.read(length).decode("utf-8"))
+        except Exception as exc:  # noqa: BLE001
+            self.app.bus.publish("log", message=f"请求体解析失败：{exc}", level="error")
+            return {}
+
+    @staticmethod
+    def _tail_int(path: str) -> int:
+        """取路径最后一段当 id。非数字返回 0，别让 int() 直接把请求打成 500。"""
+        try:
+            return int(path.rsplit("/", 1)[-1])
+        except (TypeError, ValueError):
+            return 0
+
+    def _query_int(self, key: str, default: int, minimum: int = 1) -> int:
+        """读一个整数查询参数。界面里改「看多少条」不该因为传了个脏值就 500。
+
+        minimum 默认 1（页码、条数都没有 0）；像 run_id 这种「0 = 不过滤」的
+        参数必须显式传 minimum=0，否则 0 会被钳成 1，界面就被悄悄按上了筛选。
+        """
+        raw = urllib.parse.parse_qs(
+            urllib.parse.urlparse(self.path).query
+        ).get(key, [""])[0]
+        try:
+            return max(minimum, int(raw))
+        except (TypeError, ValueError):
+            return default
+
+    def _query_text(self, key: str, default: str = "") -> str:
+        raw = urllib.parse.parse_qs(
+            urllib.parse.urlparse(self.path).query
+        ).get(key, [""])[0]
+        return raw.strip() or default
+
+    def _static(self, rel: str) -> None:
+        """托管 ui/dist。找不到时回落到 index.html（Vue 的 history 路由需要）。"""
+        root = self.app.static_dir
+        if root is None:
+            self._fail("未提供静态目录", 404)
+            return
+        safe = rel.split("?")[0].lstrip("/")
+        if not safe:
+            safe = "index.html"
+        target = (root / safe).resolve()
+        if not _within(target, root):
+            self._fail("非法路径", 403)
+            return
+        if target.is_dir() or not target.exists():
+            target = root / "index.html"
+        if not target.exists():
+            self._fail("未找到前端资源，请先构建 ui/dist", 404)
+            return
+        ctype = {
+            ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
+            ".css": "text/css; charset=utf-8", ".json": "application/json; charset=utf-8",
+            ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon",
+            ".woff2": "font/woff2", ".map": "application/json",
+        }.get(target.suffix.lower(), "application/octet-stream")
+        self._send(200, target.read_bytes(), ctype)
+
+    def _media(self) -> None:
+        """把磁盘上的作品文件回给界面，供 <img>/<video> 直接加载。
+
+        为什么要绕内核而不是 file://：界面是 http 页面（webSecurity 开着），
+        Chromium 一律拒绝它加载 file:// 资源，只在控制台留一句
+        "Not allowed to load local resource"，界面上就是一片空白。
+        记录里的 file_path 是**相对数据根**存的，这里按同一个基准还原。
+
+        支持 Range：<video> 拖进度条要靠它，没有 Range 就只能从头播到尾。
+        """
+        raw = urllib.parse.parse_qs(
+            urllib.parse.urlparse(self.path).query
+        ).get("path", [""])[0]
+        rel = urllib.parse.unquote(raw).strip()
+        if not rel:
+            return self._fail("缺少 path 参数", 400)
+
+        target = Path(rel)
+        if not target.is_absolute():
+            target = DATA_ROOT / rel
+        target = target.resolve()
+        # 与 _static 同一套护栏：只允许读数据根以内的文件
+        if not _within(target, DATA_ROOT):
+            return self._fail("非法路径", 403)
+        if not target.is_file():
+            return self._fail("文件已不在磁盘上（可能被移动或删除）", 404)
+
+        ctype = MEDIA_TYPES.get(target.suffix.lower(), "application/octet-stream")
+        size = target.stat().st_size
+        start, end, status = 0, max(0, size - 1), 200
+        extra: Dict[str, str] = {"Accept-Ranges": "bytes"}
+
+        spec = self.headers.get("Range", "")
+        if size and spec.startswith("bytes="):
+            first, _, last = spec[len("bytes="):].split(",")[0].strip().partition("-")
+            try:
+                if first:
+                    start = int(first)
+                    end = int(last) if last else size - 1
+                else:  # bytes=-N：只要最后 N 个字节
+                    start = max(0, size - int(last))
+            except ValueError:
+                start, end = 0, size - 1
+            end = min(end, size - 1)
+            if start >= size or start > end:
+                self._send(416, b"", ctype,
+                           {"Content-Range": f"bytes */{size}", "Accept-Ranges": "bytes"})
+                return
+            status = 206
+            extra["Content-Range"] = f"bytes {start}-{end}/{size}"
+
+        length = end - start + 1 if size else 0
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(length))
+        self.send_header("Cache-Control", "no-store")
+        for key, value in extra.items():
+            self.send_header(key, value)
+        self.end_headers()
+        if self.command == "HEAD" or not length:
+            return
+        # 分块写：视频动辄上百 MB，一次性 read_bytes 会把内存顶起来
+        try:
+            with open(target, "rb") as handle:
+                handle.seek(start)
+                remain = length
+                while remain > 0:
+                    chunk = handle.read(min(256 * 1024, remain))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remain -= len(chunk)
+        except (BrokenPipeError, ConnectionAbortedError):
+            pass
+
+    # ---- 路由 ----
+
+    def do_HEAD(self) -> None:  # noqa: N802
+        self._send(200, b"", "text/plain")
+
+    def do_OPTIONS(self) -> None:  # noqa: N802
+        self._send(204, b"", "text/plain", {
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Headers": "Content-Type, X-Auth-Token",
+            "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+        })
+
+    def do_GET(self) -> None:  # noqa: N802
+        path = urllib.parse.urlparse(self.path).path
+        try:
+            # 静态资源与浏览器视图占位页**不做 token 校验**：
+            # 它们只是前端代码和一张占位 HTML，不含任何用户数据；
+            # 而浏览器加载它们时带不上自定义 header，先校验只会把整个界面挡成 401。
+            if path == VIEW_PAGE_PATH:
+                return self._send(200, VIEW_PAGE_HTML.encode("utf-8"),
+                                  "text/html; charset=utf-8")
+            if not path.startswith("/api/"):
+                return self._static(path)
+
+            if not self._auth_ok():
+                return self._fail("token 无效", 401)
+
+            if path == "/api/events":
+                return self._stream_events()
+
+            # 预览媒体走查询串带 token：<img>/<video> 的 src 带不了自定义 header
+            if path == "/api/media":
+                return self._media()
+
+            routes: Dict[str, Callable[[], Dict[str, Any]]] = {
+                "/api/health": self.app.health,
+                "/api/bootstrap": self.app.bootstrap,
+                "/api/settings": self.app.settings_payload,
+                "/api/name-rule": self.app.name_rule_payload,
+                "/api/list": self.app.list_payload,
+                "/api/tasks/current": self.app.runner.status,
+                "/api/logs": self.app.log_files,
+                "/api/system/info": self.app.system_info,
+                "/api/system/logs": self.app.log_files,
+                # 外壳要从库里取 cookie 注入内嵌浏览器（浏览器那边没登录时才用）
+                "/api/cookies/export": self.app.export_cookies,
+            }
+            if path in routes:
+                return self._json(routes[path]())
+
+            # 这两张表会随时间无限增长，界面上要能调「看最近多少条」
+            if path == "/api/records":
+                return self._json(self.app.records_payload(
+                    self._query_int("limit", 200),
+                    self._query_int("run_id", 0, minimum=0) or None,
+                    page=self._query_int("page", 1),
+                    page_size=self._query_int("page_size", 0),
+                    order=self._query_text("order", "downloaded"),
+                ))
+            if path == "/api/runs":
+                return self._json(self.app.runs_payload(
+                    self._query_int("limit", 50),
+                    page=self._query_int("page", 1),
+                    page_size=self._query_int("page_size", 0),
+                ))
+            # 主页清单要分页、筛选、搜索，参数多，单独走一条分支
+            if path == "/api/authors":
+                return self._json(self.app.authors_payload(
+                    page=self._query_int("page", 1),
+                    page_size=self._query_int("page_size", 20),
+                    status=self._query_text("status", "all"),
+                    keyword=self._query_text("q", ""),
+                    sort=self._query_text("sort", "default"),
+                ))
+
+            if path.startswith("/api/logs/"):
+                name = urllib.parse.unquote(path[len("/api/logs/"):])
+                return self._json(self.app.read_log(name))
+            if path.startswith("/api/authors/"):
+                return self._json(self._author_detail(path.rsplit("/", 1)[-1]))
+            return self._fail(f"未知接口：{path}", 404)
+        except Exception as exc:  # noqa: BLE001
+            traceback.print_exc()
+            self._fail(str(exc), 500)
+
+    def do_POST(self) -> None:  # noqa: N802
+        path = urllib.parse.urlparse(self.path).path
+        if not self._auth_ok():
+            return self._fail("token 无效", 401)
+        payload = self._body()
+        try:
+            result = self._dispatch_post(path, payload)
+            self._json(result if result is not None else {"ok": True})
+        except Exception as exc:  # noqa: BLE001
+            traceback.print_exc()
+            self._fail(str(exc), 500)
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        path = urllib.parse.urlparse(self.path).path
+        if not self._auth_ok():
+            return self._fail("token 无效", 401)
+        try:
+            if path.startswith("/api/list/"):
+                self.app.db.remove_download_item(int(path.rsplit("/", 1)[-1]))
+                return self._json(self.app.list_payload())
+            if path.startswith("/api/authors/"):
+                self.app.db.remove_author(int(path.rsplit("/", 1)[-1]))
+                return self._json(self.app.authors_payload())
+
+            # 下载记录：只删记录，磁盘文件不动 —— 这是既定约定，接口层不提供删文件
+            if path.startswith("/api/records/"):
+                record_id = self._tail_int(path)
+                if not record_id:
+                    return self._fail("记录 id 不合法", 400)
+                return self._json(
+                    {"ok": self.app.db.delete_download_record(record_id)}
+                )
+
+            # 任务历史：DELETE /api/runs 是清空全部，/api/runs/<id> 是删一条
+            if path == "/api/runs":
+                removed = self.app.db.clear_task_runs()
+                self.app.api_context.log(f"已清空任务历史（{removed} 条）", "warn")
+                return self._json({"ok": True, "removed": removed})
+            if path.startswith("/api/runs/"):
+                run_id = self._tail_int(path)
+                if not run_id:
+                    return self._fail("任务 id 不合法", 400)
+                return self._json({"ok": self.app.db.delete_task_run(run_id)})
+
+            if path == "/api/cookies":
+                return self._json(self.app.clear_cookies())
+            return self._fail(f"未知接口：{path}", 404)
+        except Exception as exc:  # noqa: BLE001
+            self._fail(str(exc), 500)
+
+    def _dispatch_post(self, path: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+        app, db = self.app, self.app.db
+        if not app.ready:
+            return {"ok": False, "error": "内核尚未就绪"}
+
+        if path == "/api/settings/batch":
+            # 整组一次提交：任何一项非法就全批拒绝，避免出现"存了一半"的状态
+            items = payload.get("items")
+            if not isinstance(items, dict) or not items:
+                return {"ok": False, "error": "items 要是一个非空的 {键: 值} 字典"}
+            problems = [msg for key, value in items.items()
+                        if (msg := setting_error(key, value))]
+            if problems:
+                return {"ok": False, "error": "；".join(problems)}
+            try:
+                db.save_download_settings(**items)
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+            app.service.apply_settings()
+            return {"ok": True, "saved": len(items),
+                    "settings": app.settings_payload()}
+
+        if path == "/api/settings":
+            key, value = payload.get("key", ""), payload.get("value")
+            problem = setting_error(key, value)
+            if problem:
+                return {"ok": False, "error": problem}
+            saved = db.set_setting(key, value)
+            app.service.apply_settings()
+            return {"ok": True, "key": key, "value": saved,
+                    "settings": app.settings_payload()}
+
+        if path == "/api/name-rule":
+            key, value = payload.get("key", ""), str(payload.get("value", ""))
+            error, warning = check_template(key, value)
+            if error:
+                return {"ok": False, "error": error}
+            try:
+                saved = db.save_name_rule(**{key: value})
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+            app.service.apply_settings()
+            return {"ok": True, "key": key, "value": saved.get(key),
+                    "warning": warning, "name_rule": app.name_rule_payload()}
+
+        if path == "/api/list":
+            return self._list_create(payload)
+        if path == "/api/list/clear-error":
+            db.clear_download_error(payload.get("url", ""))
+            return app.list_payload()
+        if path == "/api/list/move":
+            item_id, step = int(payload.get("id", 0)), int(payload.get("step", 0))
+            db.reorder_download_item(item_id, step)
+            return app.list_payload()
+        if path.startswith("/api/list/"):
+            item_id = int(path.rsplit("/", 1)[-1])
+            if "enabled" in payload:
+                db.set_download_enabled(item_id, bool(payload["enabled"]))
+            if "remark" in payload:
+                db.set_download_remark(item_id, str(payload["remark"]))
+            if "author_id" in payload:
+                db.link_list_author(item_id, payload["author_id"] or None)
+            return {"ok": True, **app.list_payload()}
+
+        if path.startswith("/api/authors/") and path.endswith("/sync"):
+            return self._author_sync(int(path.split("/")[-2]))
+        if path.startswith("/api/authors/"):
+            return self._author_update(int(path.rsplit("/", 1)[-1]), payload)
+
+        if path == "/api/tasks":
+            return app.start_task(payload.get("mode", ""), payload.get("url", ""))
+        if path == "/api/resolve":
+            return self._resolve_url(str(payload.get("url", "")))
+        if path == "/api/tasks/cancel":
+            app.runner.cancel()
+            app.api_context.log("正在停止，等待当前步骤退出…", "warn")
+            return app.runner.status()
+        if path == "/api/tasks/answer":
+            key, text = payload.get("key", ""), payload.get("text", "")
+            return {"ok": app.ask_channel.answer(key, text)}
+
+        if path == "/api/browser/attach":
+            return self._attach_browser(int(payload.get("port", 0) or 0))
+        if path == "/api/browser/open":
+            return self._browser_open(str(payload.get("url", "")))
+        if path == "/api/browser/init":
+            return self._browser_init()
+
+        if path == "/api/cookies/sync":
+            return app.sync_cookies()
+
+        # 外壳（Electron）把内嵌浏览器 session 里的 cookie 推过来 —— 登录态的入口
+        if path == "/api/cookies/import":
+            return app.import_cookies(payload.get("cookies"),
+                                      str(payload.get("reason", "")))
+
+        if path == "/api/cookies":
+            text = str(payload.get("text", ""))
+            cookies = db.parse_cookie_text(text)
+            count = db.save_cookies(cookies) if cookies else 0
+            return {"ok": True, "count": count, "saved": len(cookies)}
+
+        if path == "/api/records/clear":
+            removed = db.clear_download_records()
+            app.api_context.log(
+                f"已清空下载记录（{removed} 条），下次任务会重新下载", "warn"
+            )
+            return {"ok": True, "removed": removed, **app.records_payload()}
+
+        if path == "/api/system/open-dir":
+            return app.open_path(str(payload.get("path", "")),
+                                 select=bool(payload.get("select", True)))
+        if path == "/api/system/backup":
+            return self._backup_db()
+        if path == "/api/system/logs":
+            return app.log_files()
+        if path == "/api/system/note":
+            return app.note(str(payload.get("message", "")), str(payload.get("level", "info")))
+        if path == "/api/system/shutdown":
+            # Electron 退出时调用：给内核一个收尾的机会（落日志、断开浏览器、
+            # checkpoint WAL）。延迟一下是为了让这个响应先发出去。
+            app.api_context.log("收到退出指令，正在收尾…", "info")
+            threading.Thread(target=self._delayed_shutdown, daemon=True).start()
+            return {"ok": True, "shutting_down": True}
+        return {"ok": False, "error": f"未知接口：{path}"}
+
+    def _delayed_shutdown(self, delay: float = 0.8) -> None:
+        """稍等片刻再叫醒主线程去收尾。
+
+        只设事件、不 os._exit：真正的清理在 main() 的 finally 里（app.shutdown()
+        → runtime.close()），必须让它跑完。
+        """
+        time.sleep(delay)
+        self.app.stop_event.set()
+
+    # ---- 具体动作 ----
+
+    def _list_create(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        db = self.app.db
+        raw_items = payload.get("items")
+        if isinstance(raw_items, list):
+            from core.url_parser import parse_share_text
+
+            added, skipped = 0, []
+            list_type = payload.get("list_type", "home")
+            for raw in raw_items:
+                text = str(raw).strip()
+                if not text:
+                    continue
+                # 清单里允许直接粘贴整段分享文案，交给与服务层同一套的识别逻辑。
+                # 注意 parse_share_text 返回的是 ParsedLink 列表，不是单个字符串。
+                links = parse_share_text(text)
+                # 一行文案只认第一条链接，多余的忽略（避免整段文字被塞进 url 列）
+                url = links[0].url if links else text
+                if db.add_download_item(
+                    list_type, url, str(payload.get("remark", ""))
+                ):
+                    added += 1
+                else:
+                    skipped.append(url[:40])
+            return {"ok": True, "added": added, "skipped": skipped,
+                    **self.app.list_payload()}
+        if db.add_download_item(payload.get("list_type", "home"),
+                                str(payload.get("url", "")),
+                                str(payload.get("remark", ""))):
+            return {"ok": True, **self.app.list_payload()}
+        return {"ok": False, "error": "链接已存在或格式不正确",
+                **self.app.list_payload()}
+
+    def _author_detail(self, raw_id: str) -> Dict[str, Any]:
+        author_id = int(raw_id)
+        record = _as_row(self.app.db.get_author(author_id))
+        return {"record": record,
+                "history": [_as_row(r) for r in
+                            self.app.db.get_author_nickname_history(author_id)]}
+
+    def _author_sync(self, author_id: int) -> Dict[str, Any]:
+        record = _as_row(self.app.db.get_author(author_id))
+        if not record:
+            return {"ok": False, "error": "档案不存在"}
+        registry = self.app.service.author_registry
+        moved = registry.rename_author_dirs(
+            record.get("folder_name") or record.get("nickname", ""),
+            record.get("nickname", ""),
+        )
+        self.app.api_context.log(
+            f"同步目录：{record.get('nickname')}（{'有变动' if moved else '无变化'}）",
+            "info" if moved else "warn",
+        )
+        return {"ok": True, "moved": moved, **self.app.authors_payload()}
+
+    def _author_update(self, author_id: int, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """修改主页清单里的一条档案。
+
+        允许改的只有三项（用户明确"其他的都不要"）：主播名称 / 链接地址 / 保存位置。
+        名称必须走档案服务——它会同步磁盘目录名，且顺序是「先改盘、再落库」，
+        否则会留下"库说叫新名、盘上还是旧名"的分裂状态。
+        """
+        app = self.app
+        record = _as_row(app.db.get_author(author_id))
+        if not record:
+            return {"ok": False, "error": "档案不存在"}
+
+        result: Dict[str, Any] = {"ok": True, "id": author_id}
+        if "nickname" in payload:
+            outcome = self._author_rename(author_id, str(payload["nickname"]))
+            if not outcome.get("ok"):
+                return outcome
+            result["moved"] = bool(outcome.get("moved"))
+            result["changed"] = bool(outcome.get("changed"))
+            record = _as_row(app.db.get_author(author_id))
+
+        fields: Dict[str, Any] = {}
+        if "homepage_url" in payload:
+            fields["homepage_url"] = str(payload["homepage_url"]).strip()
+        if "save_dir" in payload:
+            fields["save_dir"] = str(payload["save_dir"]).strip()
+        if "enabled" in payload:
+            fields["enabled"] = 1 if payload["enabled"] else 0
+        if fields:
+            app.db.update_author(author_id, **fields)
+            if "save_dir" in fields:
+                # 这点必须在日志里说清楚：改的只是"以后的落点"，已有文件不搬
+                app.api_context.log(
+                    f"{record.get('nickname')} 的保存位置已改为 "
+                    f"{fields['save_dir'] or '（按默认规则推导）'}，已有文件保持原位",
+                    "info",
+                )
+        result["record"] = _as_row(app.db.get_author(author_id))
+        return result
+
+    def _resolve_url(self, raw: str) -> Dict[str, Any]:
+        """识别一段分享文案/链接属于哪种任务，必要时把短链展开。
+
+        只做识别，不采集、不下载，因此可以直接跑在请求线程里。
+        短链要联网跳一次（抖音的分享链是 302 到 www.douyin.com），
+        失败就原样返回 SHORT，让后续任务自己去浏览器里跳。
+        """
+        from core.url_parser import KIND_LABEL, LinkKind
+        from core.url_parser import (
+            canonical_url,
+            classify_url,
+            clean_url,
+            parse_share_text,
+            resolve_short,
+        )
+
+        text = (raw or "").strip()
+        if not text:
+            return {"ok": False, "error": "链接为空"}
+        links = parse_share_text(text)
+        url = links[0].url if links else clean_url(text)
+        kind = classify_url(url)
+        resolved = url
+        if kind == LinkKind.SHORT:
+            expanded = resolve_short(url, timeout=8)
+            if expanded and expanded != url:
+                # 展开结果多半是 iesdouyin.com 的老分享形式，换成标准域名再判类型
+                resolved = canonical_url(expanded)
+                kind = classify_url(resolved)
+        elif kind == LinkKind.UNKNOWN:
+            # 直接粘了老分享域的长链时，换域名后可能就认得出来了
+            canonical = canonical_url(url)
+            if canonical != url:
+                resolved, kind = canonical, classify_url(canonical)
+        if kind == LinkKind.UNKNOWN:
+            return {"ok": False, "error": "没识别出抖音链接", "url": url, "kind": "unknown"}
+        return {
+            "ok": True,
+            "input": url,
+            "url": resolved,
+            "kind": kind.value,
+            "label": KIND_LABEL[kind],
+        }
+
+    def _author_rename(self, author_id: int, nickname: str) -> Dict[str, Any]:
+        """改档案昵称：**先改磁盘目录再落库**（规则见 AuthorRegistry.rename_author）。
+
+        之前这里直接写库、把 folder_name 置空，导致两个后果：
+        目录不会被重命名，而且档案失去「原来的目录叫什么」这个信息，
+        下次任务只会在新名字下建一个空目录。现在统一交给档案服务处理。
+        """
+        app = self.app
+        record = _as_row(app.db.get_author(author_id))
+        if not record:
+            return {"ok": False, "error": "档案不存在"}
+        registry = getattr(app.service, "author_registry", None)
+        if registry is None:
+            return {"ok": False, "error": "档案服务未就绪"}
+        outcome = registry.rename_author(record, nickname)
+        if not outcome.get("ok"):
+            return {"ok": False, "error": outcome.get("error", "改名失败")}
+        return {"ok": True, "changed": bool(outcome.get("changed")),
+                "moved": bool(outcome.get("moved")),
+                "folder_name": outcome.get("folder_name", ""),
+                "record": _as_row(app.db.get_author(author_id))}
+
+    def _backup_db(self) -> Dict[str, Any]:
+        """备份配置库。必须用 SQLite 的 backup API——库跑在 WAL 模式，
+        直接 `cp` 主文件只会拿到旧快照（实测备份出来的副本 cookie 是 0 条）。
+        """
+        app = self.app
+        db = app.db
+        if db is None:
+            return {"ok": False, "error": "内核尚未就绪"}
+        source = Path(db.db_path)
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        target = source.parent / f"{source.stem}.bak.{stamp}"
+        try:
+            db.backup_to(str(target))
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"备份失败：{exc}"}
+        app.api_context.log(f"配置库已备份：{target.name}", "success")
+        return {"ok": True, "path": str(target),
+                "size": target.stat().st_size if target.exists() else 0}
+
+    def _attach_browser(self, port: int) -> Dict[str, Any]:
+        """接管 Electron 的内嵌浏览器视图。"""
+        def action() -> Dict[str, Any]:
+            browser = self.app.runtime.browser
+            if browser.is_attached:
+                return {"ok": True, "attached": True, "detail": "已经连接"}
+            endpoint = f"http://127.0.0.1:{port or self.app.cdp_port}"
+            try:
+                browser.set_cdp_endpoint(endpoint)
+                browser.ensure_ready()
+            except Exception as exc:  # noqa: BLE001
+                self.app.api_context.log(f"接管浏览器失败：{exc}", "error")
+                return {"ok": False, "error": str(exc)}
+            return {"ok": True, "attached": True, "health": self.app.health()}
+
+        return self.app.in_kernel_thread(action, timeout=90)
+
+    def _browser_open(self, url: str) -> Dict[str, Any]:
+        def action() -> Dict[str, Any]:
+            browser = self.app.runtime.browser
+            if not getattr(browser, "page", None):
+                return {"ok": False, "error": "浏览器尚未连接，请先点「接管浏览器」"}
+            try:
+                browser.goto(url, wait_keyword="", timeout=15)
+            except Exception as exc:  # noqa: BLE001
+                return {"ok": False, "error": str(exc)}
+            return {"ok": True, "url": browser.current_url()}
+
+        return self.app.in_kernel_thread(action, timeout=45)
+
+    def _browser_init(self) -> Dict[str, Any]:
+        def action() -> Dict[str, Any]:
+            try:
+                self.app.runtime.browser.ensure_ready()
+            except Exception as exc:  # noqa: BLE001
+                return {"ok": False, "error": str(exc)}
+            return {"ok": True, "health": self.app.health()}
+
+        return self.app.in_kernel_thread(action, timeout=90)
+
+    # ---- SSE ----
+
+    def _stream_events(self) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+
+        queue_ = self.app.bus.subscribe()
+        last = 0
+        try:
+            while True:
+                try:
+                    event = queue_.get(timeout=15)
+                except Exception:  # queue.Empty
+                    self._write_raw(": ping\n\n")
+                    continue
+                if int(event.get("id", 0)) <= last:
+                    continue
+                last = int(event["id"])
+                self._write_event(event)
+                if event.get("kind") == "bye":
+                    break
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+            pass
+        finally:
+            self.app.bus.unsubscribe(queue_)
+
+    def _write_event(self, event: Dict[str, Any]) -> None:
+        self._write_raw(f"id: {event.get('id')}\n"
+                        f"event: {event.get('kind', 'message')}\n"
+                        f"data: {json.dumps(event, ensure_ascii=False, default=str)}\n\n")
+
+    def _write_raw(self, text: str) -> None:
+        try:
+            self.wfile.write(text.encode("utf-8"))
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+            raise

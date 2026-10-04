@@ -162,7 +162,7 @@ def main() -> int:
     m = re.search(r'^APP_VERSION = "([^"]+)"', ver_py, re.M)
     check("core/version.py 里的 APP_VERSION 等于版本源",
           m is not None and m.group(1) == src_version, str(m and m.group(1)))
-    server_py = (ROOT / "app" / "server.py").read_text(encoding="utf-8")
+    server_py = (ROOT / "app" / "api" / "app.py").read_text(encoding="utf-8")
     check("内核自报版本读常量，不写字面量",
           "self.version = APP_VERSION" in server_py and 'self.version = "' not in server_py)
     check("派生文件顶部写明它是生成的（否则会被人手改）",

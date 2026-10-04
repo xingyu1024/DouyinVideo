@@ -24,7 +24,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from app.server import ApiApp, ApiServer  # noqa: E402
-from app import server as server_module  # noqa: E402
+from app.api import app as api_app_module  # noqa: E402
+from app.api import handler as api_handler_module  # noqa: E402
 from tools.netutil import safe_url  # noqa: E402
 
 from tools.testkit import check, section, summary  # noqa: E402
@@ -819,7 +820,7 @@ def scenario_path_guard(client: Client, app: ApiApp, tmp: Path) -> None:
 
     回归的是「字符串前缀当包含判断」：`C:\\...\\Log` 是 `C:\\...\\Log_evil` 的
     字符串前缀，旧写法于是把 Log 的兄弟目录当成了自家文件。静态、媒体、日志
-    三处共用 `app.server._within()`，这里既测判断本身，也测两条真接口——
+    三处共用 `app/api/app.py::_within()`，这里既测判断本身，也测两条真接口——
     媒体的 DATA_ROOT 与日志的运行日志路径都临时指到临时目录，不碰真实数据。
     """
     section("【路径护栏】越界读一律拒绝")
@@ -832,13 +833,15 @@ def scenario_path_guard(client: Client, app: ApiApp, tmp: Path) -> None:
     evil.mkdir(parents=True)
     (evil / "secret.txt").write_text("top secret", encoding="utf-8")
 
-    check("_within 认根内的文件", server_module._within(root / "ok" / "fine.txt", root))
+    check("_within 认根内的文件", api_app_module._within(root / "ok" / "fine.txt", root))
     check("_within 拒绝字符串前缀相同的兄弟目录",
-          not server_module._within(evil / "secret.txt", root))
+          not api_app_module._within(evil / "secret.txt", root))
 
-    # 媒体接口：DATA_ROOT 是模块级常量，测试期间临时指到 root
-    old_data_root = server_module.DATA_ROOT
-    server_module.DATA_ROOT = root
+    # 媒体接口与业务层各持一份 DATA_ROOT 引用，测试期间一起临时指到 root
+    old_data_root = api_app_module.DATA_ROOT
+    old_handler_data_root = api_handler_module.DATA_ROOT
+    api_app_module.DATA_ROOT = root
+    api_handler_module.DATA_ROOT = root
     try:
         status, data = client.request("GET", "/api/media?path=ok/fine.txt")
         check("媒体接口能读数据根内的文件", status == 200, f"{status} {data}")
@@ -846,12 +849,14 @@ def scenario_path_guard(client: Client, app: ApiApp, tmp: Path) -> None:
             "GET", "/api/media?path=..%2Froot_evil%2Fsecret.txt")
         check("媒体接口拒绝兄弟目录（403）", status == 403, f"{status} {data}")
     finally:
-        server_module.DATA_ROOT = old_data_root
+        api_app_module.DATA_ROOT = old_data_root
+        api_handler_module.DATA_ROOT = old_handler_data_root
 
     # 打开目录接口：这是唯一会**启动外部程序**的接口（select=False 时用系统
     # 默认程序打开文件），同样必须拒绝数据根以外的路径。只测拒绝那一路 ——
     # 接受那一路会真的调 os.startfile 弹出资源管理器窗口。
-    server_module.DATA_ROOT = root
+    api_app_module.DATA_ROOT = root
+    api_handler_module.DATA_ROOT = root
     try:
         _, data = client.request(
             "POST", "/api/system/open-dir",
@@ -864,10 +869,11 @@ def scenario_path_guard(client: Client, app: ApiApp, tmp: Path) -> None:
         check("打开目录拒绝相对路径穿越", data.get("ok") is False, str(data)[:160])
         # 数据根内的路径必须仍然放行（这里只验判定，不真去打开）
         check("打开目录放行数据根内的路径",
-              any(server_module._within(root / "ok", r) for r in app._open_roots()),
+              any(api_app_module._within(root / "ok", r) for r in app._open_roots()),
               str(app._open_roots()))
     finally:
-        server_module.DATA_ROOT = old_data_root
+        api_app_module.DATA_ROOT = old_data_root
+        api_handler_module.DATA_ROOT = old_handler_data_root
 
     # 日志接口：把运行日志指到临时目录，免得在真实日志目录旁边造兄弟目录
     real_log_path = app.runtime.log.path

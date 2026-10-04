@@ -1,0 +1,749 @@
+# -*- coding: utf-8 -*-
+"""本地 API 的业务应用层。"""
+
+from __future__ import annotations
+
+import os
+import socket
+import subprocess
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
+
+from adapters.browser import BROWSER_VIEW_MARKER
+from core.naming import PLACEHOLDERS, SAMPLE_VARIABLES, TEMPLATE_SPECS
+from core.naming import check_template, preview_template
+from core.paths import DATA_ROOT
+from core.services.author_service import effective_dir, records_as_rows
+from core.storage import LIST_TYPES, SETTING_GROUPS, SETTING_LABELS, SETTING_SPECS
+from core.version import APP_VERSION
+
+from app.api_context import (
+    ApiContext,
+    ApiObserver,
+    AskChannel,
+    EventBroadcaster,
+    TaskRunner,
+)
+from app.container import Runtime, build_runtime
+
+
+VIEW_PAGE_PATH = f"/{BROWSER_VIEW_MARKER}"
+VIEW_PAGE_HTML = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
+<title>浏览器视图</title><style>
+body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;
+background:#0e0e10;color:#6b6b74;font:13px/1.8 system-ui,"Microsoft YaHei";
+-webkit-user-select:none}
+.box{text-align:center;max-width:320px}
+.badge{width:44px;height:44px;margin:0 auto 14px;border-radius:50%;display:flex;
+align-items:center;justify-content:center;background:rgba(37,244,238,.1);
+border:1px solid rgba(37,244,238,.25)}
+.dot{width:9px;height:9px;border-radius:50%;background:#25f4ee}
+h1{font-size:14px;font-weight:600;color:#e8e8ec;margin:0 0 6px}
+p{margin:0;font-size:12px;color:#6b6b74}
+</style></head><body><div class="box">
+<div class="badge"><span class="dot"></span></div>
+<h1>浏览器视图已就绪</h1>
+<p>点界面上的「接管浏览器」后，这里就会显示真正的抖音页面。<br>登录、人机验证、采集都在这个区域里完成。</p>
+</div></body></html>"""
+
+# 预览接口按后缀猜 Content-Type。没列进来的一律 octet-stream ——
+# <img>/<video> 认不出来时自己会报错，界面那边有兜底提示。
+MEDIA_TYPES: Dict[str, str] = {
+    ".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime",
+    ".webm": "video/webm", ".mkv": "video/x-matroska",
+    ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+    ".webp": "image/webp", ".gif": "image/gif", ".bmp": "image/bmp",
+    ".avif": "image/avif", ".heic": "image/heic",
+    ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".aac": "audio/aac",
+    ".wav": "audio/wav", ".flac": "audio/flac", ".ogg": "audio/ogg",
+}
+
+# 任务模式 -> 中文名
+MODE_LABELS: Dict[str, str] = {
+    "home": "主页作品",
+    "like": "喜欢作品",
+    "my_like": "我的喜欢",
+    "favorite": "我的收藏",
+    "collection": "作品合集",
+    "single": "单条作品",
+    "batch": "清单批量",
+    # 两个"批量"是两张表：batch 读 download_list（命令行手加的待办地址），
+    # authors 读 author（界面「主页清单」里已建档的主播）。
+    "authors": "主页批量",
+    # author 不下载任何东西：开一次页面认出身份就收工，作品留到以后采
+    "author": "加入主页清单",
+}
+
+
+def free_port() -> int:
+    """向操作系统要一个空闲端口（port=0 时用）。"""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+LOG_LEVELS = ("DEBUG", "INFO", "WARN", "ERROR")
+
+
+def setting_error(key: str, value: Any) -> str:
+    """写设置前自己先校验一遍。
+
+    不能只靠 ConfigDB.set_setting：它对未知键是静默忽略、对超范围是静默截断，
+    终端里无所谓，UI 上用户会以为自己输的 9999 就这么存进去了。
+    """
+    spec = SETTING_SPECS.get(key)
+    if spec is None:
+        return f"未知设置项：{key}"
+    if spec[0] != "INTEGER":
+        if key == "log_level" and str(value).strip().upper() not in LOG_LEVELS:
+            return f"日志级别只能是 {' / '.join(LOG_LEVELS)}，收到：{value}"
+        label = SETTING_LABELS.get(key, key)
+        text = str(value if value is not None else "").strip()
+        if key in ("save_dir", "log_dir") and not text:
+            return f"{label}不能为空"
+        if key == "init_url" and text and not text.lower().startswith(("http://", "https://")):
+            return f"{label}要以 http:// 或 https:// 开头，不用就留空"
+        return ""
+    if isinstance(value, bool):
+        return ""
+    try:
+        num = int(value)
+    except (TypeError, ValueError):
+        return f"{key} 需要一个数字，收到：{value}"
+    low, high = spec[2], spec[3]
+    if low is not None and num < low:
+        return f"{key} 不能小于 {low}"
+    if high is not None and num > high:
+        return f"{key} 不能大于 {high}"
+    return ""
+
+
+def _as_row(row: Any) -> Dict[str, Any]:
+    """sqlite3.Row / dict 统一转成可 JSON 序列化的 dict。"""
+    if row is None:
+        return {}
+    if isinstance(row, dict):
+        return dict(row)
+    try:
+        return {k: row[k] for k in row.keys()}
+    except Exception:  # pragma: no cover
+        return dict(row)
+
+
+# ---------------- 业务主体 ----------------
+
+
+class ApiApp:
+    """持有运行时与 UI 所需状态，所有 API 逻辑都在这里。"""
+
+    def __init__(
+        self,
+        host: str = "127.0.0.1",
+        port: int = 0,
+        token: str = "",
+        static_dir: Optional[str] = None,
+        db_path: Optional[str] = None,
+        cdp_port: int = 0,
+    ) -> None:
+        self.host = host
+        self.port = port or free_port()
+        self.token = token
+        self.static_dir = Path(static_dir).resolve() if static_dir else None
+        self.db_path = db_path
+        self.cdp_port = cdp_port
+        self.started_at = time.time()
+        # 版本只从 pyproject.toml 派生（core/version.py 由 packaging/sync_version.py 刷），
+        # 手改这里会让"安装包名 / 界面显示 / 内核自报"三处各说各话。
+        self.version = APP_VERSION
+
+        # **唯一的 worker 线程**：所有会碰到 Playwright 的操作都必须排到它上面。
+        # 同步 API 绑定在自己那套 greenlet 上，跨线程调用同一个 page 会直接抛
+        # "cannot switch to a different thread"，所以这里宁可串行也不能拆。
+        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="kernel")
+        self.bus = EventBroadcaster()
+        self.ask_channel = AskChannel(self.bus.publish)
+        self.api_context = ApiContext(self.bus, self.ask_channel)
+        self.runner = TaskRunner(self.bus, executor=self.executor)
+        self.runtime: Optional[Runtime] = None
+        self._lock = threading.Lock()
+        # 退出信号：/api/system/shutdown 与 Ctrl+C 都汇到这里，主线程据此走收尾。
+        # 早先那条接口是起个线程 os._exit(0)，把 main() 的 finally 整个跳过 ——
+        # runtime.close() 里的 WAL checkpoint、断开浏览器、日志落盘全没了。
+        self.stop_event = threading.Event()
+
+    # ---------- 内核装配 ----------
+
+    @property
+    def db(self) -> Any:
+        return self.runtime.db if self.runtime else None
+
+    @property
+    def service(self) -> Any:
+        return self.runtime.service if self.runtime else None
+
+    @property
+    def ready(self) -> bool:
+        return self.runtime is not None
+
+    def boot(self) -> None:
+        """构建组合根。with_ui=False：终端界面与 Electron 二选一。"""
+        if self.runtime is not None:
+            return
+        cdp_endpoint = f"http://127.0.0.1:{self.cdp_port}" if self.cdp_port else None
+        runtime = build_runtime(
+            db_path=self.db_path,
+            with_ui=False,
+            run_name="ui",
+            extra_contexts=[self.api_context],
+            extra_observers=[ApiObserver(self.bus)],
+            cdp_endpoint=cdp_endpoint,
+        )
+        # 取消令牌要等 runtime 建好才有，回填到上下文与任务执行器
+        self.api_context._token = runtime.token
+        self.runner.token = runtime.token
+        self.runtime = runtime
+        self.bus.publish("hello", version=self.version, port=self.port)
+        self.api_context.log("内核就绪", "success")
+
+    def shutdown(self) -> None:
+        self.bus.publish("bye", reason="服务端退出")
+        runtime, self.runtime = self.runtime, None
+        if runtime is not None:
+            try:
+                runtime.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    # ---------- 构建 bundle：一次性给 UI 的静态元数据 ----------
+
+    def settings_payload(self) -> Dict[str, Any]:
+        values = self.db.get_download_settings()
+        groups = []
+        for group, keys in SETTING_GROUPS.items():
+            items = []
+            for key in keys:
+                spec = SETTING_SPECS.get(key)
+                if not spec:
+                    continue
+                items.append({
+                    "key": key,
+                    "label": SETTING_LABELS.get(key, spec[4] if len(spec) > 4 else key),
+                    "hint": spec[5] if len(spec) > 5 else "",
+                    "type": "bool" if spec[0] == "INTEGER" and spec[2] == 0
+                            and spec[3] == 1 else spec[0].lower(),
+                    "min": spec[2] if len(spec) > 2 else None,
+                    "max": spec[3] if len(spec) > 3 else None,
+                    "default": spec[1],
+                    "value": values.get(key),
+                })
+            groups.append({"name": group, "items": items})
+        return {"groups": groups, "count": len(values)}
+
+    def name_rule_payload(self) -> Dict[str, Any]:
+        rule = self.db.get_name_rule() if self.db else {}
+        items = []
+        for key, spec in TEMPLATE_SPECS.items():
+            value = rule.get(key, spec[2])
+            error, warning = check_template(key, str(value))
+            items.append({
+                "key": key,
+                "label": spec[0],
+                "hint": spec[1],
+                "value": value,
+                "default": spec[2],
+                "preview": preview_template(key, str(value)),
+                "error": error or "",
+                "warning": warning or "",
+            })
+        return {
+            "items": items,
+            "placeholders": list(PLACEHOLDERS),
+            "samples": dict(SAMPLE_VARIABLES),
+        }
+
+    def list_payload(self) -> Dict[str, Any]:
+        rows = [_as_row(r) for r in self.db.get_download_list(only_enabled=False)]
+        # "喜欢"已改为下载登录账号自己的喜欢列表（免链接），清单里再放 like 条目
+        # 没有意义，所以新清单不再提供这个类型。老数据仍能读出来，只是不再可选；
+        # 数据库里的 CHECK 约束刻意没动（改它要重建表，风险大于收益）。
+        types = [t for t in LIST_TYPES if t != "like"]
+        return {"types": types, "rows": rows, "count": len(rows)}
+
+    def authors_payload(self, page: int = 1, page_size: int = 20,
+                        status: str = "all", keyword: str = "",
+                        sort: str = "default") -> Dict[str, Any]:
+        """主页清单：分页 + 筛选 + 搜索 + 排序。
+
+        刻意在 SQL 里分页：这张表会随着下载慢慢变长，界面一次拿全量迟早会卡。
+        """
+        status = status if status in self.db.AUTHOR_FILTERS else "all"
+        result = self.db.query_authors(
+            page=page, page_size=page_size, status=status, keyword=keyword, sort=sort
+        )
+        items = records_as_rows(result["rows"])
+        registry = getattr(self.service, "author_registry", None) if self.runtime else None
+        root = getattr(registry, "save_dir", "video") or "video"
+        # 表格用不到的展示字段（头像、实际落盘目录）在这里补上，
+        # 免得为了界面好看去动 records_as_rows 的契约。
+        extra = {
+            r["id"]: {
+                "avatar_url": r.get("avatar_url", "") or "",
+                "dir": effective_dir(r, root),
+            }
+            for r in result["rows"]
+        }
+        for item in items:
+            item.update(extra.get(item["id"], {}))
+        return {
+            "rows": items,
+            "count": result["total"],
+            "total": result["total"],
+            "page": result["page"],
+            "pages": result["pages"],
+            "page_size": result["page_size"],
+            "status": status,
+            "keyword": keyword,
+            "sort": result["sort"],
+            "counts": result["counts"],
+        }
+
+    def records_payload(self, limit: int = 200,
+                        task_run_id: Optional[int] = None,
+                        page: int = 1, page_size: int = 0,
+                        order: str = "downloaded") -> Dict[str, Any]:
+        """下载记录：哪个作品、下到了哪、多大。
+
+        分页在 SQL 里做（`download_record` 是全局去重表，只会越来越长）；
+        `page_size` 为 0 时退回原来的「取最近 limit 条」旧行为，老调用点不受影响。
+        `order` 是排序档位（见 `ConfigDB.RECORD_SORTS`）：作品记录页按发布时间倒序，
+        主页「最近下载」按下载时间倒序，脏值一律回落到下载时间。
+        """
+        if not page_size:
+            rows = [_as_row(r) for r in
+                    self.db.get_download_records(limit=limit, task_run_id=task_run_id,
+                                                 order=order)]
+            return {"rows": rows, "count": self.db.download_record_count(task_run_id)}
+
+        page = max(1, int(page or 1))
+        page_size = max(1, min(int(page_size), 500))
+        total = self.db.download_record_count(task_run_id)
+        pages = max(1, (total + page_size - 1) // page_size)
+        page = min(page, pages)
+        rows = [_as_row(r) for r in self.db.get_download_records(
+            limit=page_size, task_run_id=task_run_id, offset=(page - 1) * page_size,
+            order=order)]
+        return {
+            "rows": rows, "count": total, "total": total,
+            "page": page, "pages": pages, "page_size": page_size,
+            "run_id": task_run_id or 0,
+        }
+
+    def runs_payload(self, limit: int = 50, page: int = 1,
+                     page_size: int = 0) -> Dict[str, Any]:
+        """任务历史：每次任务的状态与计数。分页约定同 records_payload。"""
+        if not page_size:
+            rows = [_as_row(r) for r in self.db.get_task_runs(limit=limit)]
+            return {"rows": rows, "count": self.db.task_run_count()}
+
+        page = max(1, int(page or 1))
+        page_size = max(1, min(int(page_size), 500))
+        total = self.db.task_run_count()
+        pages = max(1, (total + page_size - 1) // page_size)
+        page = min(page, pages)
+        rows = [_as_row(r) for r in self.db.get_task_runs(
+            limit=page_size, offset=(page - 1) * page_size)]
+        return {
+            "rows": rows, "count": total, "total": total,
+            "page": page, "pages": pages, "page_size": page_size,
+        }
+
+    # ---------- 线程调度 ----------
+
+    def in_kernel_thread(self, func: Callable[[], Any], timeout: float = 60.0) -> Any:
+        """把会碰到 Playwright 的操作排到唯一的 worker 线程上执行。
+
+        HTTP 服务每个请求一个线程，而 Playwright 的同步 API 只认创建它的那个
+        线程；直接在 handler 线程里碰 page 会抛
+        "cannot switch to a different thread"。这里统一排队解决。
+        """
+        future = self.executor.submit(func)
+        try:
+            return future.result(timeout=timeout)
+        except FutureTimeout:
+            return {"ok": False, "error": f"内核正忙（{timeout:.0f} 秒内没轮到），"
+                                          "可能有任务正在跑"}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": str(exc)}
+
+    def health(self) -> Dict[str, Any]:
+        return {
+            "ok": self.ready,
+            "version": self.version,
+            "port": self.port,
+            "uptime": round(time.time() - self.started_at, 1),
+            "db": str(self.db.db_path) if self.db else "",
+            "schema": self.db.get_meta("schema_version") if self.db else "",
+            "cookies": self.db.cookie_count() if self.db else 0,
+            # 抖音匿名访问也会发几十条 cookie，条数不能当登录态用 —— 界面要
+            # 判断"是否已登录"一律看这个字段（ConfigDB.has_login）。
+            "logged_in": bool(self.db.has_login()) if self.db else False,
+            "account": self.account(),
+            "attached": bool(getattr(self.runtime.browser, "is_attached", False))
+                        if self.runtime else False,
+        }
+
+    def account(self) -> Dict[str, str]:
+        """当前登录账号（目前只有昵称）。界面侧栏的账号卡用它。
+
+        昵称是登录时从个人页顺手记下来的 —— 没登录或读不到就是空串，
+        界面据此显示"未登录"，不该当错误。
+        """
+        if not self.db:
+            return {"nickname": ""}
+        return {"nickname": self.db.get_meta("account_nickname") or ""}
+
+    # ---------- cookie：外壳是真实来源 ----------
+
+    def _log_sync(self, message: str, level: str = "info") -> None:
+        """同步相关的日志要**同时**进实时日志与当天日志文件。
+
+        `api_context.log` 只往 SSE 推（界面日志面板看得到），不落盘；
+        而排查"登录态到底同步了没有"时翻的是 video/Log 里的文件。
+        少写这一遍，现场就只剩界面的滚动日志，关掉就没了。
+        """
+        self.api_context.log(message, level)
+        if self.runtime:
+            try:
+                self.runtime.log.write(message, level.upper(), channel="cookie")
+            except Exception:  # noqa: BLE001 - 写日志失败不能影响同步本身
+                pass
+
+    def import_cookies(self, cookies: Any, reason: str = "") -> Dict[str, Any]:
+        """收下外壳（Electron）从内嵌浏览器 session 里读到的 cookie，写进配置库。
+
+        **为什么必须由外壳来推**：Playwright `connect_over_cdp` 之后看到的只有
+        默认上下文（主窗口那份），不是 `persist:douyin` 分区 —— 实测那里 0 条，
+        而真正的分区里有 50 条（含 sessionid）。也就是说内核自己根本读不到
+        登录态，只能由拥有 session 的外壳送过来（详见 adapters/browser.py
+        refresh_cookies 的注释与 docs/notes/踩坑笔记.md N10）。
+
+        登录态发生变化时推一条 `health` 事件：界面侧栏的账号卡、主页的登录引导
+        条都靠它自动翻转，不用等用户去点什么。
+        """
+        if not self.db:
+            return {"ok": False, "error": "内核未就绪"}
+        rows = [c for c in (cookies or [])
+                if isinstance(c, dict) and str(c.get("name", "")).strip()]
+        before = (self.db.cookie_count(), self.db.has_login())
+        count = self.db.save_cookies(rows)
+        after = (self.db.cookie_count(), self.db.has_login())
+
+        changed = before != after
+        if changed:
+            if after[1] and not before[1]:
+                self._log_sync(f"已从内嵌浏览器同步登录态（{count} 条 cookie）", "success")
+            elif before[1] and not after[1]:
+                # 登出/凭据失效：上一任账号的昵称也一并清掉，别让界面张冠李戴
+                try:
+                    self.db.set_meta("account_nickname", "")
+                except Exception:  # noqa: BLE001
+                    pass
+                self._log_sync("内嵌浏览器的登录态已失效，需要重新登录", "warn")
+            elif before[0] == 0 or after[0] == 0:
+                self._log_sync(f"Cookie 已同步（{count} 条）", "info")
+            self.bus.publish("health", health=self.health())
+        return {"ok": True, "cookies": count, "logged_in": after[1],
+                "changed": changed, "health": self.health()}
+
+    def export_cookies(self) -> Dict[str, Any]:
+        """把库里的 cookie 交给外壳，注入到内嵌浏览器的 session 里。
+
+        只在浏览器那边确实没登录时才用（换机器、用户手填过 cookie 文本等），
+        否则会用库里的旧数据盖掉浏览器里更鲜活的那份。
+        """
+        if not self.db:
+            return {"ok": False, "error": "内核未就绪"}
+        return {"ok": True, "cookies": self.db.get_cookies(),
+                "logged_in": self.db.has_login()}
+
+    def system_info(self) -> Dict[str, Any]:
+        """运行时信息：路径、计数、版本。设置页与「关于」区用它，免得散落各处。"""
+        db = self.runtime.db if self.runtime else None
+        registry = getattr(self.service, "author_registry", None) if self.runtime else None
+        save_path = Path(getattr(registry, "save_dir", "video") or "video")
+        if not save_path.is_absolute():
+            save_path = DATA_ROOT / save_path
+
+        log_dir = ""
+        if self.runtime:
+            try:
+                log_dir = str(Path(self.runtime.log.path).parent)
+            except Exception:  # noqa: BLE001
+                log_dir = ""
+        return {
+            "version": self.version,
+            "port": self.port,
+            "cdp_port": self.cdp_port,
+            "db": str(db.db_path) if db else "",
+            "schema": db.get_meta("schema_version") if db else "",
+            "save_dir": str(save_path),
+            "log_dir": log_dir,
+            "records": db.download_record_count() if db else 0,
+            "runs": db.task_run_count() if db else 0,
+            # 用 COUNT(*) 而不是把整表拉进内存再 len()：这两张表会越用越长，
+            # 而这段在每次 bootstrap（界面首屏）与 /api/system/info 上都会跑。
+            "authors": db.author_count() if db else 0,
+            "list": db.download_list_count() if db else 0,
+            "cookies": db.cookie_count() if db else 0,
+            "uptime": round(time.time() - self.started_at, 1),
+        }
+
+    def bootstrap(self) -> Dict[str, Any]:
+        """UI 首屏一次拿全，省得加载时抖动。"""
+        return {
+            "health": self.health(),
+            "system": self.system_info(),
+            "settings": self.settings_payload(),
+            "name_rule": self.name_rule_payload(),
+            "list": self.list_payload(),
+            "authors": self.authors_payload(),
+            "task": self.runner.status(),
+            "modes": [{"key": k, "label": v} for k, v in MODE_LABELS.items()],
+        }
+
+    # ---------- 任务 ----------
+
+    def start_task(self, mode: str, url: str = "") -> Dict[str, Any]:
+        if not self.ready:
+            return {"ok": False, "error": "内核尚未就绪"}
+        mode = (mode or "").strip()
+        if mode not in MODE_LABELS:
+            return {"ok": False, "error": f"未知任务模式：{mode}"}
+        service = self.service
+        try:
+            service.apply_settings()  # 让刚改过的线程数等设置立刻生效
+        except Exception:  # noqa: BLE001
+            pass
+
+        def runner() -> Any:
+            if mode == "home":
+                return service.download_home(url or None)
+            if mode == "like":
+                return service.download_like(url or None)
+            if mode == "my_like":
+                return service.download_my_like()
+            if mode == "collection":
+                return service.download_collection(url or None)
+            if mode == "favorite":
+                return service.download_favorite()
+            if mode == "single":
+                return service.download_single(url or None)
+            if mode == "authors":
+                # 主页批量没有"当前链接"的概念，整批自己从 author 表取地址
+                return service.download_authors()
+            if mode == "author":
+                return service.register_author(url or None)
+            return service.download_batch()
+
+        return self.runner.submit(mode, MODE_LABELS[mode], runner)
+
+    def note(self, message: str, level: str = "info") -> Dict[str, Any]:
+        """接收外壳（Electron）侧的消息，落到内核日志。
+
+        外壳里发生的事——比如"拦截了外部协议跳转"——如果只打在它自己的 stdout，
+        界面日志页里看不到，排查时就会以为程序没反应。统一转到这里两边都有记录。
+        """
+        text = (message or "").strip()[:500]
+        if not text:
+            return {"ok": False, "error": "消息为空"}
+        level = level if level in ("debug", "info", "warn", "error") else "info"
+        self.api_context.log(f"[外壳] {text}", level)
+        if self.runtime:
+            try:
+                self.runtime.log.write(f"[外壳] {text}", level.upper(), channel="shell")
+            except Exception:  # noqa: BLE001 - 写日志失败不能影响主流程
+                pass
+        return {"ok": True}
+
+    def _open_roots(self) -> List[Path]:
+        """允许「打开」的根目录。
+
+        默认就是数据根。但 save_dir / log_dir 这两个设置项可以被用户写成绝对路径
+        （产物存 D 盘、日志放别处），那种情况下文件本来就落在数据根之外，
+        不把它们算进来，自己的护栏反而会让「打开目录」按钮失效。
+        最多三处，且都来自本机配置，不构成新的越界面。
+        """
+        roots: List[Path] = [DATA_ROOT]
+        if self.runtime:
+            try:
+                settings = self.db.get_download_settings()
+            except Exception:  # noqa: BLE001 - 读不到设置就只留数据根
+                settings = {}
+            for key in ("save_dir", "log_dir"):
+                value = str(settings.get(key) or "").strip()
+                if not value:
+                    continue
+                candidate = Path(value)
+                roots.append(
+                    candidate if candidate.is_absolute() else DATA_ROOT / candidate
+                )
+        return roots
+
+    def open_path(self, target: str, select: bool = True) -> Dict[str, Any]:
+        """在资源管理器里打开目录/文件（给 UI 的"打开目录"按钮用）。
+
+        `select` 只对文件有意义：True 是"定位到所在文件夹并选中"（默认，
+        适合"看看下到了哪"）；False 是直接用系统默认程序打开文件本身
+        （内置播放器解不了 HEVC 时，让用户一键换本地播放器）。
+        """
+        try:
+            path = Path(target)
+            if not path.is_absolute():
+                path = DATA_ROOT / path
+            # 与 _media / _static / read_log 同一套护栏。这里是唯一会**启动外部
+            # 程序**的接口（select=False 时用系统默认程序打开文件），没有护栏时，
+            # 任何拿到 token 的请求都能 os.startfile("C:\\Windows\\System32\\calc.exe")。
+            if not any(_within(path, root) for root in self._open_roots()):
+                return {"ok": False, "error": "不允许打开数据根以外的路径"}
+            if path.is_dir():
+                os.startfile(str(path))  # type: ignore[attr-defined]
+            elif path.is_file():
+                if select:
+                    subprocess.Popen(["explorer", "/select,", str(path)])
+                else:
+                    os.startfile(str(path))  # type: ignore[attr-defined]
+            else:
+                return {"ok": False, "error": f"路径不存在：{path}"}
+            return {"ok": True, "path": str(path)}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": str(exc)}
+
+    def log_files(self) -> Dict[str, Any]:
+        if not self.runtime:
+            return {"rows": []}
+        log_dir = Path(self.runtime.log.path).parent
+        rows = []
+        for path in sorted(log_dir.glob("*.log"), reverse=True)[:60]:
+            stat = path.stat()
+            rows.append({
+                "name": path.name,
+                "size": stat.st_size,
+                "mtime": time.strftime("%Y-%m-%d %H:%M:%S",
+                                       time.localtime(stat.st_mtime)),
+            })
+        return {"rows": rows, "dir": str(log_dir), "current": self.runtime.log.path.name}
+
+    def read_log(self, name: str, tail: int = 300) -> Dict[str, Any]:
+        if not self.runtime:
+            return {"ok": False, "error": "内核未就绪"}
+        log_dir = Path(self.runtime.log.path).parent
+        path = (log_dir / name).resolve()
+        if not _within(path, log_dir):
+            return {"ok": False, "error": "不允许读取该路径"}
+        if not path.exists():
+            return {"ok": False, "error": f"日志文件不存在：{name}"}
+        text = path.read_text(encoding="utf-8", errors="replace")
+        lines = text.splitlines()
+        return {"ok": True, "name": name, "lines": lines[-tail:], "total": len(lines)}
+
+    def clear_cookies(self) -> Dict[str, Any]:
+        """清空配置库里的 cookie。
+
+        浏览器里那份不在内核手里：接管模式下 cookie 住在 Electron 的
+        `persist:douyin` 分区里，界面点「清空 Cookie」时由外壳的
+        `browser:clear-cookies` 一并清掉（清完会触发 changed 事件，
+        再走 /api/cookies/import 把库也清成 0，两边自动对齐）。
+
+        这里只保留对"内核自己拉的浏览器"的处理（那种情形内核确实握着上下文），
+        并且清库照旧做两次：第一次立刻清让界面有反馈，等浏览器那份清完再补一次，
+        免得队列里排在前面的同步把旧 cookie 又写回来（实测过"清空后冒出 33 条"）。
+        """
+        if not self.db:
+            return {"ok": False, "error": "内核未就绪"}
+        before = int(self.db.cookie_count())
+        self.db.clear_cookies()
+        # 账号卡别留着上一任的昵称
+        try:
+            self.db.set_meta("account_nickname", "")
+        except Exception:  # noqa: BLE001
+            pass
+
+        live = 0
+        browser = self.runtime.browser if self.runtime else None
+        attached = bool(getattr(browser, "is_attached", False))
+        if (not attached and browser is not None
+                and getattr(browser, "context", None) is not None):
+            result = self.in_kernel_thread(browser.clear_cookies, timeout=5)
+            # 任务正在跑时 worker 线程被占着，清空会排队；返回 -1 让界面别说"已清 0 条"
+            live = result if isinstance(result, int) else -1
+            # 补一次：队列里排在前面那条同步可能已经把 cookie 写回来了
+            self.db.clear_cookies()
+
+        detail = f"配置库 {before} 条"
+        if live > 0:
+            detail += f"，浏览器 {live} 条"
+        elif live < 0:
+            detail += "，浏览器里那份等当前任务结束后清掉"
+        elif attached:
+            detail += "，内嵌浏览器那份由外壳清"
+        self.api_context.log(f"已清空 Cookie（{detail}），下次需要重新登录", "warn")
+        self.bus.publish("health", health=self.health())
+        return {"ok": True, "cookies": 0, "cleared": before, "live": live,
+                "health": self.health()}
+
+    def sync_cookies(self) -> Dict[str, Any]:
+        """回报最新登录态。
+
+        接管模式下内核**读不到**内嵌浏览器的 cookie（Playwright 连上 CDP 后只看到
+        默认上下文，实测 0 条），登录态是外壳通过 /api/cookies/import 推过来的，
+        所以这里直接回报库里的现状即可 —— 而且绝不能反过来拿空列表覆盖库，
+        那会把好不容易同步进来的登录态抹掉（save_cookies 是替换语义）。
+
+        内核自己拉浏览器的模式（CLI / 老界面）才走 Playwright 回写。
+        """
+        if not self.db:
+            return {"ok": False, "error": "内核未就绪"}
+        browser = self.runtime.browser if self.runtime else None
+        attached = bool(getattr(browser, "is_attached", False))
+        if not attached and browser is not None and getattr(browser, "context", None) is not None:
+            def action() -> Dict[str, Any]:
+                # 两件事都碰 Playwright，必须一起排到内核线程，省一次往返
+                count = browser.refresh_cookies(quiet=True)
+                profile = browser.read_self_profile() or {}
+                if profile.get("nickname"):
+                    self.db.set_meta("account_nickname", profile["nickname"])
+                return {"cookies": count}
+
+            result = self.in_kernel_thread(action, timeout=8)
+            if "cookies" in result:
+                return {"ok": True, "cookies": result["cookies"],
+                        "logged_in": self.db.has_login(), "source": "browser",
+                        "health": self.health()}
+            # 内核正忙（任务占着 worker 线程）不是错误，下次轮询再来
+            return {"ok": True, "cookies": self.db.cookie_count(), "busy": True,
+                    "logged_in": self.db.has_login(), "source": "browser",
+                    "health": self.health()}
+
+        return {"ok": True, "cookies": self.db.cookie_count(),
+                "logged_in": self.db.has_login(),
+                "source": "shell" if attached else "none",
+                "health": self.health()}
+
+
+
+
+def _within(path: Path, root: Path) -> bool:
+    """path 是否落在 root 之内（含 root 自身）。
+
+    必须用**路径语义**判断包含关系，字符串前缀会让 `C:\\...\\Log_evil` 通过
+    `C:\\...\\Log` 的检查——它是兄弟目录，不是子目录。三处读接口
+    （静态资源、媒体文件、日志内容）共用这一个判断，别再各写一份。
+    解析失败（权限/路径过长等）一律按越界处理。
+    """
+    try:
+        return Path(path).resolve().is_relative_to(Path(root).resolve())
+    except OSError:
+        return False
