@@ -17,7 +17,7 @@ import AppIcon from "../components/AppIcon.vue";
 import BrowserDock from "../components/BrowserDock.vue";
 import TaskBar from "../components/TaskBar.vue";
 import TaskDetailDrawer from "../components/TaskDetailDrawer.vue";
-import { answerAsk, batchRow, browser, data, hasDesktop, loggedIn, openBrowser, popOverlay, pushOverlay, session, task, taskbarHidden } from "../api";
+import { answerAsk, browser, data, hasDesktop, loggedIn, openBrowser, popOverlay, pushOverlay, session, task, taskbarHidden, taskbarTall } from "../api";
 import { parkBrowserView } from "../utils/browser-view";
 import { avatarChar as pickAvatarChar } from "../utils/format";
 
@@ -55,6 +55,8 @@ const STATUS = {
   waiting_login: { text: "等待登录", tone: "warn" },
   waiting_captcha: { text: "等待验证", tone: "warn" },
   collecting: { text: "采集中", tone: "alt" },
+  // 检测更新只是开页面读计数，叫"采集中"会让人以为在下东西
+  checking: { text: "检测中", tone: "alt" },
   downloading: { text: "下载中", tone: "alt" },
   paused: { text: "已暂停", tone: "warn" },
   finished: { text: "已完成", tone: "ok" },
@@ -89,8 +91,10 @@ function openAccount() {
 // 命中遮罩变成"收起浏览器"，连窗口的最小化/关闭都点不动。
 const dockTop = computed(() => {
   if (!task.running || taskbarHidden.value) return "var(--titlebar-h)";
-  // 任务条画几根就多高，停靠面板的顶边得跟着让开（见 TaskBar）
-  const bar = batchRow.value ? "--taskbar-h-tall" : "--taskbar-h";
+  // 任务条画几根就多高，停靠面板的顶边得跟着让开（见 TaskBar）。
+  // 判据必须和 TaskBar 读同一个 computed：两处各判一次就会差一截，
+  // 而原生视图盖住条子是 z-index 救不回来的。
+  const bar = taskbarTall.value ? "--taskbar-h-tall" : "--taskbar-h";
   return `calc(var(--titlebar-h) + var(${bar}))`;
 });
 

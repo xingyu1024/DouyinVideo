@@ -38,20 +38,33 @@ from core.services import DownloadService  # noqa: E402
 from core.services.author_service import find_record_by_url  # noqa: E402
 from core.storage import ConfigDB  # noqa: E402
 
+import core.services.download_service.authors as authors_mod  # noqa: E402
 import core.services.download_service.pacing as pacing  # noqa: E402
+from core.services.download_service import SSR_POLL_INTERVAL  # noqa: E402
 
 from tools.testkit import check, section, summary  # noqa: E402
 
 
 class _FastTime:
-    """跳过服务层里的等待，测试跑得快一点。"""
+    """跳过服务层里的等待，测试跑得快一点。
+
+    `monotonic` 必须跟 `sleep` 一起走：轮询等待是"先算 deadline、到点就放弃"，
+    只把 sleep 变成空操作而时钟仍走真实时间的话，一条本该秒过的用例会真的空转
+    到 deadline（而且每次空转都在读页面）。所以这里用一个自己走字的假时钟，
+    `sleep(n)` 就把它往前推 n。`_await_front_page` 的轮询正是照这个测的。
+    """
+
+    def __init__(self) -> None:
+        self._now = 0.0
 
     strftime = staticmethod(time.strftime)
     localtime = staticmethod(time.localtime)
 
-    @staticmethod
-    def sleep(seconds) -> None:
-        pass
+    def monotonic(self) -> float:
+        return self._now
+
+    def sleep(self, seconds) -> None:
+        self._now += seconds
 
 
 pacing.time = _FastTime()  # type: ignore[assignment]
@@ -844,6 +857,67 @@ def test_check_authors_empty() -> None:
         service.db.close()
 
 
+def test_wait_front_page() -> None:
+    section("[17d] 等首屏 SSR：数据当场就位就不等，晚到才轮询")
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+        url = "https://www.douyin.com/user/MS4wLjABAAAA_new"
+        browser = FakeBrowser(front_data=new_author_front())
+        service = make_service(tmp, browser, FakeFetcher())
+
+        slept: List[float] = []
+        saved = authors_mod.sleep
+
+        def spy_sleep(seconds: float) -> None:
+            # 记录的同时**必须**让假时钟跟着走：轮询是"算 deadline、到点放弃"，
+            # 只记录不推进的话时钟永远停在原地，一旦读不到数据就会空转到天荒地老
+            # （第一版就是这么把整套用例挂死的）。
+            slept.append(seconds)
+            pacing.sleep(seconds)
+
+        authors_mod.sleep = spy_sleep  # type: ignore[assignment]
+        try:
+            # ① 第一下就读得到：一次都不该等。这里以前是雷打不动的 sleep(2.0)，
+            #    「检测更新」挨个开几十个页面时，省下的就是这一笔。
+            record, _ = service._read_author_page(url)
+            check("数据当场就位时不再死等两秒", slept == [], str(slept))
+            check("照样认得出主播", bool(record) and record["nickname"] == "新主播",
+                  str(record and record["nickname"]))
+
+            # ② 数据晚到：轮询到出现就走，而不是一路等满上限
+            slept.clear()
+            reads: List[int] = []
+
+            def late() -> Optional[Dict[str, Any]]:
+                reads.append(1)
+                return None if len(reads) < 3 else browser.front_data
+
+            browser.front_page_data = late  # type: ignore[method-assign]
+            record2, _ = service._read_author_page(url)
+            check("晚到时按间隔轮询，拿到就走",
+                  slept == [SSR_POLL_INTERVAL, SSR_POLL_INTERVAL], str(slept))
+            check("晚到的数据一样认得出", bool(record2), str(record2))
+
+            # ③ 错误页是确定结论：当场返回，不必陪着等满上限
+            slept.clear()
+            browser.front_page_data = lambda: {"_error": "用户不存在"}  # type: ignore[method-assign]
+            record3, _ = service._read_author_page(url)
+            check("错误页当场给结论，也不等", slept == [] and record3 is None,
+                  f"{slept} / {record3}")
+
+            # ④ 短链跳转被打断时可能还是上一份文档：读到的不是这一位就当没认出，
+            #    宁可少记一位，也不能把上一位的作品数写到这一位头上
+            slept.clear()
+            browser.front_page_data = lambda: new_author_front(  # type: ignore[method-assign]
+                sec_uid="MS4wLjABAAAA_other", nickname="别人")
+            record4, _ = service._read_author_page(url)
+            check("读到的不是这一位就当没认出（不写错人）", record4 is None, str(record4))
+        finally:
+            authors_mod.sleep = saved  # type: ignore[assignment]
+            service.close()
+            service.db.close()
+
+
 def test_short_link_entry() -> None:
     section("[18] 两个入口都收短链：清单里只存长链，失败也标得起")
     with tempfile.TemporaryDirectory() as raw:
@@ -900,6 +974,7 @@ def main() -> int:
     test_register_author_failure()
     test_check_authors()
     test_check_authors_empty()
+    test_wait_front_page()
     test_short_link_entry()
     return summary()
 

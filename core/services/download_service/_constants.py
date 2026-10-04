@@ -36,6 +36,11 @@ FAVORITE_URL = "https://www.douyin.com/user/self?showTab=favorite_collection"
 SETTLE_AFTER_GOTO = 2.0       # 主页/作品页：等 SSR 数据就位
 SETTLE_AFTER_TAB_SWITCH = 5.0  # 切到「喜欢/收藏」标签：等新一页 XHR 回来
 
+# 等首屏 SSR 的轮询间隔（只用在 `_await_front_page`）：数据随 HTML 一起下来的
+# 时候第一下就在，死等 SETTLE_AFTER_GOTO 整两秒纯属浪费。**上限没放松** ——
+# 轮询到 SETTLE_AFTER_GOTO 就放弃，最坏情况与以前一致。
+SSR_POLL_INTERVAL = 0.2
+
 __all__ = [
     "MODE_LABELS",
     "MODE_DIRS",
@@ -45,4 +50,5 @@ __all__ = [
     "FAVORITE_URL",
     "SETTLE_AFTER_GOTO",
     "SETTLE_AFTER_TAB_SWITCH",
+    "SSR_POLL_INTERVAL",
 ]

@@ -11,11 +11,13 @@
  *
  * 「加入主页清单」那趟根本不会走到这里——没东西可数，整条都由 AppShell 收起，
  * 判据在 stores/task.js 的 taskbarHidden。
+ * 「检测更新」走到这里但只画一根：它没有文件可数（step 恒 0/0、速度恒 0 B/s），
+ * 但有分母（第几位主播 / 共几位），所以收下载那根、留整批那根。
  */
 import { computed } from "vue";
 import { NButton, NProgress } from "naive-ui";
 import AppIcon from "./AppIcon.vue";
-import { batchRow, cancelTask, fmt, task } from "../api";
+import { batchRow, cancelTask, fmt, progressOnly, task, taskbarTall } from "../api";
 
 const emit = defineEmits(["detail"]);
 
@@ -43,12 +45,22 @@ const batchLabel = computed(() => labelOf(task.progress));
 const queuedHint = computed(
   () => "排队等待：" + task.queued.map((item) => item.label).join("、")
 );
+
+/* 画哪几根：
+   - 普通任务：整批那根按 batchRow 判断，下载那根恒画；
+   - 「检测更新」：只有整批一根（第几位主播），下载那根与速度都不画 ——
+     一个文件都没下，画出来只有 0% 和 0 B/s，看着像卡住。整批只有一位时
+     batchRow 是假的，这里补一句"只画整批"，否则整条会是空的。 */
+const showBatch = computed(
+  () => batchRow.value || (progressOnly.value && task.running)
+);
+const showStep = computed(() => !progressOnly.value);
 </script>
 
 <template>
-  <div class="taskbar" :class="{ tall: batchRow }" data-test="taskbar">
+  <div class="taskbar" :class="{ tall: taskbarTall }" data-test="taskbar">
     <div class="bars">
-      <template v-if="batchRow">
+      <template v-if="showBatch">
         <AppIcon name="list" :size="13" class="t-mute" />
         <div class="track">
           <n-progress
@@ -60,19 +72,23 @@ const queuedHint = computed(
         <span class="mono t-aux" data-test="taskbar-batch-pct">{{ batchPercent }}%</span>
       </template>
 
-      <AppIcon name="download" :size="13" />
-      <div class="track">
-        <n-progress
-          type="line" :percentage="stepPercent" :show-indicator="false"
-          :height="4" :border-radius="2" :processing="stepIndeterminate"
-        />
-      </div>
-      <span class="label t-aux t-mute" data-test="taskbar-step">{{ stepLabel }}</span>
-      <span class="mono t-aux" data-test="taskbar-step-pct">{{ stepPercent }}%</span>
+      <template v-if="showStep">
+        <AppIcon name="download" :size="13" />
+        <div class="track">
+          <n-progress
+            type="line" :percentage="stepPercent" :show-indicator="false"
+            :height="4" :border-radius="2" :processing="stepIndeterminate"
+          />
+        </div>
+        <span class="label t-aux t-mute" data-test="taskbar-step">{{ stepLabel }}</span>
+        <span class="mono t-aux" data-test="taskbar-step-pct">{{ stepPercent }}%</span>
+      </template>
     </div>
 
-    <span class="h-3 w-px bg-line" />
-    <span class="mono t-aux t-dim">{{ fmt.fmtSpeed(task.speed) }}</span>
+    <template v-if="showStep">
+      <span class="h-3 w-px bg-line" />
+      <span class="mono t-aux t-dim">{{ fmt.fmtSpeed(task.speed) }}</span>
+    </template>
     <span class="mono t-aux t-dim">{{ fmt.fmtDuration(task.elapsed) }}</span>
 
     <!-- 排队项：不下文件的那两个短任务（加入清单 / 检测更新）忙时会排进队列。

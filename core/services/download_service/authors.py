@@ -16,8 +16,9 @@ from ._constants import (
     SELF_URL,
     SETTLE_AFTER_GOTO,
     SETTLE_AFTER_TAB_SWITCH,
+    SSR_POLL_INTERVAL,
 )
-from .pacing import sleep
+from .pacing import monotonic, sleep
 
 
 class AuthorTasksMixin:
@@ -146,7 +147,9 @@ class AuthorTasksMixin:
             return self.stats
 
         total = len(targets)
-        self.ctx.state("collecting", f"检测更新：共 {total} 位主播")
+        # 状态用 checking 而不是 collecting：这一趟一个文件都不下，
+        # 标题栏那颗胶囊写"采集中"会让人以为在下东西（界面的 STATUS 表里有这一档）
+        self.ctx.state("checking", f"检测更新：共 {total} 位主播")
         self.ctx.log(f"检查主页清单，共 {total} 位主播（只看作品数，不下载）", "info")
         grown: List[Tuple[str, int, int]] = []   # 昵称 / 之前 / 现在
         behind: List[Tuple[str, int]] = []       # 昵称 / 还没下的条数
@@ -155,7 +158,8 @@ class AuthorTasksMixin:
             if self.token.is_cancelled():
                 self.ctx.log("已停止，剩余主播未继续检查", "warn")
                 break
-            self.ctx.progress(index, total, "主播")
+            # 任务条上那一根读的是这里：message 显示成"检查 3 / 6"
+            self.ctx.progress(index, total, "检查")
             name = row["nickname"] or url
             self.ctx.log(f"[{index}/{total}] 检查 {name}", "info")
             try:
@@ -197,11 +201,8 @@ class AuthorTasksMixin:
         """
         self.browser.ensure_ready()
         self.browser.goto(url)
-        sleep(SETTLE_AFTER_GOTO)
+        data, author = self._await_front_page(url)
         self.browser.refresh_cookies()
-        data = self.browser.front_page_data() or {}
-        author = None if data.get("_error") else AuthorInfo.from_front_page(
-            data, fallback_sec_uid=extract_sec_uid(url))
         if author is None:
             self.last_error = data.get("_error") or "首页数据解析失败"
             self._mark_author_error(url, self.last_error)
@@ -214,6 +215,37 @@ class AuthorTasksMixin:
             self.ctx.log(f"{self.last_error}（缺昵称或 sec_uid）", "error")
             return None, False
         return record, known
+
+    def _await_front_page(self, url: str) -> Tuple[Dict[str, Any], Optional[AuthorInfo]]:
+        """等首屏 SSR 就位，返回 (原始数据, 作者或 None)。**最坏仍等满一个 SETTLE。**
+
+        取代原先那句 `sleep(SETTLE_AFTER_GOTO)`：首屏数据通常随 HTML 一起下来，
+        多数页面第一下就读得到，死等两秒纯属浪费——「检测更新」要挨个开几十个
+        页面，省下来的就是实打实的一分钟。上限没放松，所以不比以前更脆。
+
+        `expected` 那道校验是防**读错人**：短链跳转会被 Playwright 判成"导航被打断"，
+        那时 `goto()` 提前返回、DOM 可能还是上一份文档。不校验就会把上一位的作品数
+        记到这一位头上——比慢两秒严重得多，而且界面上看不出任何异常。
+        """
+        deadline = monotonic() + SETTLE_AFTER_GOTO
+        expected = extract_sec_uid(self.browser.current_url() or url)
+        data: Dict[str, Any] = {}
+        author: Optional[AuthorInfo] = None
+        while True:
+            data = self.browser.front_page_data() or {}
+            if data.get("_error"):
+                # 封禁/不存在这类错误页本身就是确定结论，不必再等
+                return data, None
+            author = AuthorInfo.from_front_page(
+                data, fallback_sec_uid=extract_sec_uid(url))
+            if author is not None and (not expected or author.sec_uid == expected):
+                return data, author
+            if monotonic() >= deadline:
+                if author is not None and expected and author.sec_uid != expected:
+                    self.ctx.log("  页面还没切到这一位，本次跳过", "warn")
+                    return data, None
+                return data, author
+            sleep(SSR_POLL_INTERVAL)
 
     def _report_check(
         self,

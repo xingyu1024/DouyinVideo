@@ -10,6 +10,7 @@ from ._constants import (
     SELF_URL,
     SETTLE_AFTER_GOTO,
     SETTLE_AFTER_TAB_SWITCH,
+    SSR_POLL_INTERVAL,
 )
 from .service import DownloadService
 
@@ -23,4 +24,5 @@ __all__ = [
     "FAVORITE_URL",
     "SETTLE_AFTER_GOTO",
     "SETTLE_AFTER_TAB_SWITCH",
+    "SSR_POLL_INTERVAL",
 ]

@@ -51,6 +51,8 @@ export {
   tasksRunning,
   batchRow,
   taskbarHidden,
+  taskbarTall,
+  progressOnly,
   needsLogin,
   loggedIn,
   startTask,

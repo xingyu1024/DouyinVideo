@@ -405,6 +405,23 @@ export const batchRow = computed(
 );
 
 /**
+ * 只报"整批到第几位"、不画下载进度条的那一类任务。
+ *
+ * 「检测更新」一个文件都不下：step 通道永远是 0/0、速度永远 0 B/s，再画一根下载条
+ * 只会让人以为它卡住了。它自己是有分母的（第几位主播 / 共几位），那一根留着 ——
+ * 所以是"少画一根"而不是像「加入清单」那样整条收起（那条连分母都没有，见 D46）。
+ */
+export const progressOnly = computed(() => task.mode === "refresh");
+
+/**
+ * 任务条要不要上下两根（也就是要不要加高）。
+ *
+ * AppShell 的 dockTop 和 TaskBar 的高度必须读**同一个**值：两处各判一次，
+ * 停靠面板的顶边就会和条子差一截，原生视图盖住条子是没法用 z-index 救的。
+ */
+export const taskbarTall = computed(() => batchRow.value && !progressOnly.value);
+
+/**
  * 任务条整条要不要收起来（AppShell 读它，见 §6）。
  *
  * 「加入主页清单」只开一次页面认身份，一个文件都不下：条子没有分母可算，
