@@ -75,7 +75,15 @@ MODE_LABELS: Dict[str, str] = {
     "authors": "主页批量",
     # author 不下载任何东西：开一次页面认出身份就收工，作品留到以后采
     "author": "加入主页清单",
+    # refresh 只读计数：逐个开主页看作品数涨没涨，同样不下一个文件
+    "refresh": "检测更新",
 }
+
+# 允许"排队"的任务模式：忙的时候不拒绝，排进 TaskRunner 的待跑队列，
+# 等当前任务收尾再自动开跑（见 app/api_context.TaskRunner）。
+# 只放不下文件的那两个：它们耗时短、用户想到就该能记下来；而下载类任务是
+# 几十分钟的大活，默默排队只会让人以为"点了没反应"。
+QUEUEABLE_MODES = frozenset({"author", "refresh"})
 
 
 def free_port() -> int:
@@ -546,9 +554,14 @@ class ApiApp:
                 return service.download_authors()
             if mode == "author":
                 return service.register_author(url or None)
+            if mode == "refresh":
+                # 检测更新同样没有"当前链接"：它对着清单里的每一位各开一次主页
+                return service.check_authors()
             return service.download_batch()
 
-        return self.runner.submit(mode, MODE_LABELS[mode], runner)
+        return self.runner.submit(
+            mode, MODE_LABELS[mode], runner, queue=mode in QUEUEABLE_MODES
+        )
 
     def note(self, message: str, level: str = "info") -> Dict[str, Any]:
         """接收外壳（Electron）侧的消息，落到内核日志。

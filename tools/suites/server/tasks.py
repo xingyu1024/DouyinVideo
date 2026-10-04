@@ -7,8 +7,11 @@ import json
 import threading
 import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
+from app.api_context import EventBroadcaster, TaskRunner
 from app.server import ApiApp
+from core.cancel import CancellationToken
 from tools.suites.server.harness import Client, FakeService
 from tools.testkit import check, section
 
@@ -91,6 +94,76 @@ def scenario_task_and_events(client: Client, app: ApiApp) -> None:
               if e.get("kind") == "task" and e.get("phase") == "begin"
               and e.get("name") == "author"]
     check("建档趟的 begin 事件带着 name=author", bool(begins), str(begins[-1:])[:200])
+
+
+def scenario_task_queue() -> None:
+    """任务队列本身（不走 HTTP，直接对着 TaskRunner）。
+
+    两件事必须钉住，都是"看不见的错"：
+      ① 排队的那件要在当前任务收尾后**真的开跑**——_drain 里若顺手判一下
+         self.busy 就永远排不动（那时上一个 future 还没 done），而且症状只是
+         "点了没反应"，冒烟测试根本看不出来；
+      ② 取消过之后，下一个任务必须能跑。CancellationToken.__bool__ 是
+         "**没**取消才为真"，所以 `if self.token: reset()` 恰好在需要复位的
+         时候判为假，复位被跳过 —— 表现是"点过一次停止，之后再点开始就立刻
+         失败，只能重启内核"。
+    """
+    section("【5b】任务队列：短任务排队、下载类任务仍忙则拒绝")
+    bus = EventBroadcaster()
+    token = CancellationToken()
+    executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="queue-test")
+    runner = TaskRunner(bus, cancel_token=token, executor=executor)
+
+    seen: list = []
+    original = bus.publish
+
+    def spy(kind, **payload):
+        seen.append((kind, payload))
+        return original(kind, **payload)
+
+    bus.publish = spy          # TaskRunner 拿的是同一个对象，实例属性即可拦住
+
+    done: list = []
+    gate = threading.Event()
+
+    def work(name: str) -> None:
+        gate.wait(6)           # 卡住第一件，好让第二件有机会排进去
+        done.append(name)
+
+    try:
+        first = runner.submit("home", "主页作品", lambda: work("A"))
+        check("不忙时直接开跑", bool(first.get("ok")) and not first.get("queued"),
+              str(first))
+        time.sleep(0.3)
+        check("跑起来之后 busy 为真", runner.busy)
+
+        second = runner.submit("author", "加入主页清单", lambda: work("B"), queue=True)
+        check("短任务忙时不拒绝、进队列",
+              bool(second.get("ok")) and bool(second.get("queued")), str(second))
+        queued = [p for k, p in seen if k == "task" and p.get("phase") == "queued"]
+        check("排队时广播 queued 事件（界面靠它亮角标）",
+              len(queued) == 1 and queued[0].get("label") == "加入主页清单",
+              str(queued))
+        check("status 报出队列长度", runner.status().get("queued") == 1,
+              str(runner.status()))
+
+        third = runner.submit("home", "又一个下载任务", lambda: work("C"))
+        check("下载类任务仍然忙则拒绝（不默默排队）", not third.get("ok"), str(third))
+
+        gate.set()
+        deadline = time.time() + 8
+        while time.time() < deadline and "B" not in done:
+            time.sleep(0.1)
+        check("当前任务收尾后，排队的那件自动开跑", done[:2] == ["A", "B"], str(done))
+
+        runner.cancel()
+        check("停止后令牌处于已取消态", token.is_cancelled())
+        runner.submit("author", "停止之后再加一位", lambda: work("D"))
+        check("新任务启动时复位了取消令牌（否则它一上来就看见「已取消」）",
+              not token.is_cancelled())
+    finally:
+        gate.set()
+        executor.shutdown(wait=True)
 
 
 def scenario_cookie_bridge(client: Client, app: ApiApp) -> None:

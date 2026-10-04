@@ -38,6 +38,11 @@ const stepIndeterminate = computed(() => (task.step.total || 0) === 0);
 
 const batchPercent = computed(() => percentOf(task.progress));
 const batchLabel = computed(() => labelOf(task.progress));
+
+/** 排队项的悬停说明：角标只写得下"几项"，具体是哪些挂在 title 上。 */
+const queuedHint = computed(
+  () => "排队等待：" + task.queued.map((item) => item.label).join("、")
+);
 </script>
 
 <template>
@@ -69,6 +74,16 @@ const batchLabel = computed(() => labelOf(task.progress));
     <span class="h-3 w-px bg-line" />
     <span class="mono t-aux t-dim">{{ fmt.fmtSpeed(task.speed) }}</span>
     <span class="mono t-aux t-dim">{{ fmt.fmtDuration(task.elapsed) }}</span>
+
+    <!-- 排队项：不下文件的那两个短任务（加入清单 / 检测更新）忙时会排进队列。
+         没有这个角标，用户点完只会看到"没反应"，然后怀疑是不是没点上。 -->
+    <span
+      v-if="task.queued.length" class="queued" data-test="taskbar-queued"
+      :title="queuedHint"
+    >
+      <AppIcon name="time" :size="12" />
+      排队 {{ task.queued.length }}
+    </span>
 
     <n-button quaternary size="tiny" @click="emit('detail')">详情</n-button>
     <n-button type="error" secondary size="tiny" @click="cancelTask">停止</n-button>
@@ -108,5 +123,18 @@ const batchLabel = computed(() => labelOf(task.progress));
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+/* 排队角标：它说的是"还有事没办"，颜色要比进度数字显眼一点，
+   但不能抢"停止"按钮的注意力，所以只有文字提亮，不给底色。 */
+.queued {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--fs-note);
+  line-height: var(--lh-note);
+  color: var(--text-2);
+  cursor: default;
 }
 </style>

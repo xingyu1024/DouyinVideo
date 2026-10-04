@@ -10,10 +10,13 @@
  *  - **不放次级信息**：行高统一，作品数、采集数、已下载数各自一列，不再拆小字；
  *  - **失败原因不占列**：有问题的行在编号前点一个小红点，悬停看原因。
  *
- * 两个采集入口都是「起任务」，不是「改数据」：内核的任务槽是忙则拒绝的串行单槽，
- * 所以采集全部走 mode=authors 让内核自己排队跑完整批，界面绝不用连发 N 次请求。
- * 第三个入口「加入主播」同样是任务（mode=author）：它也要开一次页面才能认出昵称与
- * sec_uid，只是认出身份就收工、不碰作品——所以它一样得排队。
+ * 几个入口都是「起任务」，不是「改数据」：内核的任务槽是串行的（同一个 Playwright
+ * 页面不能并发），所以「采集全部」走 mode=authors 让内核自己跑完整批，界面绝不用
+ * 连发 N 次请求。
+ * 另外两个不下文件的短任务——「加入主播」（mode=author）与「检测更新」
+ * （mode=refresh）——内核允许**排队**：忙的时候不拒绝，排进待跑队列等当前任务收尾
+ * （见 app/api_context.TaskRunner）。它们一样要开一次页面才能认出身份/读到计数，
+ * 所以是排队而不是并发。
  */
 import { computed, h, onMounted, ref } from "vue";
 import {
@@ -126,6 +129,22 @@ async function collectAll() {
   );
   if (!ok) return;
   await startTask("authors");
+}
+
+/**
+ * 检测更新：让内核逐个打开清单里主播的主页，只读作品数，不采集、不下载。
+ *
+ * 为什么需要它：清单里的「作品数」是上一次采集/建档时记下的 `aweme_count`，
+ * 之后涨没涨界面无从得知 —— 这一趟就是把每个数刷新到当下。
+ * 结论（谁有新作品、共多少条待下载）由内核发一条通知回来说，见
+ * `core/services/download_service/authors.py::_report_check`。
+ */
+async function checkUpdates() {
+  if (!data.authors.total) {
+    notify(false, "清单是空的", "先加入一位主播再来检查");
+    return;
+  }
+  await startTask("refresh");
 }
 
 /** 行内图标按钮 + tooltip。danger 时文字和 hover 背景都走错误色，强化"删除"感知。 */
@@ -321,6 +340,12 @@ const tableScrollX = columns.reduce(
         >
           <template #icon><AppIcon name="list" :size="14" /></template>
           加入主播
+        </n-button>
+        <n-button
+          size="small" data-test="authors-refresh" @click="checkUpdates"
+        >
+          <template #icon><AppIcon name="refresh" :size="14" /></template>
+          检测更新
         </n-button>
         <n-button
           size="small" type="primary" ghost :disabled="collectAllDisabled"

@@ -18,6 +18,7 @@ from .tasks import (
     scenario_cookie_bridge,
     scenario_shutdown,
     scenario_task_and_events,
+    scenario_task_queue,
 )
 
 __all__ = [
@@ -33,4 +34,5 @@ __all__ = [
     "scenario_settings",
     "scenario_shutdown",
     "scenario_task_and_events",
+    "scenario_task_queue",
 ]

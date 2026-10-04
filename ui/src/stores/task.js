@@ -18,7 +18,7 @@ import {
 // health：内核的登录态/账号变了会主动推一条（外壳同步 cookie 后触发），
 // 界面靠它自动翻转登录状态，不必等用户去点什么。
 const KINDS = ["log", "state", "progress", "step", "stats", "download", "task", "ask",
-               "health", "bye"];
+               "health", "bye", "notice"];
 
 /** 任务与运行态。 */
 export const task = reactive({
@@ -37,6 +37,13 @@ export const task = reactive({
   stats: {},
   ask: null,
   logs: [],
+  /**
+   * 排队等着的任务（内核接受了、但当前任务还没跑完）。
+   * 只有"加入主页清单 / 检测更新"这类不下文件的短任务会走这条路：
+   * 忙的时候不拒绝，排进内核的待跑队列（见 app/api_context.TaskRunner）。
+   * 界面必须把它显示出来 —— 排队最难受的就是"点完半天没反应"。
+   */
+  queued: [],
 });
 
 /**
@@ -151,6 +158,11 @@ function handleEvent(kind, payload) {
   }
 
   if (kind === "task") {
+    if (payload.phase === "queued") {
+      // 排队：内核收下了，但要等当前任务收尾才轮到它
+      task.queued.push({ task_id: payload.task_id, label: payload.label || "任务" });
+      return;
+    }
     if (payload.phase === "begin") {
       startedAt = Date.now();
       task.running = true;
@@ -162,6 +174,8 @@ function handleEvent(kind, payload) {
       task.slots = {};
       task.progress = { completed: 0, total: 0, message: "" };
       task.step = { completed: 0, total: 0, message: "" };
+      // 轮到它了，从排队表里摘掉（按 task_id 摘，可能同时排着好几项）
+      task.queued = task.queued.filter((item) => item.task_id !== payload.task_id);
       return;
     }
     if (payload.phase === "end") {
@@ -179,6 +193,12 @@ function handleEvent(kind, payload) {
       // 不刷的话，用户停在主页时新下的作品不会出现，得切走再切回来。
       refreshRecent();
     }
+    return;
+  }
+
+  if (kind === "notice") {
+    // 内核认定的"结论"（不是日志）：例如「检测更新」跑完报出哪几位有新作品
+    notify(true, payload.title || "提示", payload.body || "");
     return;
   }
 
@@ -218,6 +238,13 @@ export async function startTask(mode, url = "") {
     notify(false, "无法启动", result.error || "");
     return result;
   }
+  if (result.queued) {
+    // 排队：当前任务还在跑。这里**绝不能**把界面推进"运行中"——
+    // task.mode 一改就把正在跑的那个任务顶掉了（mode=author 更是会把整条
+    // 任务条收起来，看着像任务被取消了）。排队状态单独记，见 task.queued。
+    notify(true, "已排入队列", `「${result.label || "任务"}」会在当前任务结束后自动开始`);
+    return result;
+  }
   // 这里只把界面推进"运行中"，不清 stats/slots/progress：
   // 内核是在独立线程上一提交就跑起来的，第一个 progress（比如批量的「主播 1/1」）
   // 常常比这次 POST 的响应先到，清一下就把刚收到的进度抹没了。
@@ -232,7 +259,15 @@ export async function startTask(mode, url = "") {
 
 export async function cancelTask() {
   const result = await post("/api/tasks/cancel");
-  if (result.ok) notify(true, "正在停止", "等当前这一步走完就会退出");
+  if (result.ok) {
+    const dropped = Number(result.dropped || 0);
+    // 排队的一并清掉（内核侧已经清了），界面这边也得跟着清，
+    // 否则那枚"排队 1 项"的角标会一直挂到下次刷新
+    task.queued = [];
+    notify(true, "正在停止",
+           "等当前这一步走完就会退出"
+           + (dropped ? `；排队中的 ${dropped} 项也一并取消` : ""));
+  }
   return result;
 }
 

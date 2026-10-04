@@ -23,7 +23,7 @@ import time
 import uuid
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 
 from core.ports import DownloadJob, DownloadObserver, DownloadResult, TaskContext
 
@@ -144,6 +144,15 @@ class ApiContext(TaskContext):
     def stats(self, **kwargs: Any) -> None:
         self.bus.publish("stats", **kwargs)
 
+    def notice(self, title: str, body: str = "") -> None:
+        """弹给用户看的结论（界面 toast），同时照样落一行日志。
+
+        日志是"过程"，通知是"结论"：「检测更新」那趟真正有用的是"哪几位主播
+        有新作品"这一句，埋在几百行 [INFO] 里等于没说。
+        """
+        self.bus.publish("notice", title=title, body=body)
+        self.log(" ".join(part for part in (title, body) if part).strip(), "info")
+
     def ask(self, prompt: str) -> str:
         if self.ask_channel is None:
             return ""
@@ -186,6 +195,13 @@ class TaskRunner:
     greenlet 上，从别的线程碰同一个 page/browser 会直接抛
     "cannot switch to a different thread"。因此浏览器初始化、导航、
     下载任务必须都排在**同一个常驻线程**上——这个 executor 由 ApiApp 持有。
+
+    **可排队的那一类任务**（`queue=True`，目前只有「加入主页清单」与「检测更新」）：
+    它们不下载、耗时短，用户想到就该能记下来。忙的时候不拒绝，而是排进
+    `_pending`，等当前任务收尾再自动开跑；排队时立刻广播一条
+    `task phase=queued`，界面才有东西可显示（否则点完半天没反应）。
+    下载类任务仍然忙则拒绝：那些是几十分钟的大活，默默排队只会让人以为
+    "点了没反应"，而且两队人马抢同一个页面本身就是这里要避免的事。
     """
 
     def __init__(
@@ -204,6 +220,8 @@ class TaskRunner:
         self._task_id = ""
         self._label = ""
         self._started_at = 0.0
+        # 待跑队列。只在 _lock 里动，元素是 (task_id, name, label, func)。
+        self._pending: Deque[Tuple[str, str, str, Callable[[], Any]]] = deque()
 
     @property
     def busy(self) -> bool:
@@ -213,28 +231,67 @@ class TaskRunner:
     def status(self) -> Dict[str, Any]:
         future = self._future
         running = self.busy
+        with self._lock:
+            queued = len(self._pending)
+            queued_label = self._pending[0][2] if self._pending else ""
         return {
             "running": running,
             "task_id": self._task_id if running else "",
             "label": self._label if running else "",
             "elapsed": round(time.time() - self._started_at, 1) if running else 0,
-            "cancel_requested": bool(self.token and self.token.is_cancelled()),
+            "cancel_requested": bool(self.token is not None and self.token.is_cancelled()),
+            "queued": queued,
+            "queued_label": queued_label if not running else "",
         }
 
-    def submit(self, name: str, label: str, func: Callable[[], Any]) -> Dict[str, Any]:
+    def submit(
+        self,
+        name: str,
+        label: str,
+        func: Callable[[], Any],
+        queue: bool = False,
+    ) -> Dict[str, Any]:
+        task_id = uuid.uuid4().hex[:12]
         with self._lock:
             if self.busy:
-                return {"ok": False, "error": "已有任务在运行，请先停止或等待完成"}
-            if self.token:
-                self.token.reset()
-            task_id = uuid.uuid4().hex[:12]
-            self._task_id = task_id
-            self._label = label
-            self._started_at = time.time()
-            self._future = self._executor.submit(
-                self._run, task_id, name, label, func
-            )
+                if not queue:
+                    return {"ok": False, "error": "已有任务在运行，请先停止或等待完成"}
+                self._pending.append((task_id, name, label, func))
+                self.bus.publish("task", phase="queued", task_id=task_id,
+                                 name=name, label=label,
+                                 pending=len(self._pending))
+                return {"ok": True, "task_id": task_id, "label": label, "queued": True}
+            self._start_locked(task_id, name, label, func)
         return {"ok": True, "task_id": task_id, "label": label}
+
+    def _start_locked(
+        self, task_id: str, name: str, label: str, func: Callable[[], Any]
+    ) -> None:
+        """把一件事推到工作线程上。**调用方必须已经持有 self._lock。**"""
+        # 必须写 `is not None`：CancellationToken.__bool__ 是"**没**取消才为真"，
+        # 所以 `if self.token:` 恰好在需要复位的时候（刚被取消过）判为假 ——
+        # 于是复位跳过，下一个任务一启动就看见"已取消"，当场自己收工。
+        # 表现是"点过一次停止之后，再点开始下载就立刻失败"，只能重启内核。
+        if self.token is not None:
+            self.token.reset()
+        self._task_id = task_id
+        self._label = label
+        self._started_at = time.time()
+        self._future = self._executor.submit(self._run, task_id, name, label, func)
+
+    def _drain(self) -> None:
+        """当前任务收尾后接着跑排队里的下一件。
+
+        这里**不能**判 self.busy：本函数是在上一件事的 _run 里被调用的，
+        那个 future 此刻还没 done，一判就永远排不动。真正保证串行的是
+        executor 本身只有一个 worker —— 再 submit 一件，它也得等手上这件
+        返回了才轮得到。
+        """
+        with self._lock:
+            if not self._pending:
+                return
+            task_id, name, label, func = self._pending.popleft()
+            self._start_locked(task_id, name, label, func)
 
     def _run(self, task_id: str, name: str, label: str, func: Callable[[], Any]) -> None:
         self.bus.publish("task", phase="begin", task_id=task_id,
@@ -249,9 +306,22 @@ class TaskRunner:
                              name=name, label=label, ok=False, error=str(exc))
         finally:
             self.bus.publish("state", state="idle", detail="空闲")
+            self._drain()
 
-    def cancel(self) -> bool:
-        if self.token:
+    def cancel(self) -> Dict[str, Any]:
+        """停止当前任务，并且**把排队里的一并清掉**。
+
+        排队是"等这件事结束再做"，不是"这件事的下一段"：点了停止之后
+        过一会儿又自己开一页，用户只会以为程序没听指令。清掉多少要报给界面，
+        否则那个"已排入队列"的通知就成了空头支票。
+        """
+        dropped = 0
+        with self._lock:
+            dropped = len(self._pending)
+            self._pending.clear()
+        # 同样得写 `is not None`：`if self.token:` 在"已经取消过"时判为假，
+        # 连按两次停止就会得到 ok:False，界面于是弹一句"没能停止"的假警报。
+        if self.token is not None:
             self.token.cancel()
-            return True
-        return False
+            return {"ok": True, "dropped": dropped}
+        return {"ok": False, "dropped": dropped}

@@ -118,6 +118,14 @@ def main() -> int:
     check("portable zip 名字里带版本号", "portable.zip" in PS1 and "$Version" in PS1)
     check("解压后的 portable 目录名用 data-root 期望的那层（装完直接见 exe）",
           "DouyinVideo-$Version-portable" in PS1 and data_subdir)
+    # 带上 PORTABLE 标记之后，那份目录自己就是数据根：用户的配置库、cookie、
+    # 下载记录都长在它下面的 data\，而 data\ 不在 win-unpacked 里 —— 重建目录
+    # 等于把它们连根删掉。顺序也钉住：必须压完 zip 才放回（zip 里不许有 config.db）。
+    i_keep = PS1.find("Move-Item $ExistingData $DataKeep")
+    i_restore = PS1.find("Move-Item $DataKeep $ExistingData")
+    check("重建 portable 目录前先把已有的 data\\ 挪走暂存", i_keep > 0)
+    check("压完 zip 再把 data\\ 放回（zip 里不许出现 config.db）",
+          0 < i_keep < i_zip < i_restore, f"{i_keep} / {i_zip} / {i_restore}")
 
     section("【4】spec 与忽略项")
     ignore = (ROOT / ".gitignore").read_text(encoding="utf-8")

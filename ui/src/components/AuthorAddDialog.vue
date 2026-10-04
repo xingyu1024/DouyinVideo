@@ -36,9 +36,10 @@ const info = computed(() => recognize(link.value));
 const submittable = computed(
   () => info.value.ok && ["home", "short"].includes(info.value.kind)
 );
-const canStart = computed(
-  () => submittable.value && !busy.value && !task.running && !failure.value
-);
+/* 不再因为"有任务在跑"禁用：这一趟不下任何文件，忙的时候内核会把它排进
+   待跑队列（见 app/api_context.TaskRunner），等当前任务收尾自动开跑。
+   真正开页面认身份仍然只能串行，所以排队而不是并发。 */
+const canStart = computed(() => submittable.value && !busy.value && !failure.value);
 
 watch(
   () => props.show,
@@ -68,7 +69,11 @@ async function add() {
     return;
   }
   visible.value = false;
-  notify(true, "正在加入主页清单", "认出主播就完事，不会下载任何作品");
+  // 排队那条通知由 startTask 统一发（它还负责把任务条上的角标点亮），
+  // 这里只报"当场就开跑"的情况，免得同一件事弹两遍
+  if (!result.queued) {
+    notify(true, "正在加入主页清单", "认出主播就完事，不会下载任何作品");
+  }
 }
 </script>
 
@@ -93,8 +98,8 @@ async function add() {
         >
           <template #prefix><AppIcon name="link" :size="15" /></template>
         </n-input>
-        <span v-if="task.running" class="field-warn">
-          已有任务在运行，等它结束再加——清单一次只能办一件事
+        <span v-if="task.running" class="field-hint" data-test="author-add-queued">
+          当前有任务在跑，这一位会排进队列，等它结束再自动加入
         </span>
         <span v-else-if="failure" class="field-warn">{{ failure }}</span>
         <span v-else-if="link && !info.ok" class="field-warn">

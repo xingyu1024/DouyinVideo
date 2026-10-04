@@ -32,6 +32,7 @@ from tools.suites.server import (  # noqa: E402
     scenario_settings,
     scenario_shutdown,
     scenario_task_and_events,
+    scenario_task_queue,
 )
 from tools.suites.server.harness import Client  # noqa: E402
 from tools.testkit import summary  # noqa: E402
@@ -64,6 +65,7 @@ def main() -> int:
         scenario_name_rule(client)
         scenario_list(client)
         scenario_task_and_events(client, app)
+        scenario_task_queue()
         scenario_misc(client, app)
         scenario_path_guard(client, app, tmp)
         scenario_author_and_system(client, app, tmp)

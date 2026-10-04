@@ -86,16 +86,44 @@ try {
 # portable 不走 builder 的 portable target（那玩意每次启动自解压到 %TEMP%，
 # 与 §2 否决 onefile 的理由冲突），直接把 dir 产物压成 zip。
 # PORTABLE 标记只放在这份里 —— 它是外壳判定数据根的唯一信号（决策记录 D35）。
-Step "6/6 放 PORTABLE 标记并压 portable zip"
+#
+# **data\ 必须原地保住**：带上 PORTABLE 标记之后，这份目录自己就是数据根，
+# 用户的配置库（含登录 cookie）、下载记录、日志都长在 data\ 下面；而它**不在**
+# win-unpacked 里（那是构建产物，谁也没跑过），所以下面这套"重建目录"的动作
+# 会把它连根删掉。做法是：先把它挪到 build\ 下暂存 -> 重建目录 -> 压 zip ->
+# 再挪回来。刻意在**压 zip 之后**才放回：zip 里不许出现 config.db（见上面那条
+# 凭据红线），而本地这份目录是拿来直接双击运行的，它该带着用户的数据。
+Step "6/6 放 PORTABLE 标记并压 portable zip（保住目录里已有的 data\）"
 $Unpacked = Join-Path $Out "win-unpacked"
 if (-not (Test-Path $Unpacked)) { throw "找不到 dir 产物 $Unpacked" }
 $PortableDir = Join-Path $Out "DouyinVideo-$Version-portable"
-if (Test-Path $PortableDir) { Remove-Item $PortableDir -Recurse -Force }
-Copy-Item $Unpacked $PortableDir -Recurse
-New-Item -ItemType File -Path (Join-Path $PortableDir "PORTABLE") -Force | Out-Null
-$Zip = Join-Path $Out "DouyinVideo-$Version-portable.zip"
-if (Test-Path $Zip) { Remove-Item $Zip -Force }
-Compress-Archive -Path (Join-Path $PortableDir "*") -DestinationPath $Zip
+$DataKeep = Join-Path $Root "build\_portable-data-keep"
+if (Test-Path $DataKeep) { Remove-Item $DataKeep -Recurse -Force }
+$ExistingData = Join-Path $PortableDir "data"
+$Kept = $false
+if (Test-Path $ExistingData) {
+    Move-Item $ExistingData $DataKeep
+    $Kept = $true
+    Write-Host "  先把上一次的 data\ 挪到 $DataKeep 暂存，压完包放回"
+}
+try {
+    if (Test-Path $PortableDir) { Remove-Item $PortableDir -Recurse -Force }
+    Copy-Item $Unpacked $PortableDir -Recurse
+    New-Item -ItemType File -Path (Join-Path $PortableDir "PORTABLE") -Force | Out-Null
+    $Zip = Join-Path $Out "DouyinVideo-$Version-portable.zip"
+    if (Test-Path $Zip) { Remove-Item $Zip -Force }
+    Compress-Archive -Path (Join-Path $PortableDir "*") -DestinationPath $Zip
+}
+finally {
+    # 出错也要放回去：那里面是用户的数据，不是可以重算的中间产物。
+    # 暂时找不到它时（比如磁盘满）绝不会静默丢掉，路径会打出来。
+    if ($Kept -and (Test-Path $DataKeep)) {
+        Move-Item $DataKeep $ExistingData
+        Write-Host "  data\ 已放回 $PortableDir"
+    } elseif ($Kept) {
+        Write-Warning "data\ 暂存在 $DataKeep，没能放回 $PortableDir，请手工确认"
+    }
+}
 
 # ---------------------------------------------------------------- 汇总
 Step "产物"

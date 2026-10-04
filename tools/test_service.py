@@ -787,6 +787,63 @@ def test_register_author_failure() -> None:
         service.db.close()
 
 
+def test_check_authors() -> None:
+    section("[17b] 检测更新：只把作品数刷到当下，不采集、不下载、不留任务历史")
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+        url = "https://www.douyin.com/user/MS4wLjABAAAA_new"
+        browser = FakeBrowser(front_data=new_author_front())
+        fetcher = FakeFetcher()
+        service = make_service(tmp, browser, fetcher)
+        db = service.db
+
+        service.register_author(url)
+        before = db.get_author_by_sec_uid("MS4wLjABAAAA_new")
+        check("先建档：作品数 37", bool(before) and before["total_works"] == 37,
+              str(before and before["total_works"]))
+
+        # 主播又发了几条：主页 SSR 的计数涨到 40。
+        # payloads 里放一个作品，走了采集循环就会被下下来，正好用来证明没走。
+        browser.front_data = {"user": {"user": {
+            "nickname": "新主播", "sec_uid": "MS4wLjABAAAA_new", "aweme_count": 40}}}
+        browser.payloads = [payload([video_aweme("8001", "不该被下的作品")])]
+
+        service.check_authors()
+
+        after = db.get_author_by_sec_uid("MS4wLjABAAAA_new")
+        check("作品数刷到了当下 40", bool(after) and after["total_works"] == 40,
+              str(after and after["total_works"]))
+        check("日志说清涨了多少",
+              any("作品数 37 → 40" in line for line in service._logs),
+              str([line for line in service._logs if "作品数" in line]))
+        check("认出「有新作品」并发了结论通知",
+              any("有新作品" in line and "条待下载" in line for line in service._logs),
+              str([line for line in service._logs if "检测更新" in line]))
+        check("没滚动、没向接口要过作品数据",
+              not browser.listened and browser.scrolls == 0,
+              f"{browser.listened} / scrolls={browser.scrolls}")
+        check("一个文件都没下", not fetcher.jobs, str(fetcher.jobs))
+        check("不留任务历史（一个文件都没下的活不该进流水账）",
+              not db.get_task_runs(limit=5), str(db.get_task_runs(limit=5)))
+        service.close()
+        service.db.close()
+
+
+def test_check_authors_empty() -> None:
+    section("[17c] 检测更新：清单为空时给一句话，不是静悄悄什么都没发生")
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+        service = make_service(tmp, FakeBrowser(), FakeFetcher())
+
+        service.check_authors()
+
+        check("空清单也发通知（否则点完像没点上）",
+              any("清单是空的" in line for line in service._logs),
+              str(service._logs))
+        service.close()
+        service.db.close()
+
+
 def test_short_link_entry() -> None:
     section("[18] 两个入口都收短链：清单里只存长链，失败也标得起")
     with tempfile.TemporaryDirectory() as raw:
@@ -841,6 +898,8 @@ def main() -> int:
     test_run_summary()
     test_register_author()
     test_register_author_failure()
+    test_check_authors()
+    test_check_authors_empty()
     test_short_link_entry()
     return summary()
 

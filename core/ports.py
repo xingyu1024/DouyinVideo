@@ -48,6 +48,14 @@ class TaskContext(abc.ABC):
     def stats(self, **kwargs: Any) -> None:
         ...
 
+    # ---- 正式通知（不是日志）----
+    # 有些结论用户必须当场看到，而不是埋在日志里翻：「检测更新」跑完报出
+    # 哪几位主播有新作品就属于这种。刻意**不是** abstractmethod：终端与文件
+    # 两个适配器没有"弹通知"这个概念，退化成一行 log 就是它们该有的行为，
+    # 没必要为它们各写一份空实现。
+    def notice(self, title: str, body: str = "") -> None:
+        self.log(" ".join(part for part in (title, body) if part).strip(), "info")
+
     # ---- 交互 ----
     @abc.abstractmethod
     def ask(self, prompt: str) -> str:
@@ -156,6 +164,10 @@ class MulticastContext(TaskContext):
     def stats(self, **kwargs: Any) -> None:
         for ctx in self.contexts:
             ctx.stats(**kwargs)
+
+    def notice(self, title: str, body: str = "") -> None:
+        for ctx in self.contexts:
+            ctx.notice(title, body)
 
     def ask(self, prompt: str) -> str:
         for ctx in self.contexts:

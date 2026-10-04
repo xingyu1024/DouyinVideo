@@ -418,9 +418,16 @@ class ApiHandler(BaseHTTPRequestHandler):
         if path == "/api/resolve":
             return self._resolve_url(str(payload.get("url", "")))
         if path == "/api/tasks/cancel":
-            app.runner.cancel()
-            app.api_context.log("正在停止，等待当前步骤退出…", "warn")
-            return app.runner.status()
+            outcome = app.runner.cancel() or {}
+            dropped = int(outcome.get("dropped", 0) or 0)
+            app.api_context.log(
+                "正在停止，等待当前步骤退出…"
+                + (f"（排队中的 {dropped} 项也一并取消）" if dropped else ""),
+                "warn",
+            )
+            # dropped 要单独带回去：status() 里那个 queued 已经被清成 0 了，
+            # 界面拿不到它就说不出"还有一项排队也取消了"
+            return {**app.runner.status(), "dropped": dropped}
         if path == "/api/tasks/answer":
             key, text = payload.get("key", ""), payload.get("text", "")
             return {"ok": app.ask_channel.answer(key, text)}

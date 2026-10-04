@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from core.domain import AuthorInfo, TaskStats
 from core.errors import NoneDataError
@@ -91,31 +91,13 @@ class AuthorTasksMixin:
         target = self._resolve_url(url, "请输入主页链接（可直接粘贴整段分享文案）：")
         self.ctx.state("starting", f"加入主页清单：{target}")
         self.last_error = None
-        self.browser.ensure_ready()
-        self.browser.goto(target)
-        sleep(SETTLE_AFTER_GOTO)
-        self.browser.refresh_cookies()
-
-        data = self.browser.front_page_data() or {}
-        author = None if data.get("_error") else AuthorInfo.from_front_page(
-            data, fallback_sec_uid=extract_sec_uid(target))
-        if author is None:
-            self.last_error = data.get("_error") or "首页数据解析失败"
-            self._mark_author_error(target, self.last_error)
-            self.ctx.log(f"没能认出这位主播：{self.last_error}", "error")
-            self._finish(False, "加入主页清单")
-            return self.stats
-
-        known = bool(self.db.get_author_by_sec_uid(author.sec_uid))
-        record = self._sync_author(author, target)
-        self.last_author_record = record
+        record, known = self._read_author_page(target)
         if not record:
-            self.last_error = "主播信息不完整，未建档"
-            self.ctx.log(f"{self.last_error}（缺昵称或 sec_uid）", "error")
             self._finish(False, "加入主页清单")
             return self.stats
 
-        display = record.get("nickname") or author.safe_name
+        self.last_author_record = record
+        display = record.get("nickname") or record.get("folder_name") or "这位主播"
         works = int(record.get("total_works") or 0)
         if known:
             self.ctx.log(f"「{display}」已经在清单里，档案已更新；本次没有采集作品", "info")
@@ -130,6 +112,131 @@ class AuthorTasksMixin:
         self._current_run_id = None
         self._finish(True, "加入主页清单")
         return self.stats
+
+    # ---------- 检测更新：只看计数，不采集 ----------
+
+    def check_authors(self) -> TaskStats:
+        """检测主页清单里的主播有没有新作品：逐个开页面读计数，不采集、不下载。
+
+        它真正刷新的只有 `author.total_works`（抖音主页 SSR 给的 aweme_count）。
+        清单里存的那个数是上一次采集/建档时记下的，可能早就过期了 —— 这正是
+        要单独刷它一次的原因；「有没有更新」就是把这次的数与存着的数比出来。
+
+        与「加入主页清单」同一条道理，**不留任务历史**：一个文件都没下，
+        记进流水账只有满屏的 0（见 D44）。结束时发一条正式通知，因为
+        "哪几位有新作品"是用户点这个按钮唯一想要的结果，埋进日志等于没说。
+        """
+        self.apply_settings()
+        rows = self.db.get_authors()
+        if not rows:
+            self.ctx.log("主页清单为空，先去主页采集一个主播", "warn")
+            self.ctx.notice("检测更新", "主页清单是空的，先加一位主播再来检查")
+            return self.stats
+
+        targets = []
+        for row in rows:
+            url = row["canonical_url"] or row["homepage_url"]
+            if not url:
+                self.ctx.log(f"跳过「{row['nickname']}」：档案里没有主页链接", "warn")
+                continue
+            targets.append((row, url))
+        if not targets:
+            self.ctx.log("主页清单里没有可检查的地址", "warn")
+            self.ctx.notice("检测更新", "清单里没有可检查的主页链接")
+            return self.stats
+
+        total = len(targets)
+        self.ctx.state("collecting", f"检测更新：共 {total} 位主播")
+        self.ctx.log(f"检查主页清单，共 {total} 位主播（只看作品数，不下载）", "info")
+        grown: List[Tuple[str, int, int]] = []   # 昵称 / 之前 / 现在
+        behind: List[Tuple[str, int]] = []       # 昵称 / 还没下的条数
+        missed = 0
+        for index, (row, url) in enumerate(targets, start=1):
+            if self.token.is_cancelled():
+                self.ctx.log("已停止，剩余主播未继续检查", "warn")
+                break
+            self.ctx.progress(index, total, "主播")
+            name = row["nickname"] or url
+            self.ctx.log(f"[{index}/{total}] 检查 {name}", "info")
+            try:
+                record, _ = self._read_author_page(url)
+            except Exception as exc:  # noqa: BLE001 - 单个主播失败不影响整批
+                missed += 1
+                self.ctx.log(f"检查「{name}」出错：{exc}", "error")
+                continue
+            if not record:
+                missed += 1
+                continue
+            before = int(row["total_works"] or 0)
+            after = int(record.get("total_works") or 0)
+            display = record.get("nickname") or name
+            if after > before:
+                grown.append((display, before, after))
+                self.ctx.log(
+                    f"  作品数 {before} → {after}，新增 {after - before} 条", "info")
+            else:
+                self.ctx.log(f"  作品数仍是 {after} 条，没有新增", "info")
+            gap = max(0, after - int(record.get("downloaded_count") or 0))
+            if gap:
+                behind.append((display, gap))
+
+        self._finish(True, "检测更新")
+        self._report_check(grown, behind, missed, total)
+        return self.stats
+
+    def _read_author_page(self, url: str) -> Tuple[Optional[Dict[str, Any]], bool]:
+        """开一次主页、读 SSR、同步档案。返回 (档案行, **建档前**是否已在清单里)。
+
+        认不出身份时返回 (None, False)，错误写进 `self.last_error`，不往外抛 ——
+        「检测更新」要对着清单里的每一位各走一遍，一位失败不能掀掉整批。
+
+        第二个返回值是给「加入主页清单」用的：它得知道这次是"新加入"还是
+        "档案已更新"，而这件事只能在 `_sync_author` 落库**之前**问。
+        两处共用这一段，是因为认身份的规则一旦分叉，同一个链接经两个入口
+        进清单会长出两种结果（D44 就是被这个坑过一次）。
+        """
+        self.browser.ensure_ready()
+        self.browser.goto(url)
+        sleep(SETTLE_AFTER_GOTO)
+        self.browser.refresh_cookies()
+        data = self.browser.front_page_data() or {}
+        author = None if data.get("_error") else AuthorInfo.from_front_page(
+            data, fallback_sec_uid=extract_sec_uid(url))
+        if author is None:
+            self.last_error = data.get("_error") or "首页数据解析失败"
+            self._mark_author_error(url, self.last_error)
+            self.ctx.log(f"没能认出这位主播：{self.last_error}", "error")
+            return None, False
+        known = bool(self.db.get_author_by_sec_uid(author.sec_uid))
+        record = self._sync_author(author, url)
+        if not record:
+            self.last_error = "主播信息不完整，未建档"
+            self.ctx.log(f"{self.last_error}（缺昵称或 sec_uid）", "error")
+            return None, False
+        return record, known
+
+    def _report_check(
+        self,
+        grown: List[Tuple[str, int, int]],
+        behind: List[Tuple[str, int]],
+        missed: int,
+        total: int,
+    ) -> None:
+        """把结论说成一句人话：用户要的是"谁有更新"，不是一串数字。"""
+        if grown:
+            head = "、".join(name for name, _, _ in grown[:3])
+            if len(grown) > 3:
+                head += f" 等 {len(grown)} 位"
+            body = f"{head} 有新作品"
+        elif behind:
+            body = "作品数没有变化，但清单里还有没下完的作品"
+        else:
+            body = "全部对得上，没有新作品"
+        if behind:
+            body += f"；共 {sum(gap for _, gap in behind)} 条待下载"
+        if missed:
+            body += f"；{missed}/{total} 位没检查成功（原因见日志）"
+        self.ctx.notice("检测更新", body)
 
     # ---------- 通用作者任务 ----------
 
