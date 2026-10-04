@@ -51,6 +51,7 @@ export {
   browser,
   activeSlots,
   tasksRunning,
+  authorQueueProgress,
   batchRow,
   taskbarHidden,
   taskbarTall,

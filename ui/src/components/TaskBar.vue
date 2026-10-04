@@ -17,7 +17,9 @@
 import { computed } from "vue";
 import { NButton, NProgress } from "naive-ui";
 import AppIcon from "./AppIcon.vue";
-import { batchRow, cancelTask, fmt, progressOnly, task, taskbarTall } from "../api";
+import {
+  authorQueueProgress, batchRow, cancelTask, fmt, progressOnly, task, taskbarTall,
+} from "../api";
 
 const emit = defineEmits(["detail"]);
 
@@ -41,9 +43,24 @@ const stepIndeterminate = computed(() => (task.step.total || 0) === 0);
 const batchPercent = computed(() => percentOf(task.progress));
 const batchLabel = computed(() => labelOf(task.progress));
 
+/*
+ * 主页清单里连续点「采集这一位」时，内核会把它们逐个排进待跑队列。
+ * 这里单独画队列消化进度：done 只表示"已经轮到"，不是这一位已经采完；
+ * 当前这一位的真实下载进度仍由上面的整批/步骤两根条负责。
+ */
+const authorQueueHint = computed(() => {
+  const { total, done } = authorQueueProgress.value;
+  return `本批共 ${total} 位，已轮到 ${done} 位`;
+});
+
+/* 单主播队列已有专用进度，通用角标只统计其余任务，避免同一批显示两遍。 */
+const otherQueued = computed(
+  () => task.queued.filter((item) => item.name !== "home")
+);
+
 /** 排队项的悬停说明：角标只写得下"几项"，具体是哪些挂在 title 上。 */
 const queuedHint = computed(
-  () => "排队等待：" + task.queued.map((item) => item.label).join("、")
+  () => "排队等待：" + otherQueued.value.map((item) => item.label).join("、")
 );
 
 /* 画哪几根：
@@ -91,14 +108,31 @@ const showStep = computed(() => !progressOnly.value);
     </template>
     <span class="mono t-aux t-dim">{{ fmt.fmtDuration(task.elapsed) }}</span>
 
+    <span
+      v-if="authorQueueProgress.total"
+      class="author-queue"
+      data-test="taskbar-author-queue"
+      :title="authorQueueHint"
+    >
+      <AppIcon name="list" :size="12" />
+      <span>待采集 {{ authorQueueProgress.pending }} 位</span>
+      <span class="author-queue-track">
+        <n-progress
+          type="line" :percentage="authorQueueProgress.percent"
+          :show-indicator="false" :height="4" :border-radius="2"
+        />
+      </span>
+      <span class="mono">{{ authorQueueProgress.done }}/{{ authorQueueProgress.total }}</span>
+    </span>
+
     <!-- 排队项：加入清单 / 检测更新 / 单个主播采集忙时会排进队列。
          没有这个角标，用户点完只会看到"没反应"，然后怀疑是不是没点上。 -->
     <span
-      v-if="task.queued.length" class="queued" data-test="taskbar-queued"
+      v-if="otherQueued.length" class="queued" data-test="taskbar-queued"
       :title="queuedHint"
     >
       <AppIcon name="time" :size="12" />
-      排队 {{ task.queued.length }}
+      排队 {{ otherQueued.length }}
     </span>
 
     <n-button quaternary size="tiny" @click="emit('detail')">详情</n-button>
@@ -152,5 +186,22 @@ const showStep = computed(() => !progressOnly.value);
   line-height: var(--lh-note);
   color: var(--text-2);
   cursor: default;
+}
+
+/* 主播队列：文字给"还剩几位"，短条给队列消化比例，比例到 100% 表示
+   本批已全部轮到，不代表最后一位已经下载完。 */
+.author-queue {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--fs-note);
+  line-height: var(--lh-note);
+  color: var(--text-2);
+  cursor: default;
+}
+.author-queue-track {
+  width: 64px;
+  flex: none;
 }
 </style>

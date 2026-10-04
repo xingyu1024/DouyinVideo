@@ -63,6 +63,9 @@ def scenario_task_and_events(client: Client, app: ApiApp) -> None:
     check("排队事件带主播标签（队列角标能分辨哪一位）",
           any(e.get("label") == "采集 二号主播" for e in queued_events),
           str(queued_events[-2:])[:200])
+    check("排队事件带 name=home（界面据此累计本批主播进度）",
+          any(e.get("name") == "home" for e in queued_events),
+          str(queued_events[-2:])[:200])
 
     thread.join(timeout=15)
     kinds = [e.get("kind") for e in received]
