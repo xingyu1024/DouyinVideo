@@ -222,9 +222,32 @@ const runColumns = [
 /* 列宽合计要容得下默认窗口（1320×880 的可视区约 1060）：一超，右侧固定列就会
    盖住「下载时间」的尾巴，鼠标悬浮时那列文字还会从半透明的固定列底下透出来。
    宽度按实测内容定：时间列 134、分辨率 64、大小 43、主播 70，余量给标题换行。 */
+
+/**
+ * 「有就写、没有就是一条破折号」的格子（分辨率 / 发布时间 / 下载时间）。
+ * 占位统一压到最暗一档：以前它跟真值同一档灰，一整列「—」比旁边真有的内容还亮，
+ * 十行看下来满屏都是破折号（2026-10-04 记录页截图）。
+ */
+function renderFaint(value) {
+  const text = String(value ?? "").trim();
+  return h(
+    "span",
+    { class: text ? "mono t-aux t-mute" : "mono t-aux t-dim" },
+    text || "—"
+  );
+}
+
 const recordColumns = [
   { title: "标题", key: "title", minWidth: 180, ellipsis: { tooltip: true } },
-  { title: "主播", key: "author_name", width: 112, ellipsis: { tooltip: true } },
+  {
+    title: "主播", key: "author_name", width: 112,
+    ellipsis: { tooltip: true },
+    // 按一次任务筛完常常只剩一位主播，十行同名是常态；它再跟标题一样亮，
+    // 整张表就成了同一句话重复十遍。降到编号/时间那档次级字号（12px + --text-2）：
+    // 信息还在，只是不再跟标题抢。ellipsis 仍是对象形式，naive 会把这段渲染
+    // 包进它自己的 Ellipsis 组件，截断与 tooltip 都不受影响。
+    render: (row) => h("span", { class: "t-aux t-mute" }, row.author_name || "—"),
+  },
   {
     title: "类型", key: "media_type", width: 64,
     render: (row) => mediaLabel(row, "—"),
@@ -236,16 +259,15 @@ const recordColumns = [
   },
   {
     title: "分辨率", key: "width", width: 96, align: "right",
-    render: (row) => h("span", { class: "mono t-aux" },
-      row.width && row.height ? `${row.width}×${row.height}` : "—"),
+    render: (row) => renderFaint(row.width && row.height ? `${row.width}×${row.height}` : ""),
   },
   {
     title: "发布时间", key: "published_at", width: 160,
-    render: (row) => h("span", { class: "mono t-aux t-mute" }, row.published_at || "—"),
+    render: (row) => renderFaint(row.published_at),
   },
   {
     title: "下载时间", key: "downloaded_at", width: 160,
-    render: (row) => h("span", { class: "mono t-aux t-mute" }, row.downloaded_at || "—"),
+    render: (row) => renderFaint(row.downloaded_at),
   },
   {
     title: "操作", key: "actions", width: 104, align: "right", fixed: "right",
@@ -314,19 +336,21 @@ onMounted(() => {
           </n-data-table>
         </div>
         <div class="table-foot">
-          <n-button
-            v-if="data.runs.count" quaternary size="small" @click="askClearRuns"
-            data-test="runs-clear"
-          >
-            <template #icon><AppIcon name="delete" :size="14" /></template>
-            清空任务历史
-          </n-button>
-          <span v-else class="t-aux t-dim">还没有任务记录</span>
-          <Pager
-            v-if="data.runs.pages > 1"
-            :page="data.runs.page" :pages="data.runs.pages" :count="data.runs.count"
-            @change="onRunsPage"
-          />
+          <span v-if="!data.runs.count" class="t-aux t-dim">还没有任务记录</span>
+          <div class="foot-ops">
+            <n-button
+              v-if="data.runs.count" quaternary size="small" @click="askClearRuns"
+              data-test="runs-clear"
+            >
+              <template #icon><AppIcon name="delete" :size="14" /></template>
+              清空任务历史
+            </n-button>
+            <Pager
+              v-if="data.runs.pages > 1"
+              :page="data.runs.page" :pages="data.runs.pages" :count="data.runs.count"
+              @change="onRunsPage"
+            />
+          </div>
         </div>
       </n-tab-pane>
 
@@ -354,19 +378,21 @@ onMounted(() => {
           </n-data-table>
         </div>
         <div class="table-foot">
-          <n-button
-            v-if="data.records.count" quaternary size="small" @click="askClearRecords"
-            data-test="records-clear"
-          >
-            <template #icon><AppIcon name="delete" :size="14" /></template>
-            清空下载记录
-          </n-button>
-          <span v-else class="t-aux t-dim">还没有作品记录</span>
-          <Pager
-            v-if="data.records.pages > 1"
-            :page="data.records.page" :pages="data.records.pages"
-            :count="data.records.count" @change="onRecordsPage"
-          />
+          <span v-if="!data.records.count" class="t-aux t-dim">还没有作品记录</span>
+          <div class="foot-ops">
+            <n-button
+              v-if="data.records.count" quaternary size="small" @click="askClearRecords"
+              data-test="records-clear"
+            >
+              <template #icon><AppIcon name="delete" :size="14" /></template>
+              清空下载记录
+            </n-button>
+            <Pager
+              v-if="data.records.pages > 1"
+              :page="data.records.page" :pages="data.records.pages"
+              :count="data.records.count" @change="onRecordsPage"
+            />
+          </div>
         </div>
       </n-tab-pane>
     </n-tabs>
@@ -458,6 +484,8 @@ onMounted(() => {
   flex: 1;
   min-height: 0;
 }
+/* 表尾：左边只在空表时留一句说明，右边是「清空 + 分页」一组。
+   以前清空按钮单占左下角、分页器在最右，中间隔着整个页宽，两件事看着不认识。 */
 .table-foot {
   display: flex;
   flex-wrap: wrap;
@@ -466,6 +494,12 @@ onMounted(() => {
   gap: var(--sp-sm);
   padding-top: var(--sp-sm);
   flex: none;
+}
+.foot-ops {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-sm);
+  margin-left: auto;
 }
 
 /* 窄窗：头部与表尾改成上下堆叠，按钮不会被挤出屏幕 */
@@ -477,6 +511,11 @@ onMounted(() => {
   .table-foot {
     align-items: flex-start;
     flex-direction: column;
+  }
+  /* 堆叠后不再往右顶，否则一组按钮会孤零零贴着右边缘 */
+  .foot-ops {
+    margin-left: 0;
+    flex-wrap: wrap;
   }
 }
 </style>

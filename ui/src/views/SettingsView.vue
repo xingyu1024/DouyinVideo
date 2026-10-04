@@ -445,7 +445,7 @@ onUnmounted(() => {
         />
       </aside>
 
-      <section class="panel">
+      <section class="panel" :class="{ compact: active !== 'diagnostics' }">
         <div class="panel-head">
           <span class="t-h3">{{ heading }}</span>
           <div class="head-ops">
@@ -671,6 +671,9 @@ onUnmounted(() => {
 .side {
   width: 168px;
   flex: none;
+  /* 分类卡也跟内容走：整窗高时它下半截是一大块空卡片，
+     右侧面板改了之后两张卡的底边就再也对不上（见 .panel.compact）。 */
+  align-self: flex-start;
   padding: var(--sp-xs) 0;
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
@@ -695,6 +698,19 @@ onUnmounted(() => {
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
   background: var(--bg-surface);
+}
+/*
+  设置分组的内容常常很少（「外观」只有一项、6 个开关的分组也就四百来像素），
+  面板一律通高的话，卡片下半截就是一整块空底（2026-10-04 的
+  docs/images/ui-settings-light.png：一整屏白卡片里躺着一条下拉）。
+  所以除「数据与诊断」外面板都改成跟着内容走。
+  max-height:100% 是安全绳：分组内容超过窗口时仍然按窗口封顶，
+  多出来的部分照旧由 .panel-body 自己滚，不会退回"整页滚动顶破边框"那版。
+  「数据与诊断」必须留着通高 —— 日志区靠 flex:1 吃剩余空间。
+*/
+.panel.compact {
+  align-self: flex-start;
+  max-height: 100%;
 }
 /* 内容区自己滚：标题与保存按钮固定，下面多长都不顶破面板 */
 .panel-body {

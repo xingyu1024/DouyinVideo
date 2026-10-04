@@ -185,7 +185,7 @@ onBeforeUnmount(() => clearTimeout(timer));
 
       <div class="input-row">
         <n-input
-          v-model:value="url" size="large" clearable
+          v-model:value="url" size="large" clearable class="url-input"
           placeholder="粘贴作品或主播主页链接，也可以直接粘整段分享文案"
           data-test="home-url"
           @input="onInput"
@@ -301,6 +301,17 @@ onBeforeUnmount(() => clearTimeout(timer));
   display: flex;
   gap: var(--sp-sm);
   flex-wrap: wrap;
+}
+/*
+  输入框吃满剩余宽度，主按钮跟在同一行 —— 注释里那句「像搜索框那样的位置」
+  说的是这种长相。不能靠默认值：Naive 的 n-input 是 width:100%，在
+  flex-wrap 容器里换行是按各元素的假设宽度算的，它一个人就等于整行，
+  按钮必然被挤到第二行左对齐（2026-10-04 的 docs/images/ui-home.png 就是这样）。
+  改成按 240px 起算再伸缩：够宽就同排，窗口窄到放不下时仍旧换行。
+*/
+.url-input {
+  flex: 1 1 240px;
+  min-width: 0;
 }
 .recognized,
 .failure {
