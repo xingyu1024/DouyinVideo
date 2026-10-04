@@ -233,6 +233,9 @@ class TaskRunner:
     与单个主播的「采集」）：忙的时候不拒绝，而是排进 `_pending`，等当前任务
     收尾再自动开跑；排队时立刻广播一条 `task phase=queued`，界面会显示
     "排队 N 项"与具体标签，所以不会是"点了没反应"。
+    单个主播的 `home` 还会把"正在跑 + 待跑"的主播当作同一批，继续走现有的
+    `progress` 通道发「主播 x / y」；`dedupe_key` 命中运行中或待跑项时直接
+    返回 duplicate，不再追加队列。
     整批类下载任务（`authors` / `batch` 等）仍然忙则拒绝：它们本身就是长批次，
     再叠一条长队列没有意义，也掩盖了用户实际想跑的是哪一批。
     """
@@ -253,8 +256,12 @@ class TaskRunner:
         self._task_id = ""
         self._label = ""
         self._started_at = 0.0
-        # 待跑队列。只在 _lock 里动，元素是 (task_id, name, label, func)。
-        self._pending: Deque[Tuple[str, str, str, Callable[[], Any]]] = deque()
+        self._active_name = ""
+        self._active_key = ""
+        self._home_total = 0
+        self._home_done = 0
+        # 待跑队列。只在 _lock 里动，元素是 (task_id, name, label, func, dedupe_key)。
+        self._pending: Deque[Tuple[str, str, str, Callable[[], Any], str]] = deque()
 
     @property
     def busy(self) -> bool:
@@ -283,22 +290,66 @@ class TaskRunner:
         label: str,
         func: Callable[[], Any],
         queue: bool = False,
+        dedupe_key: str = "",
     ) -> Dict[str, Any]:
         task_id = uuid.uuid4().hex[:12]
+        key = (dedupe_key or "").strip()
         with self._lock:
             if self.busy:
+                if key:
+                    if self._active_key == key:
+                        return {
+                            "ok": True,
+                            "task_id": self._task_id,
+                            "label": self._label,
+                            "duplicate": True,
+                            "running": True,
+                            "queued": False,
+                        }
+                    for pending_id, _name, pending_label, _func, pending_key in self._pending:
+                        if pending_key == key:
+                            return {
+                                "ok": True,
+                                "task_id": pending_id,
+                                "label": pending_label,
+                                "duplicate": True,
+                                "running": False,
+                                "queued": True,
+                            }
                 if not queue:
                     return {"ok": False, "error": "已有任务在运行，请先停止或等待完成"}
-                self._pending.append((task_id, name, label, func))
+                if name == "home":
+                    self._home_total += 1
+                self._pending.append((task_id, name, label, func, key))
                 self.bus.publish("task", phase="queued", task_id=task_id,
                                  name=name, label=label,
                                  pending=len(self._pending))
+                if name == "home":
+                    self._publish_home_progress_locked()
                 return {"ok": True, "task_id": task_id, "label": label, "queued": True}
-            self._start_locked(task_id, name, label, func)
+            if name == "home":
+                self._home_total += 1
+            self._start_locked(task_id, name, label, func, key)
         return {"ok": True, "task_id": task_id, "label": label}
 
+    def _publish_home_progress_locked(self) -> None:
+        """发布当前主播批次的整批进度。调用方必须已经持有 self._lock。"""
+        if self._active_name != "home" or self._home_total <= 1:
+            return
+        self.bus.publish(
+            "progress",
+            completed=min(self._home_done, self._home_total),
+            total=self._home_total,
+            message="主播",
+        )
+
     def _start_locked(
-        self, task_id: str, name: str, label: str, func: Callable[[], Any]
+        self,
+        task_id: str,
+        name: str,
+        label: str,
+        func: Callable[[], Any],
+        dedupe_key: str = "",
     ) -> None:
         """把一件事推到工作线程上。**调用方必须已经持有 self._lock。**"""
         # 必须写 `is not None`：CancellationToken.__bool__ 是"**没**取消才为真"，
@@ -310,9 +361,15 @@ class TaskRunner:
         self._task_id = task_id
         self._label = label
         self._started_at = time.time()
-        self._future = self._executor.submit(self._run, task_id, name, label, func)
+        self._active_name = name
+        self._active_key = dedupe_key
+        if name == "home":
+            self._home_done += 1
+        self._future = self._executor.submit(
+            self._run, task_id, name, label, func, dedupe_key
+        )
 
-    def _drain(self) -> None:
+    def _drain(self, finished_name: str = "", finished_key: str = "") -> None:
         """当前任务收尾后接着跑排队里的下一件。
 
         这里**不能**判 self.busy：本函数是在上一件事的 _run 里被调用的，
@@ -321,14 +378,34 @@ class TaskRunner:
         返回了才轮得到。
         """
         with self._lock:
+            if self._active_name == finished_name and self._active_key == finished_key:
+                self._active_name = ""
+                self._active_key = ""
             if not self._pending:
+                self._home_total = 0
+                self._home_done = 0
                 return
-            task_id, name, label, func = self._pending.popleft()
-            self._start_locked(task_id, name, label, func)
+            if not any(item[1] == "home" for item in self._pending):
+                self._home_total = 0
+                self._home_done = 0
+            task_id, name, label, func, dedupe_key = self._pending.popleft()
+            self._start_locked(task_id, name, label, func, dedupe_key)
 
-    def _run(self, task_id: str, name: str, label: str, func: Callable[[], Any]) -> None:
+    def _run(
+        self,
+        task_id: str,
+        name: str,
+        label: str,
+        func: Callable[[], Any],
+        dedupe_key: str = "",
+    ) -> None:
         self.bus.publish("task", phase="begin", task_id=task_id,
                          name=name, label=label)
+        if name == "home":
+            # begin 会先把界面上的 progress 清零；批次进度必须在它之后发，
+            # 否则排队到第二位时会看到刚亮起的「主播 1 / 2」又被清掉。
+            with self._lock:
+                self._publish_home_progress_locked()
         try:
             outcome = func()
             error = getattr(outcome, "failed", None)
@@ -339,7 +416,7 @@ class TaskRunner:
                              name=name, label=label, ok=False, error=str(exc))
         finally:
             self.bus.publish("state", state="idle", detail="空闲")
-            self._drain()
+            self._drain(name, dedupe_key)
 
     def cancel(self) -> Dict[str, Any]:
         """停止当前任务，并且**把排队里的一并清掉**。
@@ -351,7 +428,14 @@ class TaskRunner:
         dropped = 0
         with self._lock:
             dropped = len(self._pending)
+            dropped_home = sum(1 for item in self._pending if item[1] == "home")
             self._pending.clear()
+            # 批次总数把“正在跑 + 待跑”算在一起。取消只清待跑项，数字也得跟着退，
+            # 否则停在当前主播时再排一位，进度会凭空多出已被取消的主播。
+            self._home_total = max(self._home_done, self._home_total - dropped_home)
+            if self._active_name != "home":
+                self._home_total = 0
+                self._home_done = 0
         # 同样得写 `is not None`：`if self.token:` 在"已经取消过"时判为假，
         # 连按两次停止就会得到 ok:False，界面于是弹一句"没能停止"的假警报。
         if self.token is not None:

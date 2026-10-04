@@ -73,11 +73,19 @@ def scenario_author_collect_queue() -> None:
           "采集 ${row.nickname" in AUTHOR_LIST_VUE)
 
 
-def scenario_author_queue_progress() -> None:
-    """排队主播要有本批进度，且不能把旧批次或通用队列算重。"""
-    section("[4] 主页清单：待采集主播批次进度")
-    check("task.js 定义本批主播队列计数",
-          bool(re.search(r"authorQueue:\s*\{\s*total:\s*0,\s*done:\s*0\s*\}", TASK_JS)))
+def scenario_home_queue_reuses_batch_progress() -> None:
+    """排队主播复用任务条已有的整批进度，不再维护第二套右侧计数。"""
+    section("[4] 主页清单：排队主播复用整批进度")
+    check("task.js 不再维护独立的 authorQueue",
+          "authorQueue" not in TASK_JS)
+    check("api.js 不再导出 authorQueueProgress",
+          "authorQueueProgress" not in API_JS)
+    check("TaskBar 不再渲染待采集专用块",
+          "taskbar-author-queue" not in TASK_BAR_VUE
+          and "待采集" not in TASK_BAR_VUE)
+    check("TaskBar 继续复用标准整批进度锚点",
+          'data-test="taskbar-batch"' in TASK_BAR_VUE
+          and "batchRow" in TASK_BAR_VUE)
     check("queued 事件保存任务 name",
           "name: payload.name" in TASK_JS)
     check("queued 事件按 task_id 去重，避免 SSE 重放重复计数",
@@ -85,36 +93,19 @@ def scenario_author_queue_progress() -> None:
               r"!task\.queued\.some\(\(queued\) => queued\.task_id === item\.task_id\)",
               TASK_JS,
           )))
-    check("只有 home 任务累加待采集总数",
-          'if (item.name === "home")' in TASK_JS
-          and "task.authorQueue.total += 1" in TASK_JS)
-    check("home begin 时推进已轮到数量",
-          bool(re.search(r'if \(queued\?\.name === "home"\)[\s\S]{0,180}'
-                         r"authorQueue\.done", TASK_JS)))
-    check("上一批完成后，新任务不会带旧批次计数",
-          bool(re.search(r"authorQueue\.done >= task\.authorQueue\.total"
-                         r"[\s\S]{0,220}authorQueue\.total = 0",
-                         TASK_JS)))
-    check("取消任务时清零本批主播队列",
-          bool(re.search(r"export async function cancelTask\(\)[\s\S]{0,900}?"
-                         r"task\.authorQueue\.total = 0", TASK_JS)))
-    check("authorQueueProgress 派生 pending 与 percent",
-          bool(re.search(r"export const authorQueueProgress = computed"
-                         r"[\s\S]{0,500}?pending[\s\S]{0,300}?percent", TASK_JS)))
-    check("api.js 导出 authorQueueProgress", "authorQueueProgress" in API_JS)
-    check("TaskBar 引入 authorQueueProgress",
-          "authorQueueProgress" in TASK_BAR_VUE)
-    check("TaskBar 用 total 判定主播队列，最后一位开始时不会消失",
-          bool(re.search(r'v-if="authorQueueProgress\.total"', TASK_BAR_VUE)))
-    check("TaskBar 显示待采集数量与短进度条",
-          "待采集" in TASK_BAR_VUE
-          and bool(re.search(r'class="author-queue-track"', TASK_BAR_VUE))
-          and ":percentage=\"authorQueueProgress.percent\"" in TASK_BAR_VUE)
-    check("TaskBar 有主播队列测试锚点",
-          'data-test="taskbar-author-queue"' in TASK_BAR_VUE)
-    check("通用排队角标只统计非 home 任务",
-          bool(re.search(r'item\.name !== "home"', TASK_BAR_VUE))
-          and "排队 {{ otherQueued.length }}" in TASK_BAR_VUE)
+    check("startTask 遇到 duplicate 只提示、不启动也不排队",
+          bool(re.search(
+              r"if \(result\.duplicate\) \{[\s\S]{0,220}?"
+              r"return result;[\s\S]{0,80}?\}\s*"
+              r"if \(result\.queued\)",
+              TASK_JS,
+          )))
+    check("当前跑 home 时通用角标不重复列 home",
+          bool(re.search(
+              r'item\.name === "home" && task\.mode === "home"',
+              TASK_BAR_VUE,
+          ))
+          and "visibleQueued.length" in TASK_BAR_VUE)
 
 
 if __name__ == "__main__":
@@ -124,5 +115,5 @@ if __name__ == "__main__":
     scenario_reconnect_guard()
     scenario_log_buffer()
     scenario_author_collect_queue()
-    scenario_author_queue_progress()
+    scenario_home_queue_reuses_batch_progress()
     finish()

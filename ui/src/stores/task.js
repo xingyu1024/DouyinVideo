@@ -66,14 +66,6 @@ export const task = reactive({
    * 界面必须把它显示出来 —— 排队最难受的就是"点完半天没反应"。
    */
   queued: [],
-  /**
-   * 本批排队采集的主播进度：total 是已排入队列的 home 任务数，
-   * done 是其中已经从等待转为执行的任务数。
-   *
-   * 单独记这一份，是因为轮到某一位开跑时它会被从 queued 里摘掉；
-   * 只看 queued.length 的话，进度条会在最后一位启动时突然消失。
-   */
-  authorQueue: { total: 0, done: 0 },
 });
 
 /**
@@ -267,31 +259,10 @@ function handleEvent(kind, payload) {
       };
       if (!task.queued.some((queued) => queued.task_id === item.task_id)) {
         task.queued.push(item);
-        if (item.name === "home") {
-          // 上一批已经全部转入执行后，新排入的主播开启下一批计数。
-          if (task.authorQueue.total > 0
-              && task.authorQueue.done >= task.authorQueue.total) {
-            task.authorQueue.total = 0;
-            task.authorQueue.done = 0;
-          }
-          task.authorQueue.total += 1;
-        }
       }
       return;
     }
     if (payload.phase === "begin") {
-      const queued = task.queued.find((item) => item.task_id === payload.task_id);
-      if (queued?.name === "home") {
-        task.authorQueue.done = Math.min(
-          task.authorQueue.total, task.authorQueue.done + 1
-        );
-      } else if (task.authorQueue.total > 0
-                 && task.authorQueue.done >= task.authorQueue.total) {
-        // 上一批已经全部轮到；下一件若是直接启动的新任务，不能把上一批
-        // 100% 的队列角标带过去。
-        task.authorQueue.total = 0;
-        task.authorQueue.done = 0;
-      }
       startedAt = Date.now();
       task.running = true;
       task.label = payload.label || task.label;
@@ -366,6 +337,10 @@ export async function startTask(mode, url = "", label = "") {
     notify(false, "无法启动", result.error || "");
     return result;
   }
+  if (result.duplicate) {
+    notify(true, "已在队列中", "同一位主播正在采集或等待采集，不会重复加入");
+    return result;
+  }
   if (result.queued) {
     // 排队：当前任务还在跑。这里**绝不能**把界面推进"运行中"——
     // task.mode 一改就把正在跑的那个任务顶掉了（mode=author 更是会把整条
@@ -392,8 +367,6 @@ export async function cancelTask() {
     // 排队的一并清掉（内核侧已经清了），界面这边也得跟着清，
     // 否则那枚"排队 1 项"的角标会一直挂到下次刷新
     task.queued = [];
-    task.authorQueue.total = 0;
-    task.authorQueue.done = 0;
     notify(true, "正在停止",
            "等当前这一步走完就会退出"
            + (dropped ? `；排队中的 ${dropped} 项也一并取消` : ""));
@@ -524,25 +497,6 @@ export const activeSlots = computed(() =>
 );
 
 export const tasksRunning = computed(() => task.running);
-
-/**
- * 单主播队列的展示口径。
- *
- * percent 按"已经轮到几位 / 本批排了几位"计算；当最后一位主播刚开始跑时就是
- * 100%，所以它描述的是**队列消化进度**，不是这位主播自己的下载进度。
- * pending 单独算给文案用，用户最关心的是还剩几位的没人开始。
- */
-export const authorQueueProgress = computed(() => {
-  const total = Math.max(0, Number(task.authorQueue.total) || 0);
-  const done = Math.min(total, Math.max(0, Number(task.authorQueue.done) || 0));
-  const pending = Math.max(0, total - done);
-  return {
-    total,
-    done,
-    pending,
-    percent: total > 0 ? Math.round((done / total) * 100) : 0,
-  };
-});
 
 /**
  * 任务条要不要画"整批"那一根。

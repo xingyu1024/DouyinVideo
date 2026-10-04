@@ -49,6 +49,18 @@ def scenario_task_and_events(client: Client, app: ApiApp) -> None:
     task_id = data.get("task_id")
     check("返回了 task_id", bool(task_id), str(data))
 
+    status, duplicate = client.request(
+        "POST", "/api/tasks", {"mode": "home", "url": "https://x/1"}
+    )
+    check("同一主播运行中再次提交返回 duplicate",
+          status == 200 and duplicate.get("ok") is True
+          and duplicate.get("duplicate") is True
+          and duplicate.get("running") is True,
+          str(duplicate)[:160])
+    check("重复提交没有新增待跑项",
+          app.runner.status().get("queued") == 0,
+          str(app.runner.status()))
+
     status, data = client.request(
         "POST", "/api/tasks",
         {"mode": "home", "url": "https://x/2", "label": "采集 二号主播"},
@@ -63,9 +75,18 @@ def scenario_task_and_events(client: Client, app: ApiApp) -> None:
     check("排队事件带主播标签（队列角标能分辨哪一位）",
           any(e.get("label") == "采集 二号主播" for e in queued_events),
           str(queued_events[-2:])[:200])
-    check("排队事件带 name=home（界面据此累计本批主播进度）",
+    check("排队事件带 name=home（界面据此识别排队主播）",
           any(e.get("name") == "home" for e in queued_events),
           str(queued_events[-2:])[:200])
+    batch_progress = [
+        e for e in app.bus.recent()
+        if e.get("kind") == "progress" and e.get("message") == "主播"
+    ]
+    check("排队后沿标准 progress 通道发布主播批次",
+          bool(batch_progress)
+          and batch_progress[-1].get("completed") == 1
+          and batch_progress[-1].get("total") == 2,
+          str(batch_progress[-2:])[:200])
 
     thread.join(timeout=15)
     kinds = [e.get("kind") for e in received]
@@ -182,6 +203,150 @@ def scenario_task_queue() -> None:
         runner.submit("author", "停止之后再加一位", lambda: work("D"))
         check("新任务启动时复位了取消令牌（否则它一上来就看见「已取消」）",
               not token.is_cancelled())
+    finally:
+        gate.set()
+        executor.shutdown(wait=True)
+
+
+def scenario_home_queue_batch_and_dedupe() -> None:
+    """排队主播沿标准 progress 通道共享批次，并按主播键拦截重复提交。"""
+    section("【5c】主播队列：复用批次进度并按主播去重")
+    bus = EventBroadcaster()
+    token = CancellationToken()
+    executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="home-queue-test")
+    runner = TaskRunner(bus, cancel_token=token, executor=executor)
+
+    seen: list = []
+    original = bus.publish
+
+    def spy(kind, **payload):
+        seen.append((kind, payload))
+        return original(kind, **payload)
+
+    bus.publish = spy
+
+    done: list = []
+    gate = threading.Event()
+
+    def work(name: str, own_gate: threading.Event | None = None) -> None:
+        (own_gate or gate).wait(6)
+        done.append(name)
+
+    try:
+        first = runner.submit(
+            "home", "采集 A", lambda: work("A"), dedupe_key="author:A"
+        )
+        check("第一位主播直接开跑",
+              bool(first.get("ok")) and not first.get("queued"), str(first))
+        time.sleep(0.2)
+
+        duplicate_active = runner.submit(
+            "home", "采集 A", lambda: work("A2"),
+            queue=True, dedupe_key="author:A",
+        )
+        check("运行中的同一主播返回 duplicate(running)",
+              duplicate_active.get("duplicate") is True
+              and duplicate_active.get("running") is True
+              and duplicate_active.get("queued") is False,
+              str(duplicate_active))
+        check("运行中重复提交没有新增待跑项",
+              runner.status().get("queued") == 0, str(runner.status()))
+
+        second = runner.submit(
+            "home", "采集 B", lambda: work("B"),
+            queue=True, dedupe_key="author:B",
+        )
+        check("不同主播可进入待跑队列",
+              second.get("ok") is True and second.get("queued") is True, str(second))
+        duplicate_pending = runner.submit(
+            "home", "采集 B", lambda: work("B2"),
+            queue=True, dedupe_key="author:B",
+        )
+        check("待跑中的同一主播返回 duplicate(queued)",
+              duplicate_pending.get("duplicate") is True
+              and duplicate_pending.get("running") is False
+              and duplicate_pending.get("queued") is True,
+              str(duplicate_pending))
+        check("待跑中重复提交没有新增队列长度",
+              runner.status().get("queued") == 1, str(runner.status()))
+
+        runner.submit(
+            "home", "采集 C", lambda: work("C"),
+            queue=True, dedupe_key="author:C",
+        )
+        check("第三位主播进入同一批",
+              runner.status().get("queued") == 2, str(runner.status()))
+        batch_progress = [
+            payload for kind, payload in seen
+            if kind == "progress" and payload.get("message") == "主播"
+        ]
+        check("排队时沿标准 progress 通道发 1 / 3",
+              bool(batch_progress)
+              and batch_progress[-1].get("completed") == 1
+              and batch_progress[-1].get("total") == 3,
+              str(batch_progress[-2:])[:200])
+
+        gate.set()
+        deadline = time.time() + 8
+        while time.time() < deadline and (len(done) < 3 or runner.busy):
+            time.sleep(0.05)
+        check("待跑主播按加入顺序依次执行", done[:3] == ["A", "B", "C"], str(done))
+        batch_progress = [
+            payload for kind, payload in seen
+            if kind == "progress" and payload.get("message") == "主播"
+        ]
+        check("最后一位开跑时标准批次进度收束到 3 / 3",
+              bool(batch_progress)
+              and batch_progress[-1].get("completed") == 3
+              and batch_progress[-1].get("total") == 3,
+              str(batch_progress[-2:])[:200])
+
+        again = runner.submit(
+            "home", "再次采集 A", lambda: work("A-again"),
+            queue=True, dedupe_key="author:A",
+        )
+        check("上一批结束后同一主播可重新提交",
+              again.get("ok") is True and not again.get("duplicate"), str(again))
+        deadline = time.time() + 8
+        while time.time() < deadline and (len(done) < 4 or runner.busy):
+            time.sleep(0.05)
+
+        cancel_gate = threading.Event()
+        before_cancel = len(done)
+        runner.submit(
+            "home", "采集 X", lambda: work("X", cancel_gate),
+            dedupe_key="author:X",
+        )
+        time.sleep(0.2)
+        runner.submit(
+            "home", "采集 Y", lambda: work("Y", cancel_gate),
+            queue=True, dedupe_key="author:Y",
+        )
+        cancelled = runner.cancel()
+        check("停止时清掉待跑主播并回报数量",
+              cancelled.get("ok") is True and cancelled.get("dropped") == 1,
+              str(cancelled))
+
+        runner.submit(
+            "home", "采集 Z", lambda: work("Z", cancel_gate),
+            queue=True, dedupe_key="author:Z",
+        )
+        batch_progress = [
+            payload for kind, payload in seen
+            if kind == "progress" and payload.get("message") == "主播"
+        ]
+        check("取消待跑项后批次总数同步回落（1 / 2，不是 1 / 3）",
+              bool(batch_progress)
+              and batch_progress[-1].get("completed") == 1
+              and batch_progress[-1].get("total") == 2,
+              str(batch_progress[-2:])[:200])
+
+        cancel_gate.set()
+        deadline = time.time() + 8
+        while time.time() < deadline and (len(done) < before_cancel + 2 or runner.busy):
+            time.sleep(0.05)
+        check("取消后重新排入的主播仍会执行",
+              done[before_cancel:] == ["X", "Z"], str(done))
     finally:
         gate.set()
         executor.shutdown(wait=True)

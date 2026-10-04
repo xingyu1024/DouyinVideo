@@ -16,8 +16,9 @@ from adapters.browser import BROWSER_VIEW_MARKER
 from core.naming import PLACEHOLDERS, SAMPLE_VARIABLES, TEMPLATE_SPECS
 from core.naming import check_template, preview_template
 from core.paths import DATA_ROOT
-from core.services.author_service import effective_dir, records_as_rows
+from core.services.author_service import effective_dir, find_record_by_url, records_as_rows
 from core.storage import LIST_TYPES, SETTING_GROUPS, SETTING_LABELS, SETTING_SPECS
+from core.url_parser import canonical_url, extract_sec_uid
 from core.version import APP_VERSION
 
 from app.api_context import (
@@ -524,6 +525,22 @@ class ApiApp:
 
     # ---------- 任务 ----------
 
+    def _home_queue_key(self, url: str) -> str:
+        """单个主播的队列去重键：优先 sec_uid，拿不到时退回规范 URL。"""
+        target = (url or "").strip()
+        if not target:
+            return ""
+        key = extract_sec_uid(target)
+        if not key and self.db:
+            try:
+                record = find_record_by_url(self.db, target)
+            except Exception:  # noqa: BLE001 - 查档失败不阻断任务提交
+                record = None
+            if record:
+                key = str(record.get("sec_uid") or "")
+        fallback = canonical_url(target).strip().rstrip("/")
+        return f"author:{key or fallback}"
+
     def start_task(self, mode: str, url: str = "", label: str = "") -> Dict[str, Any]:
         if not self.ready:
             return {"ok": False, "error": "内核尚未就绪"}
@@ -559,9 +576,11 @@ class ApiApp:
                 return service.check_authors()
             return service.download_batch()
 
+        queue_key = self._home_queue_key(url) if mode == "home" else ""
         return self.runner.submit(
             mode, (label or "").strip() or MODE_LABELS[mode], runner,
             queue=mode in QUEUEABLE_MODES,
+            dedupe_key=queue_key,
         )
 
     def note(self, message: str, level: str = "info") -> Dict[str, Any]:
