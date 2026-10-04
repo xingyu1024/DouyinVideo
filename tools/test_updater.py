@@ -29,18 +29,9 @@ MAIN_JS = (ROOT / "ui" / "electron" / "main.js").read_text(encoding="utf-8")
 
 NODE = shutil.which("node") or ""
 
-PASSED = 0
-FAILED = 0
+sys.path.insert(0, str(ROOT))
 
-
-def check(name: str, ok: bool, detail: str = "") -> None:
-    global PASSED, FAILED
-    if ok:
-        PASSED += 1
-        print(f"  [OK]   {name}")
-    else:
-        FAILED += 1
-        print(f"  [FAIL] {name}" + (f" —— {detail}" if detail else ""))
+from tools.testkit import check, section, summary, unavailable  # noqa: E402
 
 
 def call(fn: str, arg):
@@ -145,7 +136,7 @@ def _export(name: str):
 
 
 def test_decide_mode():
-    print("\n【1】decideMode()：三种形态")
+    section("【1】decideMode()：三种形态")
     dev = call("decideMode", {"isPackaged": False, "dataRootSource": "installed"})
     check("源码态不查（哪怕数据根像安装版）", dev["mode"] == "off", str(dev))
 
@@ -175,7 +166,7 @@ def test_decide_mode():
 
 
 def test_compare_versions():
-    print("\n【2】compareVersions()：只服务提示，不当下载侧权威")
+    section("【2】compareVersions()：只服务提示，不当下载侧权威")
     cases = [
         (["1.0.0", "1.0.0"], 0),
         (["1.0.1", "1.0.0"], 1),
@@ -194,7 +185,7 @@ def test_compare_versions():
 
 
 def test_update_source(tmp: Path):
-    print("\n【3】updateSourcePresent()：没配更新源就安静着")
+    section("【3】updateSourcePresent()：没配更新源就安静着")
     res = tmp / "resources"
     res.mkdir(parents=True)
     check("resources 里没有 app-update.yml → 视为无源",
@@ -212,7 +203,7 @@ def test_update_source(tmp: Path):
 
 
 def test_plan_for():
-    print("\n【4】planFor()：说什么 / 动不动手")
+    section("【4】planFor()：说什么 / 动不动手")
     off = call("planFor", {"mode": "off", "currentVersion": "1.0.0",
                            "latestVersion": "9.9.9", "hasFeed": True})
     check("off 一律不吭声", off["action"] == "none", str(off))
@@ -256,7 +247,7 @@ def test_plan_for():
 
 
 def test_attach():
-    print("\n【5】attachUpdater()：假 updater 喂真事件，看它做什么")
+    section("【5】attachUpdater()：假 updater 喂真事件，看它做什么")
     with tempfile.TemporaryDirectory() as raw:
         res = Path(raw) / "resources"
         res.mkdir()
@@ -375,7 +366,7 @@ def test_attach():
 
 
 def test_main_wiring():
-    print("\n【6】main.js 接线：什么时候查、拿什么去查")
+    section("【6】main.js 接线：什么时候查、拿什么去查")
     check("引了 updater 模块", 'require("./updater")' in MAIN_JS)
     check("形态判定吃的是数据根判定结果（两个模块共用一个真相）",
           "dataRootSource: dataRootInfo" in MAIN_JS)
@@ -404,11 +395,9 @@ def main() -> int:
     print("自动更新判定测试（M5）")
     print("=" * 60)
     if not NODE:
-        print("PATH 上没有 node，跳过（外壳逻辑属可选验证）")
-        return 0
+        unavailable("PATH 上没有 node，外壳逻辑属可选验证")
     if not MODULE.is_file():
-        check(f"被测模块存在：{MODULE}", False)
-        return 1
+        unavailable(f"被测模块不存在：{MODULE}")
     with tempfile.TemporaryDirectory() as raw:
         global HARNESS_PATH
         HARNESS_PATH = Path(raw) / "harness.js"
@@ -419,10 +408,7 @@ def main() -> int:
         test_plan_for()
         test_attach()
         test_main_wiring()
-    print("\n" + "=" * 60)
-    print(f"结果：通过 {PASSED}，失败 {FAILED}")
-    print("=" * 60)
-    return 0 if FAILED == 0 else 1
+    return summary()
 
 
 if __name__ == "__main__":

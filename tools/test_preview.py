@@ -44,18 +44,7 @@ if str(ROOT) not in sys.path:
 from core.storage import RECORD_MEDIA_TYPES  # noqa: E402
 from tools.test_ui_style import node_exe  # noqa: E402 - 复用样式守卫的 node 寻址
 
-PASSED = 0
-FAILED: List[str] = []
-
-
-def check(name: str, ok: bool, detail: str = "") -> None:
-    global PASSED
-    if ok:
-        PASSED += 1
-        print(f"  [OK]   {name}")
-    else:
-        FAILED.append(name)
-        print(f"  [失败] {name}{(' -> ' + detail) if detail else ''}")
+from tools.testkit import abort, check, finish, section  # noqa: E402
 
 
 # ---------------------------------------------------------------- 【1】类型表
@@ -97,7 +86,7 @@ def load_preview_table() -> Dict[str, Any]:
 
 
 def guard_type_table() -> None:
-    print("\n【1】类型表（每个落库的 media_type 都要能渲染）")
+    section("【1】类型表（每个落库的 media_type 都要能渲染）")
 
     if not MEDIA_MODULE.is_file():
         check("预览类型表有单源文件（ui/src/utils/media.js）", False,
@@ -160,7 +149,7 @@ DUPLICATE_RE = re.compile(
 
 
 def guard_single_source() -> None:
-    print("\n【2】源码守卫（白名单只许一处，三处调用点必须引它）")
+    section("【2】源码守卫（白名单只许一处，三处调用点必须引它）")
 
     if not MEDIA_MODULE.is_file():
         check("跳过重复白名单检查（单源文件还没有）", True)
@@ -216,11 +205,5 @@ if __name__ == "__main__":
         guard_type_table()
         guard_single_source()
     except RuntimeError as exc:
-        print(f"\n[中止] {exc}")
-        sys.exit(1)
-    print("\n" + "=" * 62)
-    print(f"结果：{PASSED} 项通过，{len(FAILED)} 项失败")
-    for name in FAILED:
-        print(f"  - {name}")
-    print("=" * 62)
-    sys.exit(1 if FAILED else 0)
+        abort(str(exc))
+    finish()

@@ -34,18 +34,7 @@ sys.path.insert(0, str(ROOT))
 
 from app.bootstrap import PROXY_ENV_KEYS  # noqa: E402
 
-PASSED = 0
-FAILED: list = []
-
-
-def check(name: str, ok: bool, detail: str = "") -> None:
-    global PASSED
-    if ok:
-        PASSED += 1
-        print(f"  [OK]   {name}")
-    else:
-        FAILED.append(name)
-        print(f"  [失败] {name}{(' -> ' + detail) if detail else ''}")
+from tools.testkit import check, finish, section  # noqa: E402
 
 
 # 模拟抖音页面的两种常见写法：直接改 location，以及 window.open 拉起 App
@@ -153,7 +142,7 @@ def run_probe(url: str, timeout: float = 90.0) -> dict:
 
 
 def scenario_guard() -> None:
-    print("\n[1] 接管浏览器时的外部协议跳转")
+    section("[1] 接管浏览器时的外部协议跳转")
 
     server, port = start_probe_server()
     probe_url = f"http://127.0.0.1:{port}/probe"
@@ -195,7 +184,7 @@ def scenario_guard() -> None:
 
 
 def scenario_allowlist() -> None:
-    print("\n[2] 白名单本身：不能误伤正常地址")
+    section("[2] 白名单本身：不能误伤正常地址")
 
     sys.path.insert(0, str(UI / "electron"))
     # security.js 依赖 electron 模块，这里只测纯函数，用 node 跑更直接
@@ -260,10 +249,4 @@ if __name__ == "__main__":
     print("=" * 62)
     scenario_allowlist()
     scenario_guard()
-    print("\n" + "=" * 62)
-    print(f"结果：{PASSED} 项通过，{len(FAILED)} 项失败")
-    if FAILED:
-        for name in FAILED:
-            print(f"  - {name}")
-    print("=" * 62)
-    sys.exit(1 if FAILED else 0)
+    finish()

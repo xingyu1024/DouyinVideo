@@ -35,22 +35,11 @@ from adapters.file_log import (  # noqa: E402
 from core.domain import DownloadJob, DownloadResult  # noqa: E402
 from core.errors import format_error_report  # noqa: E402
 
-PASSED = 0
-FAILED = 0
-
-
-def check(name: str, condition: bool, detail: str = "") -> None:
-    global PASSED, FAILED
-    if condition:
-        PASSED += 1
-        print(f"  [OK] {name}")
-    else:
-        FAILED += 1
-        print(f"  [FAIL] {name} {detail}")
+from tools.testkit import check, section, summary  # noqa: E402
 
 
 def main() -> int:
-    print("[1] 文件生成与级别过滤")
+    section("[1] 文件生成与级别过滤")
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
         log = FileLog(log_dir=str(tmp), run_name="t1", level="INFO")
@@ -75,7 +64,7 @@ def main() -> int:
         check("状态与进度都落盘", "状态 → collecting" in content and "进度 2/5" in content)
         check("带时间戳", content[:4].isdigit() and "-" in content[:10], content[:20])
 
-    print("\n[2] DEBUG 级别与下载观察者")
+    section("[2] DEBUG 级别与下载观察者")
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
         log = FileLog(log_dir=str(tmp), run_name="t2", level="DEBUG")
@@ -100,7 +89,7 @@ def main() -> int:
         check("重复进度被节流（只记 1 次）",
               content.count("下载中 [0]") == 1, f"记了 {content.count('下载中 [0]')} 次")
 
-    print("\n[3] 接管第三方库日志")
+    section("[3] 接管第三方库日志")
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
         log = FileLog(log_dir=str(tmp), run_name="t3", level="DEBUG")
@@ -112,7 +101,7 @@ def main() -> int:
         check("带 logger 名", "[urllib3]" in content)
         check("uninstall 后不再写入", True)
 
-    print("\n[4] 运行信息头")
+    section("[4] 运行信息头")
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
         log = FileLog(log_dir=str(tmp), run_name="t4", level="INFO")
@@ -125,7 +114,7 @@ def main() -> int:
         check("分隔块每行都有时间戳",
               content.count("=" * 60) == 0 or "INFO" in content.split("=" * 60)[0])
 
-    print("\n[5] 错误报告")
+    section("[5] 错误报告")
     try:
         raise ValueError("示例失败")
     except ValueError as exc:
@@ -134,7 +123,7 @@ def main() -> int:
     check("含上下文", "任务类型：home" in report and "输入链接：http://x" in report)
     check("含调用栈", "调用栈" in report and "raise ValueError" in report)
 
-    print("\n[6] 日志维护")
+    section("[6] 日志维护")
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
         old = tmp / "20200101_120000_run.log"
@@ -154,7 +143,7 @@ def main() -> int:
         check("清理了过期日志", removed == 1 and not old.exists(), f"删除了 {removed} 个")
         check("保留了新的", recent.path.exists())
 
-    print("\n[7] 回归：实例属性不得覆盖 log() 方法")
+    section("[7] 回归：实例属性不得覆盖 log() 方法")
     with tempfile.TemporaryDirectory() as raw:
         log = FileLog(log_dir=str(raw), run_name="t7")
         ctx = FileContext(log)
@@ -168,10 +157,7 @@ def main() -> int:
         check("log() 调用成功", ok)
         log.close()
 
-    print("\n" + "=" * 60)
-    print(f"结果：通过 {PASSED}，失败 {FAILED}")
-    print("=" * 60)
-    return 0 if FAILED == 0 else 1
+    return summary()
 
 
 if __name__ == "__main__":

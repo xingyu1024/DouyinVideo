@@ -38,18 +38,7 @@ from core.storage import RECORD_MEDIA_TYPES, RECORD_STATUSES, ConfigDB  # noqa: 
 
 URL = "https://www.douyin.com/user/MS4wLjABAAAA"
 
-PASSED = 0
-FAILED: list = []
-
-
-def check(name: str, ok: bool, detail: str = "") -> None:
-    global PASSED
-    if ok:
-        PASSED += 1
-        print(f"  [OK]   {name}")
-    else:
-        FAILED.append(name)
-        print(f"  [失败] {name}{(' -> ' + detail) if detail else ''}")
+from tools.testkit import check, finish, section  # noqa: E402
 
 
 class FlakyFetcher(ts.FakeFetcher):
@@ -74,7 +63,7 @@ def make(tmp: Path, browser, fetcher):
 
 
 def scenario_record_written() -> None:
-    print("\n[1] 下载后写入记录与任务历史")
+    section("[1] 下载后写入记录与任务历史")
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
         browser = ts.FakeBrowser(payloads=[ts.payload([ts.video_aweme()])])
@@ -117,7 +106,7 @@ def scenario_record_written() -> None:
 
 
 def scenario_image_album() -> None:
-    print("\n[2] 图集：首图算作品本体，其余是组成文件")
+    section("[2] 图集：首图算作品本体，其余是组成文件")
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
         browser = ts.FakeBrowser(payloads=[ts.payload([ts.image_aweme()])])
@@ -142,7 +131,7 @@ def scenario_image_album() -> None:
 
 
 def scenario_dedupe() -> None:
-    print("\n[3] 按作品去重（核心价值）")
+    section("[3] 按作品去重（核心价值）")
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
 
@@ -185,7 +174,7 @@ def scenario_dedupe() -> None:
 
 
 def scenario_task_history_counts() -> None:
-    print("\n[4] 任务历史的计数是「本次」而不是累计")
+    section("[4] 任务历史的计数是「本次」而不是累计")
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
 
@@ -216,7 +205,7 @@ def scenario_task_history_counts() -> None:
 
 
 def scenario_failure_recorded() -> None:
-    print("\n[5] 失败也留记录，且不写坏任务状态")
+    section("[5] 失败也留记录，且不写坏任务状态")
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
         fetcher = FlakyFetcher(fail_key=".mp4")
@@ -242,7 +231,7 @@ def scenario_failure_recorded() -> None:
 
 
 def scenario_cancelled_run() -> None:
-    print("\n[6] 取消的任务记成 cancelled")
+    section("[6] 取消的任务记成 cancelled")
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
         browser = ts.FakeBrowser(payloads=[ts.payload([ts.video_aweme()])])
@@ -266,7 +255,7 @@ def scenario_cancelled_run() -> None:
 
 
 def scenario_record_reads() -> None:
-    print("\n[7] 记录查询与清理")
+    section("[7] 记录查询与清理")
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
         browser = ts.FakeBrowser(payloads=[ts.payload([ts.video_aweme()])])
@@ -288,7 +277,7 @@ def scenario_record_reads() -> None:
 
 
 def scenario_publish_time() -> None:
-    print("\n[8] 作品发布时间：新记录直接写、老记录靠跳过补齐、按它排序")
+    section("[8] 作品发布时间：新记录直接写、老记录靠跳过补齐、按它排序")
     stamp = 1700000000
     expect = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(stamp))
     with tempfile.TemporaryDirectory() as raw:
@@ -362,7 +351,7 @@ def scenario_kind_whitelist() -> None:
     RECORD_MEDIA_TYPES。现在下载侧那份从 `core.domain.DOWNLOAD_KINDS` 派生，
     这里再把两张表互相钉住 —— 谁只改一边就会红。
     """
-    print("\n[9] 类型白名单单源与写库校验")
+    section("[9] 类型白名单单源与写库校验")
 
     check("下载 kind 都在记录白名单里",
           set(DOWNLOAD_KINDS) <= set(RECORD_MEDIA_TYPES),
@@ -433,10 +422,4 @@ if __name__ == "__main__":
     scenario_publish_time()
     scenario_kind_whitelist()
 
-    print("\n" + "=" * 62)
-    print(f"结果：通过 {PASSED} 项，失败 {len(FAILED)} 项")
-    if FAILED:
-        for name in FAILED:
-            print(f"  - {name}")
-    print("=" * 62)
-    sys.exit(1 if FAILED else 0)
+    finish()

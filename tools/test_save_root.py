@@ -34,18 +34,7 @@ from core.storage import ConfigDB  # noqa: E402
 
 URL = "https://www.douyin.com/user/MS4wLjABAAAA"
 
-PASSED = 0
-FAILED = 0
-
-
-def check(name: str, ok: bool, detail: str = "") -> None:
-    global PASSED, FAILED
-    if ok:
-        PASSED += 1
-        print(f"  [OK]   {name}")
-    else:
-        FAILED += 1
-        print(f"  [FAIL] {name}" + (f" —— {detail}" if detail else ""))
+from tools.testkit import check, section, summary  # noqa: E402
 
 
 @contextlib.contextmanager
@@ -89,7 +78,7 @@ def make_service(db_dir: Path, save_dir: str):
 
 
 def test_anchor_helpers():
-    print("\n【1】data_path / to_data_relative：锚点的两条方向")
+    section("【1】data_path / to_data_relative：锚点的两条方向")
     with tempfile.TemporaryDirectory() as raw:
         target = Path(raw) / "data"
         target.mkdir()
@@ -113,7 +102,7 @@ def test_anchor_helpers():
 
 
 def test_source_mode_equivalence():
-    print("\n【2】源码态回归：CWD 就是数据根时，锚定等于没锚")
+    section("【2】源码态回归：CWD 就是数据根时，锚定等于没锚")
     with tempfile.TemporaryDirectory() as raw:
         target = Path(raw) / "repo"
         target.mkdir()
@@ -129,7 +118,7 @@ def test_source_mode_equivalence():
 
 
 def test_download_lands_in_data_root():
-    print("\n【3】下载落点：CWD 与数据根分开时，产物只进数据根")
+    section("【3】下载落点：CWD 与数据根分开时，产物只进数据根")
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
         data = tmp / "data"
@@ -154,7 +143,7 @@ def test_download_lands_in_data_root():
 
 
 def test_record_format_unchanged():
-    print("\n【4】落库格式：file_path 仍是相对数据根的串")
+    section("【4】落库格式：file_path 仍是相对数据根的串")
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
         data = tmp / "data"
@@ -194,7 +183,7 @@ def test_record_format_unchanged():
 
 
 def test_absolute_override_still_wins():
-    print("\n【5】档案里显式指定的绝对保存位置不受锚定影响")
+    section("【5】档案里显式指定的绝对保存位置不受锚定影响")
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
         data = tmp / "data"
@@ -232,7 +221,7 @@ def test_absolute_override_still_wins():
 
 
 def test_rename_uses_data_root():
-    print("\n【6】改名：按数据根找目录，而不是按 CWD")
+    section("【6】改名：按数据根找目录，而不是按 CWD")
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
         data = tmp / "data"
@@ -259,7 +248,7 @@ def test_rename_uses_data_root():
 
 
 def test_real_history_compatible():
-    print("\n【7】真实库只读核对：250 条历史记录的格式没被换掉")
+    section("【7】真实库只读核对：250 条历史记录的格式没被换掉")
     db_path = ROOT / "config" / "config.db"
     if not db_path.is_file():
         check("（无真实库，跳过）", True)
@@ -296,10 +285,7 @@ def main() -> int:
     test_absolute_override_still_wins()
     test_rename_uses_data_root()
     test_real_history_compatible()
-    print("\n" + "=" * 60)
-    print(f"结果：通过 {PASSED}，失败 {FAILED}")
-    print("=" * 60)
-    return 0 if FAILED == 0 else 1
+    return summary()
 
 
 if __name__ == "__main__":

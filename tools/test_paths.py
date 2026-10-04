@@ -23,18 +23,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-PASSED = 0
-FAILED = 0
-
-
-def check(name: str, condition: bool, detail: str = "") -> None:
-    global PASSED, FAILED
-    if condition:
-        PASSED += 1
-        print(f"  [OK]   {name}")
-    else:
-        FAILED += 1
-        print(f"  [FAIL] {name}" + (f" —— {detail}" if detail else ""))
+from tools.testkit import check, section, summary  # noqa: E402
 
 
 @contextmanager
@@ -68,7 +57,7 @@ def shape(data_root=None, appdata=None, exe=None):
 
 
 def test_source_mode():
-    print("\n【1】源码态：两个根重合，与改造前行为一致")
+    section("【1】源码态：两个根重合，与改造前行为一致")
     with shape() as paths:
         check("APP_ROOT 等于仓库根", paths.APP_ROOT == ROOT, str(paths.APP_ROOT))
         check("DATA_ROOT 等于仓库根", paths.DATA_ROOT == ROOT, str(paths.DATA_ROOT))
@@ -76,7 +65,7 @@ def test_source_mode():
 
 
 def test_env_override():
-    print("\n【2】DY_DATA_ROOT：只挪数据根，程序根不受影响")
+    section("【2】DY_DATA_ROOT：只挪数据根，程序根不受影响")
     target = ROOT / ".test-data-root"
     with shape(data_root=target) as paths:
         check("DATA_ROOT 跟着变量走", paths.DATA_ROOT == target, str(paths.DATA_ROOT))
@@ -84,7 +73,7 @@ def test_env_override():
 
 
 def test_downstream_wiring():
-    print("\n【3】接线：库与默认日志目录从数据根推导，旧配置仍指程序目录")
+    section("【3】接线：库与默认日志目录从数据根推导，旧配置仍指程序目录")
     target = ROOT / ".test-data-root"
     with shape(data_root=target) as paths:
         os.environ["DY_DATA_ROOT"] = str(target)
@@ -105,7 +94,7 @@ def test_downstream_wiring():
 
 
 def test_frozen_mode():
-    print("\n【4】冻结态：可写内容不许落在 bundle 里")
+    section("【4】冻结态：可写内容不许落在 bundle 里")
     bundle = ROOT / ".test-bundle"
     exe = bundle / "douyin-kernel.exe"
     roaming = ROOT / ".test-appdata"
@@ -127,7 +116,7 @@ def test_frozen_mode():
 
 
 def test_no_stray_project_root():
-    print("\n【5】回归：各模块不再自己算根")
+    section("【5】回归：各模块不再自己算根")
     files = ("core/storage.py", "core/errors.py", "adapters/browser.py",
              "adapters/file_log.py", "tools/log_cli.py", "app/server.py")
     offenders = [f for f in files
@@ -153,10 +142,7 @@ def main() -> int:
     test_downstream_wiring()
     test_frozen_mode()
     test_no_stray_project_root()
-    print("\n" + "=" * 60)
-    print(f"结果：通过 {PASSED}，失败 {FAILED}")
-    print("=" * 60)
-    return 0 if FAILED == 0 else 1
+    return summary()
 
 
 if __name__ == "__main__":

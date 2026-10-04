@@ -28,18 +28,7 @@ sys.path.insert(0, str(ROOT))
 
 import adapters.browser as browser_mod  # noqa: E402
 
-PASSED = 0
-FAILED = 0
-
-
-def check(name: str, condition: bool, detail: str = "") -> None:
-    global PASSED, FAILED
-    if condition:
-        PASSED += 1
-        print(f"  [OK]   {name}")
-    else:
-        FAILED += 1
-        print(f"  [FAIL] {name}" + (f" —— {detail}" if detail else ""))
+from tools.testkit import check, finish, section  # noqa: E402
 
 
 def touch(path: Path) -> Path:
@@ -132,7 +121,7 @@ def capture_launch(
 
 # ---------------------------------------------------------------- 1 find_chromium
 
-print("\n【1】find_chromium：项目内 browsers/ 的取法")
+section("【1】find_chromium：项目内 browsers/ 的取法")
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
@@ -161,7 +150,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
 # ------------------------------------------------- 2 system_browser_channel
 
-print("\n【2】system_browser_channel：系统浏览器的查找范围")
+section("【2】system_browser_channel：系统浏览器的查找范围")
 
 with tempfile.TemporaryDirectory() as tmp:
     empty = str(Path(tmp) / "nothing")
@@ -207,7 +196,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
 # ------------------------------------------------- 3 默认 roots 取自环境变量
 
-print("\n【3】默认查找根来自 Program Files / LOCALAPPDATA，而不是 PATH")
+section("【3】默认查找根来自 Program Files / LOCALAPPDATA，而不是 PATH")
 
 with tempfile.TemporaryDirectory() as tmp:
     pf = Path(tmp)
@@ -232,7 +221,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
 # ------------------------------------------------- 4 _launch_own 的三级回退
 
-print("\n【4】_launch_own：内置 → 系统 channel → Playwright registry")
+section("【4】_launch_own：内置 → 系统 channel → Playwright registry")
 
 kwargs = capture_launch(executable="C:/proj/browsers/chromium-1200/chrome-win64/chrome.exe",
                         channel="msedge")["launch"]
@@ -262,7 +251,7 @@ check("换到系统浏览器后 UA 仍被覆写（Edge/Chrome 的真实 UA 不�
 
 # ------------------------------------------------- 5 日志首屏报的是哪台浏览器
 
-print("\n【5】日志「浏览器」一行跟着实际会走的那条路")
+section("【5】日志「浏览器」一行跟着实际会走的那条路")
 
 import app.container as container_mod  # noqa: E402
 
@@ -293,7 +282,7 @@ check("三级都没有才落到「未找到」", "未找到" in capture_header_l
       capture_header_line(None, None))
 
 # ============================================================ 【6】
-print("\n【6】冻结内核缺 cdp_endpoint：明确报错，不去自拉浏览器（打包设计稿 M3）")
+section("【6】冻结内核缺 cdp_endpoint：明确报错，不去自拉浏览器（打包设计稿 M3）")
 
 _LAUNCHED: List[bool] = []
 
@@ -350,7 +339,7 @@ finally:
     browser_mod.PlaywrightBrowser._attach_remote = _saved_attach_remote
 
 # ============================================================ 【7】
-print("\n【7】_bootstrap 收尾：页面自己在跳时不许把登录成功的会话判成失败")
+section("【7】_bootstrap 收尾：页面自己在跳时不许把登录成功的会话判成失败")
 
 _REAL_PARK_ERROR = (
     'Page.goto: Navigation to "about:blank" is interrupted by another '
@@ -470,7 +459,7 @@ check("_bootstrap 里不许出现裸 page.goto（打断一律走 _safe_goto / ho
       [ln.strip() for ln in _bootstrap_src.splitlines() if "self.page.goto(" in ln])
 
 # ============================================================ 【8】
-print("\n【8】初始化半途失败要回滚：不留半死状态、不泄漏驱动")
+section("【8】初始化半途失败要回滚：不留半死状态、不泄漏驱动")
 
 _ABORT_STOPS: List[str] = []
 
@@ -525,7 +514,4 @@ finally:
 
 # ============================================================ 汇总
 
-print("\n" + "=" * 60)
-print(f"结果：通过 {PASSED}，失败 {FAILED}")
-print("=" * 60)
-sys.exit(1 if FAILED else 0)
+finish()

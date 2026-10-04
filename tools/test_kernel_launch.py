@@ -28,18 +28,9 @@ MAIN_JS = (ROOT / "ui" / "electron" / "main.js").read_text(encoding="utf-8")
 
 NODE = shutil.which("node") or ""
 
-PASSED = 0
-FAILED = 0
+sys.path.insert(0, str(ROOT))
 
-
-def check(name: str, ok: bool, detail: str = "") -> None:
-    global PASSED, FAILED
-    if ok:
-        PASSED += 1
-        print(f"  [OK]   {name}")
-    else:
-        FAILED += 1
-        print(f"  [FAIL] {name}" + (f" —— {detail}" if detail else ""))
+from tools.testkit import check, section, summary, unavailable  # noqa: E402
 
 
 def call(fn: str, arg):
@@ -108,16 +99,15 @@ def main() -> int:
     print("=" * 60)
 
     if not NODE:
-        print("跳过：PATH 上没有 node。")
-        return 0
+        unavailable("跳过：PATH 上没有 node")
 
-    print("\n【1】导出面：M4 的打包脚本要按这些名字摆文件")
+    section("【1】导出面：M4 的打包脚本要按这些名字摆文件")
     check("KERNEL_DIR_NAME = kernel", read_export("KERNEL_DIR_NAME") == "kernel")
     check("KERNEL_EXE_NAME = douyin-kernel.exe",
           read_export("KERNEL_EXE_NAME") == "douyin-kernel.exe")
     check("UI_DIST_DIR_NAME = ui-dist", read_export("UI_DIST_DIR_NAME") == "ui-dist")
 
-    print("\n【2】源码态：与改造前逐字一致")
+    section("【2】源码态：与改造前逐字一致")
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         proj = tmp / "proj"
@@ -156,7 +146,7 @@ def main() -> int:
         check("静态目录不存在则不传（不把空目录喂给内核）", missing["staticDir"] == "",
               missing["staticDir"])
 
-    print("\n【3】打包态：冻结 exe + 解包出来的前端")
+    section("【3】打包态：冻结 exe + 解包出来的前端")
     with tempfile.TemporaryDirectory() as td:
         tmp = Path(td)
         res = tmp / "resources"
@@ -201,7 +191,7 @@ def main() -> int:
               override["command"].replace("\\", "/") == posix(tmp / "custom" / "douyin-kernel.exe"),
               override["command"])
 
-    print("\n【4】main.js 接线：两条路共存，用 app.isPackaged 判定")
+    section("【4】main.js 接线：两条路共存，用 app.isPackaged 判定")
     check("引入 kernel-launch", 'require("./kernel-launch")' in MAIN_JS)
     check("startKernel 走 buildPlan", "buildPlan({" in MAIN_JS)
     check("打包判定取 app.isPackaged", "isPackaged: app.isPackaged" in MAIN_JS)
@@ -216,10 +206,7 @@ def main() -> int:
     check("数据根判定仍排在 whenReady 之前",
           MAIN_JS.index("dataRootInfo = resolveDataRoot") < MAIN_JS.index("await app.whenReady()"))
 
-    print("\n" + "=" * 60)
-    print(f"结果：通过 {PASSED}，失败 {FAILED}")
-    print("=" * 60)
-    return 1 if FAILED else 0
+    return summary()
 
 
 if __name__ == "__main__":

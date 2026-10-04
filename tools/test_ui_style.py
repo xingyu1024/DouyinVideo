@@ -35,18 +35,9 @@ NAIVE = SRC / "theme" / "naive.js"
 STYLE_ENTRY = SRC / "styles" / "index.css"
 ELECTRON_MAIN = UI / "electron" / "main.js"
 
-PASSED = 0
-FAILED: List[str] = []
+sys.path.insert(0, str(ROOT))
 
-
-def check(name: str, ok: bool, detail: str = "") -> None:
-    global PASSED
-    if ok:
-        PASSED += 1
-        print(f"  [OK]   {name}")
-    else:
-        FAILED.append(name)
-        print(f"  [失败] {name}{(' -> ' + detail) if detail else ''}")
+from tools.testkit import check, section, summary  # noqa: E402
 
 
 # ---------------------------------------------------------------- 源码读取
@@ -109,7 +100,7 @@ def class_tokens(text: str) -> List[str]:
 
 
 def guard_sources() -> None:
-    print("\n【1】源码守卫（ui/src 下不得出现色值字面量）")
+    section("【1】源码守卫（ui/src 下不得出现色值字面量）")
 
     offenders: List[str] = []
     for path in source_files():
@@ -214,7 +205,7 @@ def load_tokens() -> Dict[str, Any]:
 
 
 def guard_tokens(tokens: Dict[str, Any]) -> None:
-    print("\n【2】令牌流转（深色 / 浅色必须一一对应）")
+    section("【2】令牌流转（深色 / 浅色必须一一对应）")
 
     themes = tokens["themes"]
     dark_keys = set(themes["dark"])
@@ -335,7 +326,7 @@ def resolve_background(spec: str, theme: Dict[str, Any]) -> Tuple[float, float, 
 
 
 def guard_contrast(tokens: Dict[str, Any]) -> None:
-    print("\n【3】对比度（浅色主题最容易翻车，逐个算）")
+    section("【3】对比度（浅色主题最容易翻车，逐个算）")
 
     for mode in ("dark", "light"):
         theme = tokens["themes"][mode]
@@ -356,7 +347,7 @@ def guard_contrast(tokens: Dict[str, Any]) -> None:
 # ---------------------------------------------------------------- 【4】语义类对齐
 
 def guard_theme_mapping(tokens: Dict[str, Any]) -> None:
-    print("\n【4】语义类对齐（Tailwind @theme 里的变量必须有人注入）")
+    section("【4】语义类对齐（Tailwind @theme 里的变量必须有人注入）")
 
     entry = STYLE_ENTRY.read_text(encoding="utf-8")
     block = re.search(r"@theme\s+inline\s*\{(.*?)\n\}", entry, re.S)
@@ -385,7 +376,7 @@ def guard_theme_mapping(tokens: Dict[str, Any]) -> None:
 
 
 def guard_electron_bg(tokens: Dict[str, Any]) -> None:
-    print("\n【5】跨进程一致（Electron 窗口底色 = 深色主题底色）")
+    section("【5】跨进程一致（Electron 窗口底色 = 深色主题底色）")
 
     text = ELECTRON_MAIN.read_text(encoding="utf-8")
     match = re.search(r'const\s+WINDOW_BG\s*=\s*"(#[0-9a-fA-F]{6})"', text)
@@ -413,12 +404,7 @@ def main() -> int:
     guard_theme_mapping(tokens)
     guard_electron_bg(tokens)
 
-    print("\n" + "=" * 62)
-    print(f"结果：通过 {PASSED} 项，失败 {len(FAILED)} 项")
-    for name in FAILED:
-        print(f"  - {name}")
-    print("=" * 62)
-    return 1 if FAILED else 0
+    return summary()
 
 
 if __name__ == "__main__":

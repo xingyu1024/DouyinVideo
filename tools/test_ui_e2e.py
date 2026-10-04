@@ -36,18 +36,7 @@ if str(ROOT) not in sys.path:
 
 from tools.netutil import safe_url, strip_proxy_env  # noqa: E402
 
-PASSED = 0
-FAILED: list = []
-
-
-def check(name: str, ok: bool, detail: str = "") -> None:
-    global PASSED
-    if ok:
-        PASSED += 1
-        print(f"  [OK]   {name}")
-    else:
-        FAILED.append(name)
-        print(f"  [失败] {name}{(' -> ' + detail) if detail else ''}")
+from tools.testkit import check, section, summary  # noqa: E402
 
 
 def clean_env() -> dict:
@@ -147,7 +136,7 @@ class Desktop:
 
 def check_api_surface(desktop: "Desktop") -> None:
     """这一节只调**只读**接口，不动用户的库与磁盘。"""
-    print("\n【2】接口层（分页 / 筛选 / 链接识别）")
+    section("【2】接口层（分页 / 筛选 / 链接识别）")
 
     status, authors = desktop.call("GET", "/api/authors?page=1&page_size=5")
     check("清单接口返回分页结构",
@@ -336,7 +325,7 @@ FIXED_COL_JS = """
 
 
 def check_interface(desktop: "Desktop") -> None:
-    print("\n【5】界面渲染（CDP 探针）")
+    section("【5】界面渲染（CDP 探针）")
 
     from tools.ui_probe import VIEWS, attach as probe_attach, collect_errors, switch
 
@@ -838,7 +827,7 @@ def main() -> int:
 
         print(f"    内核 {desktop.api_base}  CDP {desktop.cdp_port}")
 
-        print("\n【1】内核与界面")
+        section("【1】内核与界面")
         status, health = desktop.call("GET", "/api/health")
         check("内核健康检查通过", health.get("ok") is True, f"{status} {health}")
         check("已打开真实配置库", "config.db" in str(health.get("db", "")),
@@ -870,7 +859,7 @@ def main() -> int:
 
         check_api_surface(desktop)
 
-        print("\n【3】内嵌浏览器（POC 的核心结论）")
+        section("【3】内嵌浏览器（POC 的核心结论）")
         if parsed.skip_browser:
             print("  [跳过]")
         else:
@@ -891,7 +880,7 @@ def main() -> int:
                 check("导航后 URL 正确", "__browser_view" in str(opened.get("url", "")),
                       str(opened)[:200])
 
-        print("\n【4】日志与系统信息")
+        section("【4】日志与系统信息")
         status, logs = desktop.call("GET", "/api/logs")
         check("能列出日志文件", isinstance(logs.get("rows"), list), str(logs)[:160])
 
@@ -902,22 +891,17 @@ def main() -> int:
               isinstance(info.get("cdp_port"), int), str(info.get("cdp_port")))
 
         if parsed.skip_ui:
-            print("\n【5】界面渲染（已按要求跳过）")
+            section("【5】界面渲染（已按要求跳过）")
         else:
             check_interface(desktop)
 
-        print("\n【6】退出")
+        section("【6】退出")
         _, shot = desktop.call("POST", "/api/system/shutdown")
         check("退出指令被接受", shot.get("ok") is True, str(shot)[:160])
     finally:
         desktop.stop()
 
-    print("\n" + "=" * 62)
-    print(f"结果：通过 {PASSED} 项，失败 {len(FAILED)} 项")
-    for name in FAILED:
-        print(f"  - {name}")
-    print("=" * 62)
-    return 1 if FAILED else 0
+    return summary()
 
 
 if __name__ == "__main__":

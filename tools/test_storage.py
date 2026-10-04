@@ -20,32 +20,11 @@ sys.path.insert(0, str(ROOT))
 import core.storage as storage  # noqa: E402
 from core.storage import ConfigDB, get_db  # noqa: E402
 
-passed, failed, skipped = 0, 0, 0
-
-
-def check(name, cond, detail=""):
-    global passed, failed
-    if cond:
-        passed += 1
-        print(f"  [通过] {name}")
-    else:
-        failed += 1
-        print(f"  [失败] {name} {detail}")
-
-
-def skip(name, reason=""):
-    """数据不在场时的显式跳过：计入跳过数，**不计入通过**。
-
-    不能写成 `check(name, True)`：那样套件会在什么都没验证的情况下显示全绿
-    （干净检出上 CI 就是这么骗过自己的）。跳过数会打印出来，看得见。
-    """
-    global skipped
-    skipped += 1
-    print(f"  [跳过] {name}{('：' + reason) if reason else ''}")
+from tools.testkit import check, finish, section, skip  # noqa: E402
 
 
 def test_temp_db():
-    print("\n[1] 临时库：建表与默认值")
+    section("[1] 临时库：建表与默认值")
     with tempfile.TemporaryDirectory() as td:
         db = ConfigDB(Path(td) / "t.db")
         db.init_schema(auto_migrate=False)
@@ -54,14 +33,14 @@ def test_temp_db():
         ds = db.get_download_settings()
         check("下载设置默认值", ds["force_best_quality"] == 0, ds)
 
-        print("\n[2] 临时库：设置读写")
+        section("[2] 临时库：设置读写")
         db.save_name_rule(desc_length=30, video_name="%id")
         db.save_download_settings(force_best_quality=1, init_url="https://x/")
         check("desc_length 写入", db.get_name_rule()["desc_length"] == 30)
         check("force_best_quality 写入", db.get_download_settings()["force_best_quality"] == 1)
         check("init_url 写入", db.get_download_settings()["init_url"] == "https://x/")
 
-        print("\n[3] 临时库：cookie 往返")
+        section("[3] 临时库：cookie 往返")
         cookies = [
             {"name": "odin_tt", "value": "abc", "domain": ".douyin.com", "path": "/",
              "expires": 1797277455.0, "httpOnly": True, "secure": False, "sameSite": "Lax"},
@@ -80,14 +59,14 @@ def test_temp_db():
         check("header 字符串形式", db.get_cookie_header().startswith("odin_tt=abc;"),
               db.get_cookie_header()[:40])
 
-        print("\n[4] 临时库：cookie 容错解析")
+        section("[4] 临时库：cookie 容错解析")
         check("name=value; 形式", len(ConfigDB.parse_cookie_text("a=1; b=2;")) == 2)
         check("空串", ConfigDB.parse_cookie_text("") == [])
         check("非法 JSON", ConfigDB.parse_cookie_text("[not json") == [])
         check("Selenium expiry 兼容",
               db.save_cookies([{"name": "x", "value": "1", "expiry": 100}]) == 1)
 
-        print("\n[4b] 临时库：登录态判定（条数 ≠ 登录）")
+        section("[4b] 临时库：登录态判定（条数 ≠ 登录）")
         # 抖音匿名访问也会发一堆 cookie，条数不能当登录态 —— 这是 2026-09-24
         # "浏览器里明明登录了、界面却显示未登录"的根因之一。
         db.save_cookies([
@@ -106,7 +85,7 @@ def test_temp_db():
         db.clear_cookies()
         check("没有 cookie 时 has_login 为 False", db.has_login() is False)
 
-        print("\n[5] 临时库：下载列表")
+        section("[5] 临时库：下载列表")
         db.add_download_item("home", "https://a/")
         db.add_download_item("home", "https://a/")  # 重复应被忽略
         db.add_download_item("like", "https://b/")
@@ -118,7 +97,7 @@ def test_temp_db():
         except ValueError:
             check("非法类型抛错", True)
 
-        print("\n[6] 临时库：错误标记与清除")
+        section("[6] 临时库：错误标记与清除")
         db.mark_download_error("https://a/", "数据加载异常")
         row = [r for r in db.get_download_list() if r["url"] == "https://a/"][0]
         check("标记写入", row["last_error"] == "数据加载异常", row)
@@ -140,7 +119,7 @@ def test_real_db():
     `check(..., db.cookie_count() > 0)`，CI 上必然红（见 README「测试」节的
     `--skip-node` 一节）。
     """
-    print("\n[7] 真实库：只读检查（不写入）")
+    section("[7] 真实库：只读检查（不写入）")
     db = get_db()
     print(f"  数据库：{db.db_path}")
     print(f"  迁移来源：{db.get_meta('migrated_from')}")
@@ -163,7 +142,7 @@ def test_legacy_import():
     模块级 LEGACY_JSON / LEGACY_INI，所以测试用临时文件替换这两个常量，
     不碰仓库里的真实配置。INI 用例故意用 GBK 写入，覆盖 chardet 兜底分支。
     """
-    print("\n[8] 旧配置迁移：config.json / config.ini 导入")
+    section("[8] 旧配置迁移：config.json / config.ini 导入")
     old_json, old_ini = storage.LEGACY_JSON, storage.LEGACY_INI
     try:
         with tempfile.TemporaryDirectory() as td:
@@ -270,7 +249,7 @@ def test_inplace_upgrade():
     所有新列都得靠 `_ensure_columns` 补。这里模拟一个**缺列的老库**
     （把 author.save_dir 拿掉），再打开一次，检查列补回来了、数据没丢。
     """
-    print("\n[9] 老库原地升级：补列不重建表")
+    section("[9] 老库原地升级：补列不重建表")
     import sqlite3
 
     with tempfile.TemporaryDirectory() as td:
@@ -318,7 +297,7 @@ def test_inplace_upgrade():
 
 
 def test_query_authors():
-    print("\n[10] 主页清单查询：分页 / 筛选 / 搜索 / 排序")
+    section("[10] 主页清单查询：分页 / 筛选 / 搜索 / 排序")
     with tempfile.TemporaryDirectory() as td:
         db = ConfigDB(Path(td) / "q.db")
         db.init_schema(auto_migrate=False)
@@ -389,7 +368,7 @@ def test_concurrent_read():
     fetchone() 返回 None —— 真机表现为切到下载记录页时
     `task_run_count()` 抛 `TypeError: 'NoneType' object is not subscriptable`。
     """
-    print("\n[11] 多线程并发读（本地 API 服务的实际形态）")
+    section("[11] 多线程并发读（本地 API 服务的实际形态）")
     with tempfile.TemporaryDirectory() as td:
         db = ConfigDB(Path(td) / "c.db")
         db.init_schema(auto_migrate=False)
@@ -441,7 +420,7 @@ def test_records_runs_paging_and_delete():
     这些方法是为服务端分页加的：offset 翻页、按 task_run_id 计数、
     单条删除、清空任务历史。约定「删任务不删作品记录」在这里钉死。
     """
-    print("\n[12] 记录与任务的分页与删除")
+    section("[12] 记录与任务的分页与删除")
     with tempfile.TemporaryDirectory() as td:
         db = ConfigDB(Path(td) / "c.db")
         db.init_schema(auto_migrate=False)
@@ -501,8 +480,4 @@ if __name__ == "__main__":
     test_query_authors()
     test_concurrent_read()
     test_records_runs_paging_and_delete()
-    print("\n" + "=" * 60)
-    print(f"结果：通过 {passed}，失败 {failed}"
-          + (f"，跳过 {skipped}" if skipped else ""))
-    print("=" * 60)
-    sys.exit(1 if failed else 0)
+    finish()

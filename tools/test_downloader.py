@@ -28,18 +28,7 @@ from core.ports import DownloadObserver, NullContext  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 
-PASSED = 0
-FAILED = 0
-
-
-def check(name: str, condition: bool, detail: str = "") -> None:
-    global PASSED, FAILED
-    if condition:
-        PASSED += 1
-        print(f"  [OK] {name}")
-    else:
-        FAILED += 1
-        print(f"  [FAIL] {name} {detail}")
+from tools.testkit import check, section, summary  # noqa: E402
 
 
 class PeakObserver(DownloadObserver):
@@ -161,7 +150,7 @@ def main() -> int:
 
     try:
         # 1. 并发下载
-        print("[1] 并发下载 10 个文件（workers=4）")
+        section("[1] 并发下载 10 个文件（workers=4）")
         observer = PeakObserver()
         fetcher = RequestsFetcher(timeout=20, retries=1, chunk_size=8192,
                                   skip_existing=True)
@@ -188,7 +177,7 @@ def main() -> int:
         pool.shutdown()
 
         # 2. 跳过已存在
-        print("\n[2] 重复下载同一批（skip_existing）")
+        section("[2] 重复下载同一批（skip_existing）")
         pool2 = DownloadPool(RequestsFetcher(retries=0), NullContext(),
                              PoolConfig(workers=4), PeakObserver())
         results2 = pool2.run(make_jobs(base_url, str(dest)))
@@ -198,7 +187,7 @@ def main() -> int:
         pool2.shutdown()
 
         # 3. 取消
-        print("\n[3] 取消令牌")
+        section("[3] 取消令牌")
         token = CancellationToken()
         pool3 = DownloadPool(RequestsFetcher(retries=0), NullContext(),
                              PoolConfig(workers=2), PeakObserver(), token)
@@ -223,7 +212,7 @@ def main() -> int:
         pool3.shutdown()
 
         # 4. 失败与重试
-        print("\n[4] 404 地址应记为失败")
+        section("[4] 404 地址应记为失败")
         pool4 = DownloadPool(RequestsFetcher(timeout=10, retries=0), NullContext(),
                              PoolConfig(workers=2, retries=0), PeakObserver())
         bad = [DownloadJob(url=f"{base_url}/not_exists.bin",
@@ -237,7 +226,7 @@ def main() -> int:
         # 4b. 风控/登录页：状态 200、类型 text/html、体积过得了 min_file_size。
         # 必须判失败 —— 以前只记一条 warn 就放行，整页 HTML 被写成 .mp4 并记为
         # 成功，skip_existing 还让它永远不会重下。
-        print("\n[4b] 风控页不能被当成媒体文件存下来")
+        section("[4b] 风控页不能被当成媒体文件存下来")
         pool4b = DownloadPool(RequestsFetcher(timeout=10, retries=0), NullContext(),
                               PoolConfig(workers=1, retries=0), PeakObserver())
         risk_dest = dest / "risk.bin"
@@ -252,7 +241,7 @@ def main() -> int:
         pool4b.shutdown()
 
         # 5. 过小文件视为异常
-        print("\n[5] 小于阈值视为异常文件")
+        section("[5] 小于阈值视为异常文件")
         pool5 = DownloadPool(RequestsFetcher(timeout=10, retries=0), NullContext(),
                              PoolConfig(workers=1, retries=0), PeakObserver())
         tiny = [DownloadJob(url=f"{base_url}/file_000.bin", dest=str(dest / "tiny.bin"),
@@ -264,7 +253,7 @@ def main() -> int:
         pool5.shutdown()
 
         # 6. 配置来自数据库设置
-        print("\n[6] PoolConfig 从设置读取")
+        section("[6] PoolConfig 从设置读取")
         settings: Dict[str, object] = {
             "thread_count": 8,
             "request_timeout": 30,
@@ -283,7 +272,7 @@ def main() -> int:
         check("线程数上限 32", cfg2.workers == 32, str(cfg2.workers))
 
         # 7. 防盗链请求头（曾因缺失 Referer 导致全部 403）
-        print("\n[7] 请求头与备用地址")
+        section("[7] 请求头与备用地址")
         from adapters.fetcher import DEFAULT_HEADERS
         from core.domain import DEFAULT_REFERER
 
@@ -305,7 +294,7 @@ def main() -> int:
               single.url_for_attempt(5) == "https://only/1.mp4")
 
         # 8. 架构边界：核心层零外部依赖
-        print("\n[8] 架构边界")
+        section("[8] 架构边界")
         import ast
         import pathlib
 
@@ -348,7 +337,7 @@ def main() -> int:
         # 9. 导航容错：抖音短链是页面内 JS 跳转，Playwright 会把它报成
         #    「被另一个导航打断」。这条回归锁住的是：这种情况不能再让
         #    「接管浏览器」整体失败（真机上被 init_url 里的一条短链搞挂过）。
-        print("\n[9] 导航容错")
+        section("[9] 导航容错")
         from adapters.browser import (  # noqa: E402
             PlaywrightBrowser, PlaywrightError, PlaywrightTimeoutError,
         )
@@ -419,10 +408,7 @@ def main() -> int:
         httpd.server_close()
         shutil.rmtree(workspace, ignore_errors=True)
 
-    print("\n" + "=" * 60)
-    print(f"结果：通过 {PASSED}，失败 {FAILED}")
-    print("=" * 60)
-    return 0 if FAILED == 0 else 1
+    return summary()
 
 
 if __name__ == "__main__":

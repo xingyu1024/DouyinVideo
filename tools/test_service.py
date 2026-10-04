@@ -40,18 +40,7 @@ from core.storage import ConfigDB  # noqa: E402
 
 import core.services.download_service as ds  # noqa: E402
 
-PASSED = 0
-FAILED = 0
-
-
-def check(name: str, condition: bool, detail: str = "") -> None:
-    global PASSED, FAILED
-    if condition:
-        PASSED += 1
-        print(f"  [OK] {name}")
-    else:
-        FAILED += 1
-        print(f"  [FAIL] {name} {detail}")
+from tools.testkit import check, section, summary  # noqa: E402
 
 
 class _FastTime:
@@ -278,7 +267,7 @@ def make_service(tmp: Path, browser: FakeBrowser, fetcher: FakeFetcher,
 
 
 def test_home() -> None:
-    print("[1] 主页作品")
+    section("[1] 主页作品")
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
         browser = FakeBrowser(payloads=[payload([video_aweme()])])
@@ -301,7 +290,7 @@ def test_home() -> None:
 
 
 def test_share_text() -> None:
-    print("\n[2] 粘贴整段分享文案")
+    section("[2] 粘贴整段分享文案")
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
         browser = FakeBrowser(payloads=[payload([video_aweme()])])
@@ -317,7 +306,7 @@ def test_share_text() -> None:
 
 
 def test_cli_share_text() -> None:
-    print("\n[2b] 命令行 --url 直接传整段分享文案")
+    section("[2b] 命令行 --url 直接传整段分享文案")
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
         browser = FakeBrowser(payloads=[payload([video_aweme()])])
@@ -380,7 +369,7 @@ def test_cli_share_text() -> None:
 
 
 def test_like() -> None:
-    print("\n[3] 喜欢列表")
+    section("[3] 喜欢列表")
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
         browser = FakeBrowser(payloads=[payload([video_aweme("1002", "喜欢的作品")])])
@@ -398,7 +387,7 @@ def test_like() -> None:
 
 
 def test_collection() -> None:
-    print("\n[4] 合集")
+    section("[4] 合集")
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
         front = {
@@ -422,7 +411,7 @@ def test_collection() -> None:
 
 
 def test_favorite() -> None:
-    print("\n[5] 收藏")
+    section("[5] 收藏")
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
         browser = FakeBrowser(payloads=[payload([video_aweme("4001", "收藏作品")])])
@@ -440,7 +429,7 @@ def test_favorite() -> None:
 
 
 def test_batch() -> None:
-    print("\n[6] 批量下载")
+    section("[6] 批量下载")
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
         browser = FakeBrowser(payloads=[payload([video_aweme("5001", "批量A")]),
@@ -469,7 +458,7 @@ def test_batch() -> None:
 
 
 def test_batch_error_mark() -> None:
-    print("\n[7] 批量中的错误标记")
+    section("[7] 批量中的错误标记")
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
         browser = FakeBrowser(front_data={"_error": "用户不存在"}, payloads=[])
@@ -486,7 +475,7 @@ def test_batch_error_mark() -> None:
 
 
 def test_cancel() -> None:
-    print("\n[8] 停止令牌")
+    section("[8] 停止令牌")
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
         browser = FakeBrowser(payloads=[payload([video_aweme()])])
@@ -501,7 +490,7 @@ def test_cancel() -> None:
 
 
 def test_no_data() -> None:
-    print("\n[9] 连续无数据应抛出 NoneDataError")
+    section("[9] 连续无数据应抛出 NoneDataError")
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
         browser = FakeBrowser(payloads=[])
@@ -520,7 +509,7 @@ def test_no_data() -> None:
 
 
 def test_image_album() -> None:
-    print("\n[10] 图集作品")
+    section("[10] 图集作品")
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
         browser = FakeBrowser(payloads=[payload([image_aweme()])])
@@ -541,7 +530,7 @@ def test_image_album() -> None:
 
 
 def test_codec_choice() -> None:
-    print("\n[11] 编码选择：最佳画质避开 HEVC")
+    section("[11] 编码选择：最佳画质避开 HEVC")
     from core.domain import MediaItem
 
     def hevc_aweme() -> Dict[str, Any]:
@@ -584,7 +573,7 @@ def test_codec_choice() -> None:
 
 
 def test_collect_authors() -> None:
-    print("\n[12] 主页批量：逐个采集清单里的主播")
+    section("[12] 主页批量：逐个采集清单里的主播")
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
         url_a = "https://www.douyin.com/user/MS4wLjABAAAA_a"
@@ -626,7 +615,7 @@ def test_collect_authors() -> None:
 
 
 def test_collect_authors_partial_failure() -> None:
-    print("\n[13] 主页批量的容错")
+    section("[13] 主页批量的容错")
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
         url_bad = "https://www.douyin.com/user/MS4wLjABAAAA_bad"
@@ -666,7 +655,7 @@ def test_collect_authors_partial_failure() -> None:
 
 
 def test_collect_authors_cancel() -> None:
-    print("\n[14] 主页批量的停止")
+    section("[14] 主页批量的停止")
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
         url = "https://www.douyin.com/user/MS4wLjABAAAA_a"
@@ -697,7 +686,7 @@ def summary_of(logs: List[str]) -> Dict[str, int]:
 
 
 def test_run_summary() -> None:
-    print("\n[15] 收尾汇总：报的是本次任务的量")
+    section("[15] 收尾汇总：报的是本次任务的量")
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
         url = "https://www.douyin.com/user/MS4wLjABAAAA"
@@ -735,7 +724,7 @@ def new_author_front(sec_uid: str = "MS4wLjABAAAA_new",
 
 
 def test_register_author() -> None:
-    print("\n[16] 只加入主页清单：建了档，但一条作品都不采")
+    section("[16] 只加入主页清单：建了档，但一条作品都不采")
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
         url = "https://www.douyin.com/user/MS4wLjABAAAA_new"
@@ -778,7 +767,7 @@ def test_register_author() -> None:
 
 
 def test_register_author_failure() -> None:
-    print("\n[17] 只加入清单：认不出主播时的行为")
+    section("[17] 只加入清单：认不出主播时的行为")
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
         url = "https://www.douyin.com/user/MS4wLjABAAAA_ghost"
@@ -799,7 +788,7 @@ def test_register_author_failure() -> None:
 
 
 def test_short_link_entry() -> None:
-    print("\n[18] 两个入口都收短链：清单里只存长链，失败也标得起")
+    section("[18] 两个入口都收短链：清单里只存长链，失败也标得起")
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
         sec = "MS4wLjABAAAA_short"
@@ -853,10 +842,7 @@ def main() -> int:
     test_register_author()
     test_register_author_failure()
     test_short_link_entry()
-    print("\n" + "=" * 60)
-    print(f"结果：通过 {PASSED}，失败 {FAILED}")
-    print("=" * 60)
-    return 0 if FAILED == 0 else 1
+    return summary()
 
 
 if __name__ == "__main__":

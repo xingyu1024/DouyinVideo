@@ -27,18 +27,7 @@ from app.server import ApiApp, ApiServer  # noqa: E402
 from app import server as server_module  # noqa: E402
 from tools.netutil import safe_url  # noqa: E402
 
-PASSED = 0
-FAILED: list = []
-
-
-def check(name: str, condition: bool, detail: str = "") -> None:
-    global PASSED
-    if condition:
-        PASSED += 1
-        print(f"  [OK]   {name}")
-    else:
-        FAILED.append(name)
-        print(f"  [失败] {name}{(' -> ' + detail) if detail else ''}")
+from tools.testkit import check, section, summary  # noqa: E402
 
 
 class Client:
@@ -116,7 +105,7 @@ class FakeService:
 
 
 def scenario_bootstrap(client: Client) -> None:
-    print("\n【1】首屏与健康检查")
+    section("【1】首屏与健康检查")
     status, data = client.request("GET", "/api/health")
     check("健康检查 200", status == 200, str(status))
     check("内核已就绪", data.get("ok") is True, json.dumps(data, ensure_ascii=False))
@@ -137,7 +126,7 @@ def scenario_bootstrap(client: Client) -> None:
 
 
 def scenario_settings(client: Client) -> None:
-    print("\n【2】设置读写与校验")
+    section("【2】设置读写与校验")
     _, before = client.request("GET", "/api/settings")
     all_items = [i for g in before["groups"] for i in g["items"]]
     check("设置项读出来了", len(all_items) >= 20, str(len(all_items)))
@@ -164,7 +153,7 @@ def scenario_settings(client: Client) -> None:
 
 
 def scenario_name_rule(client: Client) -> None:
-    print("\n【3】文件名规则")
+    section("【3】文件名规则")
     _, data = client.request("GET", "/api/name-rule")
     items = {i["key"]: i for i in data["items"]}
     check("规则项齐全", len(items) >= 4, str(list(items)))
@@ -191,7 +180,7 @@ def scenario_name_rule(client: Client) -> None:
 
 
 def scenario_list(client: Client) -> None:
-    print("\n【4】下载清单")
+    section("【4】下载清单")
     _, data = client.request("POST", "/api/list", {
         "items": ["3.45 abc:/ 测试分享文案 https://v.douyin.com/test1/ 复制此链接",
                   "https://v.douyin.com/test2/",
@@ -223,7 +212,7 @@ def scenario_list(client: Client) -> None:
 
 
 def scenario_task_and_events(client: Client, app: ApiApp) -> None:
-    print("\n【5】任务执行与 SSE 事件（用假 service）")
+    section("【5】任务执行与 SSE 事件（用假 service）")
     app.runtime.service = FakeService(app.api_context)
     app.service.apply_settings()
 
@@ -303,7 +292,7 @@ def scenario_task_and_events(client: Client, app: ApiApp) -> None:
 
 
 def scenario_misc(client: Client, app: ApiApp) -> None:
-    print("\n【6】日志、鉴权与其它")
+    section("【6】日志、鉴权与其它")
     _, data = client.request("GET", "/api/logs")
     check("能列出日志文件", isinstance(data.get("rows"), list), str(data)[:160])
     if data.get("rows"):
@@ -352,7 +341,7 @@ def scenario_shutdown(client: Client, app: ApiApp) -> None:
     手工 cp 出来的 config.db 是旧快照（storage.py close() 的注释专门解释过）。
     这里只验「信号确实发出去了」，真正的收尾在 main() 里。放在最后跑。
     """
-    print("\n【退出】收尾信号")
+    section("【退出】收尾信号")
     _, data = client.request("POST", "/api/system/shutdown", {})
     check("退出接口接受请求", data.get("ok") is True, str(data)[:160])
     check("退出接口叫醒主线程（不是 os._exit 一走了之）",
@@ -360,7 +349,7 @@ def scenario_shutdown(client: Client, app: ApiApp) -> None:
 
 
 def scenario_author_and_system(client: Client, app: ApiApp, tmp: Path) -> None:
-    print("\n【7】档案改名、系统信息与备份")
+    section("【7】档案改名、系统信息与备份")
     from core.services.author_service import AuthorRegistry
     from core.storage import ConfigDB
 
@@ -437,7 +426,7 @@ def scenario_author_paging(client: Client, app: ApiApp, tmp: Path) -> None:
     链接识别要处理用户粘贴的整段分享文案，保存位置覆写直接影响文件落点，
     三者都属于"错了但界面看着没事"的类型。
     """
-    print("\n【8】清单分页、链接识别与保存位置覆写")
+    section("【8】清单分页、链接识别与保存位置覆写")
     db = app.db
 
     seeds = [
@@ -639,7 +628,7 @@ def scenario_author_paging(client: Client, app: ApiApp, tmp: Path) -> None:
 
 def scenario_records_runs(client: Client, app: ApiApp) -> None:
     """【9】下载记录 / 任务历史：服务端分页、单条删除、清空、Cookie 清空。"""
-    print("\n【9】下载记录与任务历史的分页与删除")
+    section("【9】下载记录与任务历史的分页与删除")
     db = app.db
 
     run_a = db.start_task_run("home", "https://example.test/a", "分页测试甲")
@@ -775,7 +764,7 @@ def scenario_cookie_bridge(client: Client, app) -> None:
     把库全量覆盖掉（save_cookies 是替换语义）。改法：登录态由拥有 session
     的外壳推给内核，内核只在登录态变化时广播 health 给界面。
     """
-    print("\n【10】Cookie 桥（外壳 → 内核 → 界面）")
+    section("【10】Cookie 桥（外壳 → 内核 → 界面）")
     db = app.db
     anonymous = [
         {"name": "ttwid", "value": "abc", "domain": ".douyin.com", "path": "/"},
@@ -833,7 +822,7 @@ def scenario_path_guard(client: Client, app: ApiApp, tmp: Path) -> None:
     三处共用 `app.server._within()`，这里既测判断本身，也测两条真接口——
     媒体的 DATA_ROOT 与日志的运行日志路径都临时指到临时目录，不碰真实数据。
     """
-    print("\n【路径护栏】越界读一律拒绝")
+    section("【路径护栏】越界读一律拒绝")
 
     guard = tmp / "guard"
     root = guard / "root"
@@ -941,13 +930,7 @@ def main() -> int:
         server.shutdown()
         shutil.rmtree(tmp, ignore_errors=True)
 
-    print("\n" + "=" * 62)
-    print(f"结果：通过 {PASSED} 项，失败 {len(FAILED)} 项")
-    if FAILED:
-        for name in FAILED:
-            print(f"  - {name}")
-    print("=" * 62)
-    return 1 if FAILED else 0
+    return summary()
 
 
 if __name__ == "__main__":

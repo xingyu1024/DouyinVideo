@@ -28,18 +28,9 @@ YML = (ROOT / "ui" / "electron-builder.yml").read_text(encoding="utf-8")
 PS1 = (ROOT / "packaging" / "build_release.ps1").read_text(encoding="utf-8")
 NODE = shutil.which("node") or ""
 
-PASSED = 0
-FAILED = 0
+sys.path.insert(0, str(ROOT))
 
-
-def check(name: str, ok: bool, detail: str = "") -> None:
-    global PASSED, FAILED
-    if ok:
-        PASSED += 1
-        print(f"  [OK]   {name}")
-    else:
-        FAILED += 1
-        print(f"  [FAIL] {name}" + (f" —— {detail}" if detail else ""))
+from tools.testkit import check, section, summary, unavailable  # noqa: E402
 
 
 def block(text: str, key: str) -> str:
@@ -64,8 +55,7 @@ def main() -> int:
     print("=" * 60)
 
     if not NODE:
-        print("跳过：PATH 上没有 node。")
-        return 0
+        unavailable("跳过：PATH 上没有 node")
 
     kernel_dir = read_js_export(ROOT / "ui" / "electron" / "kernel-launch.js", "KERNEL_DIR_NAME")
     kernel_exe = read_js_export(ROOT / "ui" / "electron" / "kernel-launch.js", "KERNEL_EXE_NAME")
@@ -73,7 +63,7 @@ def main() -> int:
     marker = read_js_export(ROOT / "ui" / "electron" / "data-root.js", "MARKER_FILE")
     data_subdir = read_js_export(ROOT / "ui" / "electron" / "data-root.js", "DATA_SUBDIR")
 
-    print("\n【1】asar 里只有外壳，前端与内核都解在外面")
+    section("【1】asar 里只有外壳，前端与内核都解在外面")
     files = block(YML, "files")
     check("files 收 electron/**", "electron/**" in files, files.strip()[:200])
     check("files 不收 ui/dist（前端不进 asar，决策 D36）",
@@ -91,7 +81,7 @@ def main() -> int:
     check("files 不再排除 node_modules（asar 里要留 electron-updater）",
           "!node_modules/**" not in files, files.strip()[:200])
 
-    print("\n【2】两个产物：NSIS 安装包 + dir 载荷，不用 builder 的 portable target")
+    section("【2】两个产物：NSIS 安装包 + dir 载荷，不用 builder 的 portable target")
     win = block(YML, "win")
     check("win.target 含 nsis", "nsis" in win, win.strip()[:200])
     check("win.target 含 dir（portable zip 由它压）", "dir" in win, win.strip()[:200])
@@ -104,7 +94,7 @@ def main() -> int:
           "deleteAppDataOnUninstall: false" in nsis, nsis.strip()[:200])
     check("暂不签名：forceCodeSigning false", "forceCodeSigning: false" in YML)
 
-    print("\n【3】build_release.ps1 的顺序契约")
+    section("【3】build_release.ps1 的顺序契约")
     # 必须按**命令行**定位：这些词在头部注释里也出现，用普通 find 会量到注释。
     i_pyinstaller = PS1.find("-m PyInstaller")
     i_builder = PS1.find("yarn dist")
@@ -129,7 +119,7 @@ def main() -> int:
     check("解压后的 portable 目录名用 data-root 期望的那层（装完直接见 exe）",
           "DouyinVideo-$Version-portable" in PS1 and data_subdir)
 
-    print("\n【4】spec 与忽略项")
+    section("【4】spec 与忽略项")
     ignore = (ROOT / ".gitignore").read_text(encoding="utf-8")
     check("dist/ 被忽略（产物不入库）", re.search(r"^dist/$", ignore, re.M) is not None)
     check("config.db 在忽略清单里", "config/config.db" in ignore)
@@ -159,7 +149,7 @@ def main() -> int:
     check("ps1 用的就是 package.json 里那个脚本名",
           "yarn dist" in PS1 and "electron-builder" in pkg.get("scripts", {}).get("dist", ""))
 
-    print("\n【5】版本单源（M5）：真源只有 pyproject.toml，其余两处是派生的")
+    section("【5】版本单源（M5）：真源只有 pyproject.toml，其余两处是派生的")
     # 一次发版要动三个地方：内核自报版本、Electron 的 app.getVersion()、
     # builder 拼产物名的 ${version}。手工改必然漏，而"安装包叫 1.0.1、界面显示 1.0.0"
     # 这种不一致，用户只会理解成程序坏了 —— 所以让脚本刷，并在这里钉住它刷对了。
@@ -186,7 +176,7 @@ def main() -> int:
     check("出包脚本的版本号取自版本源，不是 package.json（后者可能是旧的）",
           "tomllib" in PS1 or "pyproject" in PS1)
 
-    print("\n【6】运行期依赖清单：asar 大小由它决定")
+    section("【6】运行期依赖清单：asar 大小由它决定")
     deps = pkg.get("dependencies", {})
     check("运行期依赖恰好只有 electron-updater",
           set(deps) == {"electron-updater"}, str(sorted(deps)))
@@ -202,10 +192,7 @@ def main() -> int:
     check("但闸口已经留好：updater 靠 app-update.yml 存在与否自动生效",
           "app-update.yml" in (ROOT / "ui" / "electron" / "updater.js").read_text(encoding="utf-8"))
 
-    print("\n" + "=" * 60)
-    print(f"结果：通过 {PASSED}，失败 {FAILED}")
-    print("=" * 60)
-    return 1 if FAILED else 0
+    return summary()
 
 
 if __name__ == "__main__":

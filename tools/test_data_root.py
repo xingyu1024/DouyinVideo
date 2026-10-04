@@ -29,18 +29,9 @@ MAIN_JS = (ROOT / "ui" / "electron" / "main.js").read_text(encoding="utf-8")
 
 NODE = shutil.which("node") or ""
 
-PASSED = 0
-FAILED = 0
+sys.path.insert(0, str(ROOT))
 
-
-def check(name: str, ok: bool, detail: str = "") -> None:
-    global PASSED, FAILED
-    if ok:
-        PASSED += 1
-        print(f"  [OK]   {name}")
-    else:
-        FAILED += 1
-        print(f"  [FAIL] {name}" + (f" —— {detail}" if detail else ""))
+from tools.testkit import check, section, summary, unavailable  # noqa: E402
 
 
 def call(fn: str, arg):
@@ -80,7 +71,7 @@ def touch_marker(exe_dir: Path) -> Path:
 
 
 def test_decide_branches():
-    print("\n【1】decide()：四种走法各归各位")
+    section("【1】decide()：四种走法各归各位")
     exe = r"D:\App"
     user = r"C:\Users\x\AppData\Roaming\DouyinVideo"
 
@@ -120,7 +111,7 @@ def test_decide_branches():
 
 
 def test_fs_probes():
-    print("\n【2】markerPresent / canWrite：真目录上的探测")
+    section("【2】markerPresent / canWrite：真目录上的探测")
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
         exe = tmp / "App"
@@ -146,7 +137,7 @@ def test_fs_probes():
 
 
 def test_resolve_end_to_end():
-    print("\n【3】resolveDataRoot：探测 + 判定串起来")
+    section("【3】resolveDataRoot：探测 + 判定串起来")
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
         exe = tmp / "App"
@@ -184,7 +175,7 @@ def test_resolve_end_to_end():
 
 
 def test_main_wiring():
-    print("\n【4】main.js 接线：判一次、注入到位、排在 ready 之前")
+    section("【4】main.js 接线：判一次、注入到位、排在 ready 之前")
     check("引了 data-root 模块", 'require("./data-root")' in MAIN_JS)
     check("打包态用 app.isPackaged 分流", "isPackaged: app.isPackaged" in MAIN_JS)
     check("exe 目录取的是 exe 所在位置", 'app.getPath("exe")' in MAIN_JS)
@@ -206,19 +197,14 @@ def main() -> int:
     print("数据根判定测试（M2c）")
     print("=" * 60)
     if not NODE:
-        print("PATH 上没有 node，跳过（外壳逻辑属可选验证）")
-        return 0
+        unavailable("PATH 上没有 node，外壳逻辑属可选验证")
     if not MODULE.is_file():
-        check(f"被测模块存在：{MODULE}", False)
-        return 1
+        unavailable(f"被测模块不存在：{MODULE}")
     test_decide_branches()
     test_fs_probes()
     test_resolve_end_to_end()
     test_main_wiring()
-    print("\n" + "=" * 60)
-    print(f"结果：通过 {PASSED}，失败 {FAILED}")
-    print("=" * 60)
-    return 0 if FAILED == 0 else 1
+    return summary()
 
 
 if __name__ == "__main__":

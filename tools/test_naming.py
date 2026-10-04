@@ -32,21 +32,11 @@ from core.storage import (  # noqa: E402
     ConfigDB,
 )
 
-passed, failed = 0, 0
-
-
-def check(name, cond, detail=""):
-    global passed, failed
-    if cond:
-        passed += 1
-        print(f"  [通过] {name}")
-    else:
-        failed += 1
-        print(f"  [失败] {name} {detail}")
+from tools.testkit import check, finish, section  # noqa: E402
 
 
 def scenario_placeholders():
-    print("\n[1] 占位符与渲染")
+    section("[1] 占位符与渲染")
     missing = [p for p in PLACEHOLDERS if p.lstrip("%") not in SAMPLE_VARIABLES]
     check("每个占位符都有样例值", not missing, missing)
     # render 必须真的替换掉占位符，否则用户会看到 %desc 出现在文件名里
@@ -59,7 +49,7 @@ def scenario_placeholders():
 
 
 def scenario_validate():
-    print("\n[2] 模板校验分级")
+    section("[2] 模板校验分级")
     cases = [
         ("video_name", "   ", True, False),
         ("video_name", "固定名字", True, False),
@@ -89,7 +79,7 @@ def scenario_validate():
 
 
 def scenario_preview():
-    print("\n[3] 预览")
+    section("[3] 预览")
     preview = preview_template("video_name", "%authorName_%desc_%id", ".mp4")
     check("视频预览带扩展名", preview.endswith(".mp4"), preview)
     check("视频预览含作者与描述", "抖音用户" in preview and "天空" in preview, preview)
@@ -101,7 +91,7 @@ def scenario_preview():
 
 
 def scenario_datetime():
-    print("\n[4] 时间格式校验")
+    section("[4] 时间格式校验")
     for fmt in ("%Y%m%d%H%M%S", "%Y-%m-%d", "%Y%m%d_%H%M"):
         err, _ = check_datetime_format(fmt)
         check(f"{fmt} 可用", not err, err)
@@ -114,7 +104,7 @@ def scenario_datetime():
 
 
 def scenario_storage():
-    print("\n[5] 落库与读取")
+    section("[5] 落库与读取")
     with tempfile.TemporaryDirectory() as td:
         db = ConfigDB(Path(td) / "t.db")
         db.init_schema(auto_migrate=False)
@@ -152,7 +142,7 @@ def scenario_storage():
 
 
 def scenario_metadata():
-    print("\n[6] UI 元数据完整性")
+    section("[6] UI 元数据完整性")
     template_keys = set(TEMPLATE_SPECS)
     missing = template_keys - set(NAME_RULE_ORDER)
     check("模板项都在展示顺序里", not missing, missing)
@@ -163,7 +153,7 @@ def scenario_metadata():
 
 
 def scenario_end_to_end():
-    print("\n[7] 端到端：昵称改名后文件名不动")
+    section("[7] 端到端：昵称改名后文件名不动")
     import tools.test_service as ts
 
     with tempfile.TemporaryDirectory() as td:
@@ -210,7 +200,4 @@ if __name__ == "__main__":
     scenario_storage()
     scenario_metadata()
     scenario_end_to_end()
-    print("\n" + "=" * 60)
-    print(f"结果：通过 {passed}，失败 {failed}")
-    print("=" * 60)
-    sys.exit(1 if failed else 0)
+    finish()

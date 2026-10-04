@@ -18,39 +18,29 @@ from core.url_parser import (  # noqa: E402
     with_query_param,
 )
 
-passed, failed = 0, 0
-
-
-def check(name, cond, detail=""):
-    global passed, failed
-    if cond:
-        passed += 1
-        print(f"  [通过] {name}")
-    else:
-        failed += 1
-        print(f"  [失败] {name} ← {detail}")
+from tools.testkit import check, finish, section  # noqa: E402
 
 
 def test_share_text():
-    print("\n[1] 抖音分享文案全文（用户实际场景）")
+    section("[1] 抖音分享文案全文（用户实际场景）")
     text = "长按复制此条消息，打开抖音搜索，查看TA的更多作品。 https://v.douyin.com/Arg0O9617Rg/"
     links = parse_share_text(text)
     check("识别出 1 个链接", len(links) == 1, links)
     check("URL 正确", links[0].url == "https://v.douyin.com/Arg0O9617Rg/", links[0].url)
     check("类型为短链", links[0].kind == LinkKind.SHORT, links[0].kind)
 
-    print("\n[2] 链接后紧跟中文（旧正则会吞掉中文，此处必须干净）")
+    section("[2] 链接后紧跟中文（旧正则会吞掉中文，此处必须干净）")
     links = parse_share_text("https://v.douyin.com/Arg0O9617Rg/长按复制此条消息")
     check("不含中文", "长按" not in links[0].url, links[0].url)
     check("URL 正确", links[0].url == "https://v.douyin.com/Arg0O9617Rg/", links[0].url)
 
-    print("\n[3] 链接在文案中间 + 中文句号结尾")
+    section("[3] 链接在文案中间 + 中文句号结尾")
     links = parse_share_text("打开抖音 https://v.douyin.com/AbCdEf/。 查看更多")
     check("去掉中文句号", links[0].url == "https://v.douyin.com/AbCdEf/", links[0].url)
 
 
 def test_kinds():
-    print("\n[4] 各类型识别")
+    section("[4] 各类型识别")
     cases = [
         ("https://www.douyin.com/user/MS4wLjABAAAA1234", LinkKind.HOME),
         ("https://www.douyin.com/user/MS4wLjABAAAA1234?showTab=like", LinkKind.LIKE),
@@ -65,7 +55,7 @@ def test_kinds():
 
 
 def test_edge():
-    print("\n[5] 边界情况")
+    section("[5] 边界情况")
     check("空串", extract_urls("") == [])
     check("无链接文本", extract_urls("这里没有链接") == [])
     check("多个链接去重", len(extract_urls("https://v.douyin.com/A/ https://v.douyin.com/A/")) == 1)
@@ -81,7 +71,7 @@ def test_edge():
 
 
 def test_query_param():
-    print("\n[6] 查询参数拼接（修复 Like 的双 ? 问题）")
+    section("[6] 查询参数拼接（修复 Like 的双 ? 问题）")
     check("无参数时加 ?",
           with_query_param("https://www.douyin.com/user/X", showTab="like")
           == "https://www.douyin.com/user/X?showTab=like")
@@ -101,7 +91,7 @@ def test_iesdouyin():
     只认 /user/ 开头，/share/user/ 判成 UNKNOWN，界面随即把主页当"单条作品"
     去下载并解析失败 —— 用户看到的现象是"主页链接识别不出来"。
     """
-    print("\n[7] 老分享域 iesdouyin.com（短链展开后的实际形态）")
+    section("[7] 老分享域 iesdouyin.com（短链展开后的实际形态）")
 
     SEC = "MS4wLjABAAAA4tkXh3WTtgEwSB9WEdGQndFL0nvF"
     cases = [
@@ -124,7 +114,7 @@ def test_iesdouyin():
           classify_url("https://www.iesdouyin.com/share/whatever/123") == LinkKind.UNKNOWN,
           classify_url("https://www.iesdouyin.com/share/whatever/123"))
 
-    print("\n[8] 规范化：老分享域 → www.douyin.com 标准形式")
+    section("[8] 规范化：老分享域 → www.douyin.com 标准形式")
     check("share/user 换成 /user/",
           canonical_url(f"https://www.iesdouyin.com/share/user/{SEC}?u_code=abc")
           == f"https://www.douyin.com/user/{SEC}",
@@ -147,7 +137,4 @@ if __name__ == "__main__":
     test_edge()
     test_query_param()
     test_iesdouyin()
-    print("\n" + "=" * 60)
-    print(f"结果：通过 {passed}，失败 {failed}")
-    print("=" * 60)
-    sys.exit(1 if failed else 0)
+    finish()

@@ -23,17 +23,7 @@ from core.services.author_service import (  # noqa: E402
 )
 from core.storage import ConfigDB  # noqa: E402
 
-passed, failed = 0, 0
-
-
-def check(name, cond, detail=""):
-    global passed, failed
-    if cond:
-        passed += 1
-        print(f"  [通过] {name}")
-    else:
-        failed += 1
-        print(f"  [失败] {name} {detail}")
+from tools.testkit import check, finish, section  # noqa: E402
 
 
 def seed_dir(root: str, mode: str, folder: str, files=("v1.mp4", "v2.mp4")):
@@ -56,7 +46,7 @@ def make_author(sec_uid="MS4wLjABAAAA_uid1", nickname="旧昵称", count=0):
 
 
 def scenario_create_and_identify():
-    print("\n[1] 首次访问：建档并识别身份")
+    section("[1] 首次访问：建档并识别身份")
     with tempfile.TemporaryDirectory() as td:
         db = ConfigDB(Path(td) / "db" / "t.db")
         db.init_schema(auto_migrate=False)
@@ -79,12 +69,12 @@ def scenario_create_and_identify():
         check("重复访问不新增", db.author_count() == 1, db.author_count())
         check("仍是同一条", again["id"] == record["id"])
 
-        print("\n[2] 作者信息不完整时不建档")
+        section("[2] 作者信息不完整时不建档")
         check("缺 sec_uid", reg.sync(AuthorInfo(nickname="匿名")) is None)
         check("传 None", reg.sync(None) is None)
         check("没有产生脏数据", db.author_count() == 1, db.author_count())
 
-        print("\n[2b] 老库里存的短链：再同步一次就换成长链")
+        section("[2b] 老库里存的短链：再同步一次就换成长链")
         legacy = db.upsert_author(sec_uid="MS4wLjABAAAA_old", nickname="老库主播",
                                   homepage_url="https://v.douyin.com/oldlink/")
         check("种子里确实是短链",
@@ -94,7 +84,7 @@ def scenario_create_and_identify():
         check("短链被展开后的长链替掉",
               healed["homepage_url"].endswith("MS4wLjABAAAA_old"), str(healed))
 
-        print("\n[3] 按 URL 反查档案（供失败标记使用）")
+        section("[3] 按 URL 反查档案（供失败标记使用）")
         found = find_record_by_url(db, "https://www.douyin.com/user/MS4wLjABAAAA_uid1")
         check("规范化长链能查到", found is not None and found["id"] == record["id"], str(found))
         found2 = find_record_by_url(db, "https://www.douyin.com/user/MS4wLjABAAAA_uid1?tt=1")
@@ -106,7 +96,7 @@ def scenario_create_and_identify():
 
 
 def scenario_nickname_change():
-    print("\n[4] 昵称改名：磁盘目录同步改名")
+    section("[4] 昵称改名：磁盘目录同步改名")
     with tempfile.TemporaryDirectory() as td:
         db = ConfigDB(Path(td) / "db" / "t.db")
         db.init_schema(auto_migrate=False)
@@ -146,7 +136,7 @@ def scenario_nickname_change():
 
 
 def scenario_merge_and_missing_dir():
-    print("\n[5] 改名时目标目录已存在：合并而非覆盖")
+    section("[5] 改名时目标目录已存在：合并而非覆盖")
     with tempfile.TemporaryDirectory() as td:
         db = ConfigDB(Path(td) / "db" / "t.db")
         db.init_schema(auto_migrate=False)
@@ -166,7 +156,7 @@ def scenario_merge_and_missing_dir():
         check("c.mp4 未被删", os.path.exists(os.path.join(merged, "c.mp4")))
         check("数据库仍完成改名", record["nickname"] == "新名")
 
-        print("\n[6] 磁盘上没有目录时改名只动数据库")
+        section("[6] 磁盘上没有目录时改名只动数据库")
         reg2 = AuthorRegistry(db, save_dir=os.path.join(td, "empty"))
         record2 = reg2.sync(make_author(nickname="新名2"))
         check("昵称仍更新", record2["nickname"] == "新名2")
@@ -176,7 +166,7 @@ def scenario_merge_and_missing_dir():
 
 
 def scenario_stats_and_link():
-    print("\n[7] 统计回填")
+    section("[7] 统计回填")
     with tempfile.TemporaryDirectory() as td:
         db = ConfigDB(Path(td) / "db" / "t.db")
         db.init_schema(auto_migrate=False)
@@ -201,7 +191,7 @@ def scenario_stats_and_link():
         reg.clear_error(record)
         check("错误标记清除", db.get_author(record["id"])["last_error"] is None)
 
-        print("\n[8] 清单条目关联档案")
+        section("[8] 清单条目关联档案")
         db.add_download_item("home", "https://v.douyin.com/zzz/", "备注")
         item = db.get_download_list(only_enabled=False)[0]
         db.link_list_author(item["id"], record["id"])
@@ -216,7 +206,7 @@ def scenario_stats_and_link():
 
 
 def scenario_rows_for_ui():
-    print("\n[9] UI 表格数据（不含两个内部日期）")
+    section("[9] UI 表格数据（不含两个内部日期）")
     with tempfile.TemporaryDirectory() as td:
         db = ConfigDB(Path(td) / "db" / "t.db")
         db.init_schema(auto_migrate=False)
@@ -243,7 +233,7 @@ def scenario_front_page_fields():
     真机踩过：页面给的是 `secUid`（驼峰），老解析只认 `sec_uid`，
     结果昵称拿到了、主键丢了 —— `sync()` 拒绝建档，主页清单一直是空的。
     """
-    print("\n[10] 主页 SSR 解析：驼峰字段与 sec_uid 兜底")
+    section("[10] 主页 SSR 解析：驼峰字段与 sec_uid 兜底")
     from core.url_parser import extract_sec_uid  # noqa: E402
 
     camel = {"user": {"user": {
@@ -311,7 +301,7 @@ def scenario_backfill_downloaded():
     下载记录也一条条都在，界面却显示「已下载 0」—— 因为重跑采集时作品全被
     skip_existing 跳过，增量是 0，而 downloaded_count 只做增量累加。
     """
-    print("\n[11] 新建档案时按下载记录回填已下载数")
+    section("[11] 新建档案时按下载记录回填已下载数")
     with tempfile.TemporaryDirectory() as td:
         db = ConfigDB(Path(td) / "db" / "t.db")
         db.init_schema(auto_migrate=False)
@@ -365,7 +355,7 @@ def scenario_backfill_downloaded():
 
 
 def scenario_end_to_end():
-    print("\n[12] 端到端：跑一次主页下载，看看档案自动记了什么")
+    section("[12] 端到端：跑一次主页下载，看看档案自动记了什么")
     from tools.test_service import (  # noqa: E402 - 复用服务层测试里的假适配器
         FakeBrowser,
         FakeFetcher,
@@ -394,7 +384,7 @@ def scenario_end_to_end():
         service.close()
         service.db.close()
 
-        print("\n[13] 作者改了昵称后再跑一次：目录跟着改")
+        section("[13] 作者改了昵称后再跑一次：目录跟着改")
         renamed_front = {
             "user": {"user": {"nickname": "改名后的作者", "sec_uid": "MS4wLjABAAAA",
                               "aweme_count": 9}}
@@ -437,7 +427,4 @@ if __name__ == "__main__":
     scenario_front_page_fields()
     scenario_backfill_downloaded()
     scenario_end_to_end()
-    print("\n" + "=" * 60)
-    print(f"结果：通过 {passed}，失败 {failed}")
-    print("=" * 60)
-    sys.exit(1 if failed else 0)
+    finish()

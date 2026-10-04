@@ -17,30 +17,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.main import parse_args, resolve_url_arg  # noqa: E402
 
-PASSED = 0
-FAILED = 0
+from tools.testkit import check, section, summary  # noqa: E402
 
 SHARE = "长按复制此条消息，打开抖音搜索，查看TA的更多作品。 https://v.douyin.com/Arg0O9617Rg/"
 SHORT = "https://v.douyin.com/Arg0O9617Rg/"
 
 
-def check(name: str, condition: bool, detail: str = "") -> None:
-    global PASSED, FAILED
-    if condition:
-        PASSED += 1
-        print(f"  [OK] {name}")
-    else:
-        FAILED += 1
-        print(f"  [FAIL] {name} {detail}")
-
-
 def main() -> int:
-    print("[1] 加了引号：--url 拿到整段")
+    section("[1] 加了引号：--url 拿到整段")
     args = parse_args(["home", "--url", SHARE])
     check("mode 正确", args.mode == "home", str(args.mode))
     check("整段文案取回", resolve_url_arg(args) == SHARE, repr(resolve_url_arg(args)))
 
-    print("\n[2] 没加引号：shell 把文案拆成两个参数")
+    section("[2] 没加引号：shell 把文案拆成两个参数")
     args = parse_args(["home", "--url", "长按复制此条消息，打开抖音搜索，查看TA的更多作品。",
                        SHORT])
     check("mode 仍是 home", args.mode == "home", str(args.mode))
@@ -48,21 +37,21 @@ def main() -> int:
     check("网址落进了 extra", SHORT in (args.extra or []), str(args.extra))
     check("拼回完整文案", joined == SHARE, repr(joined))
 
-    print("\n[3] 完全不用 --url，直接跟在模式后面")
+    section("[3] 完全不用 --url，直接跟在模式后面")
     args = parse_args(["home", "长按复制此条消息，打开抖音搜索，查看TA的更多作品。", SHORT])
     check("拼回完整文案", resolve_url_arg(args) == SHARE, repr(resolve_url_arg(args)))
 
-    print("\n[4] 只有网址")
+    section("[4] 只有网址")
     args = parse_args(["home", "--url", SHORT])
     check("返回原网址", resolve_url_arg(args) == SHORT, repr(resolve_url_arg(args)))
 
-    print("\n[5] 不带链接的模式")
+    section("[5] 不带链接的模式")
     args = parse_args(["batch", "--threads", "8"])
     check("batch 无 url", resolve_url_arg(args) is None, repr(resolve_url_arg(args)))
     args = parse_args(["favorite"])
     check("favorite 无 url", resolve_url_arg(args) is None, repr(resolve_url_arg(args)))
 
-    print("\n[6] 端到端：拼出来的文案能被服务层提取")
+    section("[6] 端到端：拼出来的文案能被服务层提取")
     from core.url_parser import parse_share_text
 
     args = parse_args(["home", "--url", "长按复制此条消息，打开抖音搜索，查看TA的更多作品。",
@@ -71,10 +60,7 @@ def main() -> int:
     check("提取到 1 个链接", len(links) == 1, str(links))
     check("提取结果是短链", links and links[0].url == SHORT, str(links[0] if links else None))
 
-    print("\n" + "=" * 60)
-    print(f"结果：通过 {PASSED}，失败 {FAILED}")
-    print("=" * 60)
-    return 0 if FAILED == 0 else 1
+    return summary()
 
 
 if __name__ == "__main__":
