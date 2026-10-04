@@ -33,6 +33,28 @@ $Version = (& $Python -c "import tomllib;print(tomllib.load(open('pyproject.toml
 if (-not $Version) { throw "读不到版本号" }
 Write-Host "  本次产物版本：$Version"
 
+# ---------------------------------------------------------------- 1b 挪走便携数据
+# 带上 PORTABLE 标记之后，这份目录自己就是数据根，用户的配置库（含登录 cookie）、
+# 下载记录、日志都长在它下面的 data\ 里，而 data\ **不在** win-unpacked 里。第 6 步
+# 要把它整个删掉重建，所以先挪到 build\ 下暂存，压完 zip（zip 里不许带 config.db）
+# 再挪回来。刻意在**这里**就挪，而不是等到第 6 步：便携版开着的时候这一步会失败，
+# 当场就能报出"先关掉它"，不必白跑 PyInstaller + electron-builder 五分钟才轮到报错。
+$PortableDir = Join-Path $Out "DouyinVideo-$Version-portable"
+$DataKeep = Join-Path $Root "build\_portable-data-keep"
+$ExistingData = Join-Path $PortableDir "data"
+$Kept = $false
+if (Test-Path $ExistingData) {
+    if (Test-Path $DataKeep) { Remove-Item $DataKeep -Recurse -Force }
+    try {
+        Move-Item $ExistingData $DataKeep
+    } catch {
+        throw ("便携版还开着：$PortableDir\data 挪不动（多半是程序还在跑）。`n" +
+               "     先把它关掉（任务栏/托盘里那个 DouyinVideo）再出包。")
+    }
+    $Kept = $true
+    Write-Host "  先把上一次的 data\ 挪到 $DataKeep 暂存，压完包放回"
+}
+
 # ---------------------------------------------------------------- 2 前端
 Step "2/6 构建前端（vite）"
 Push-Location ui
@@ -90,22 +112,14 @@ try {
 # **data\ 必须原地保住**：带上 PORTABLE 标记之后，这份目录自己就是数据根，
 # 用户的配置库（含登录 cookie）、下载记录、日志都长在 data\ 下面；而它**不在**
 # win-unpacked 里（那是构建产物，谁也没跑过），所以下面这套"重建目录"的动作
-# 会把它连根删掉。做法是：先把它挪到 build\ 下暂存 -> 重建目录 -> 压 zip ->
-# 再挪回来。刻意在**压 zip 之后**才放回：zip 里不许出现 config.db（见上面那条
-# 凭据红线），而本地这份目录是拿来直接双击运行的，它该带着用户的数据。
-Step "6/6 放 PORTABLE 标记并压 portable zip（保住目录里已有的 data\）"
+# 会把它连根删掉。做法是：第 1b 步先挪到 build\ 下暂存 -> 这里重建目录、压 zip ->
+# finally 里挪回来。放回刻意排在**压 zip 之后**：zip 里不许出现 config.db（见上面
+# 那条凭据红线），而本地这份目录是拿来直接双击运行的，它该带着用户的数据。
+Step "6/6 放 PORTABLE 标记并压 portable zip（data\ 压完再放回）"
 $Unpacked = Join-Path $Out "win-unpacked"
 if (-not (Test-Path $Unpacked)) { throw "找不到 dir 产物 $Unpacked" }
-$PortableDir = Join-Path $Out "DouyinVideo-$Version-portable"
-$DataKeep = Join-Path $Root "build\_portable-data-keep"
-if (Test-Path $DataKeep) { Remove-Item $DataKeep -Recurse -Force }
-$ExistingData = Join-Path $PortableDir "data"
-$Kept = $false
-if (Test-Path $ExistingData) {
-    Move-Item $ExistingData $DataKeep
-    $Kept = $true
-    Write-Host "  先把上一次的 data\ 挪到 $DataKeep 暂存，压完包放回"
-}
+# data\ 在第 1b 步就已经挪走了（$DataKeep），这里只管重建目录、压包、放回。
+# **不要**在这里再 Remove-Item $DataKeep —— 那正是要保住的那份用户数据。
 try {
     if (Test-Path $PortableDir) { Remove-Item $PortableDir -Recurse -Force }
     Copy-Item $Unpacked $PortableDir -Recurse
@@ -116,7 +130,7 @@ try {
 }
 finally {
     # 出错也要放回去：那里面是用户的数据，不是可以重算的中间产物。
-    # 暂时找不到它时（比如磁盘满）绝不会静默丢掉，路径会打出来。
+    # 真放不回时（比如磁盘满）绝不静默丢掉，路径会打出来。
     if ($Kept -and (Test-Path $DataKeep)) {
         Move-Item $DataKeep $ExistingData
         Write-Host "  data\ 已放回 $PortableDir"
