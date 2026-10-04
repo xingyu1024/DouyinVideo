@@ -38,7 +38,7 @@ from core.services import DownloadService  # noqa: E402
 from core.services.author_service import find_record_by_url  # noqa: E402
 from core.storage import ConfigDB  # noqa: E402
 
-import core.services.download_service as ds  # noqa: E402
+import core.services.download_service.pacing as pacing  # noqa: E402
 
 from tools.testkit import check, section, summary  # noqa: E402
 
@@ -54,7 +54,7 @@ class _FastTime:
         pass
 
 
-ds.time = _FastTime()  # type: ignore[assignment]
+pacing.time = _FastTime()  # type: ignore[assignment]
 
 
 # ---------------- 假适配器 ----------------

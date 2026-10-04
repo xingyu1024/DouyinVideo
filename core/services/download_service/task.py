@@ -1,0 +1,114 @@
+# -*- coding: utf-8 -*-
+"""任务历史与收尾汇总。"""
+
+from __future__ import annotations
+
+from typing import Any, Dict
+
+from core.naming import format_size
+
+
+class TaskHistoryMixin:
+    def _reset_run_stats(self) -> None:
+        self._media_counts = {"video": 0, "image": 0}
+        self._downloaded_ids = set()
+        self._skipped_aweme_count = 0
+
+    # ---------- 任务历史（task_run） ----------
+
+    def _begin_task_run(self, mode: str, url: str, label: str) -> None:
+        """开一条任务历史。写不进去也不影响下载，只是少一条记录。"""
+        self._current_run_id = None
+        # pool.stats 是跨任务累计的（重建下载池时还会 merge），
+        # 所以这里先拍一张基线，收尾时用差值算出「本次」的量。
+        self._stats_baseline = self.stats.as_dict()
+        db = self.db
+        if db is None or not hasattr(db, "start_task_run"):
+            return       # 极简替身（测试桩）没有这套接口，静默跳过
+        try:
+            self._current_run_id = db.start_task_run(
+                mode, target_url=url or "", target_label=label or "",
+                trigger=self.trigger,
+            )
+        except Exception as exc:  # noqa: BLE001
+            self.ctx.log(f"写入任务历史失败：{exc}", "warn")
+
+    def _run_stats_delta(self) -> Dict[str, int]:
+        """本次这一段的量。`pool.stats` 是跨任务累计的，只能跟基线做差。"""
+        now = self.stats.as_dict()
+        base = self._stats_baseline or {}
+        return {key: max(0, value - int(base.get(key, 0) or 0))
+                for key, value in now.items()}
+
+    def _accumulate_run_stats(self, run: Dict[str, int]) -> None:
+        """把刚跑完这段的量并进整批汇总，供收尾打印。
+
+        批量任务里每位主播各算一段，所以是累加而不是覆盖——否则整批的汇总
+        只剩最后一位的量。
+        """
+        previous = self._task_summary
+        self._task_summary = (
+            dict(run) if previous is None
+            else {key: value + previous.get(key, 0) for key, value in run.items()}
+        )
+
+    def _end_task_run(self) -> None:
+        """收尾任务历史：状态与计数一次写回。"""
+        run_id = self._current_run_id
+        if run_id is None:
+            return
+        self._current_run_id = None
+        db = self.db
+        if db is None or not hasattr(db, "finish_task_run"):
+            return
+        stats = self._run_stats_delta()
+        # 作品级去重跳过不进 pool.stats（它只数文件），这里跟写库口径一起补上
+        skipped_works = stats["skipped"] + self._skipped_aweme_count
+        self._accumulate_run_stats({**stats, "skipped": skipped_works})
+        if self.token is not None and self.token.is_cancelled():
+            status = "cancelled"
+        elif stats["total"] and not stats["success"] and stats["failed"] == stats["total"]:
+            status = "failed"        # 一个文件都没下来
+        elif self.last_error and not stats["success"]:
+            # 采集/解析阶段就出错了（此时可能连一个任务都没产生）
+            status = "failed"
+        else:
+            # 有成功、或全部是"已存在跳过"，都算正常完成；部分失败不改变整体状态
+            status = "completed"
+        try:
+            self.db.finish_task_run(
+                run_id, status=status,
+                total_count=stats["total"], success_count=stats["success"],
+                failed_count=stats["failed"],
+                skipped_count=skipped_works,
+                total_bytes=stats["bytes"],
+            )
+        except Exception as exc:  # noqa: BLE001
+            self.ctx.log(f"写入任务历史失败：{exc}", "warn")
+
+    def _finish(self, summarize: bool, title: str = "") -> None:
+        self._end_task_run()          # 先落任务历史（顺带把这段的量并进汇总）
+        self.browser.home()
+        self.ctx.state("finished", title)
+        if summarize:
+            # 打的是本次任务的量（_end_task_run 里累加的），不是下载池那份
+            # 跨任务的累计值——否则同一个程序里跑第二次任务，汇总会把第一次的
+            # 也算进来。库里存的也是这个口径，两边对得上。
+            stats = self._task_summary or {
+                key: 0 for key in ("total", "success", "failed", "skipped",
+                                   "cancelled", "bytes")
+            }
+            self._task_summary = None
+            self.ctx.log("=" * 53)
+            if title:
+                self.ctx.log(f"* {title} 完成")
+            self.ctx.log(f"* 文件总数：{stats['total']}")
+            self.ctx.log(f"* 成功下载：{stats['success']}")
+            self.ctx.log(f"* 跳过已存在：{stats['skipped']}")
+            self.ctx.log(f"* 失败：{stats['failed']}")
+            if stats.get("cancelled"):
+                # 取消不计进文件总数（见 DownloadPool._record），单独说一句，
+                # 否则"停了以后什么都没下"看着像出了错
+                self.ctx.log(f"* 已取消：{stats['cancelled']}")
+            self.ctx.log(f"* 总流量：{format_size(stats['bytes'])}")
+            self.ctx.log("=" * 53)

@@ -366,8 +366,10 @@ def scenario_kind_whitelist() -> None:
 
     # 下载服务里出现的 kind 字面量：不能有白名单外的，也不能漏掉白名单里的
     # （漏掉说明那个 kind 已经没人用，白名单该跟着收）
-    source = (ROOT / "core" / "services" / "download_service.py").read_text(
-        encoding="utf-8")
+    source = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in sorted((ROOT / "core" / "services" / "download_service").glob("*.py"))
+    )
     used = set(re.findall(r'kind="([^"]+)"', source))
     check("下载服务用到的 kind 都在白名单里", used <= set(DOWNLOAD_KINDS),
           f"白名单外的：{sorted(used - set(DOWNLOAD_KINDS))}")

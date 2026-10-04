@@ -1,0 +1,48 @@
+# -*- coding: utf-8 -*-
+"""下载服务的模式、接口与等待常量。"""
+
+MODE_LABELS = {
+    "home": "主页作品",
+    "like": "喜欢",
+    "collection": "合集",
+    "favorite": "收藏",
+    "single": "单条作品",
+}
+
+MODE_DIRS = {
+    "home": "主页",
+    "like": "喜欢",
+    "collection": "合集",
+    "favorite": "收藏",
+    # 单条作品落在主页目录下：它本来就属于某个作者的主页
+    "single": "主页",
+}
+
+# 各模式要监听的接口路径
+LISTEN_PATHS = {
+    "home": "/aweme/v1/web/aweme/post/",
+    "like": "/aweme/v1/web/aweme/favorite/",
+    "favorite": "/aweme/v1/web/aweme/listcollection/",
+}
+
+MAX_EMPTY_ROUNDS = 6
+SELF_URL = "https://www.douyin.com/user/self"
+FAVORITE_URL = "https://www.douyin.com/user/self?showTab=favorite_collection"
+
+# 导航后的等待时长。BrowserPort.goto() 只等 DOMContentLoaded，而抖音的作品
+# 数据是页面加载后再由 XHR 填进来的；立刻取 front_page_data() 会拿到空壳。
+# 这里刻意用固定等待而不是 wait_for_function：接口路径与渲染时机随版本变化，
+# 绑死选择器/接口反而更脆。数值是实测够用的下限，抽成常量便于统一调整。
+SETTLE_AFTER_GOTO = 2.0       # 主页/作品页：等 SSR 数据就位
+SETTLE_AFTER_TAB_SWITCH = 5.0  # 切到「喜欢/收藏」标签：等新一页 XHR 回来
+
+__all__ = [
+    "MODE_LABELS",
+    "MODE_DIRS",
+    "LISTEN_PATHS",
+    "MAX_EMPTY_ROUNDS",
+    "SELF_URL",
+    "FAVORITE_URL",
+    "SETTLE_AFTER_GOTO",
+    "SETTLE_AFTER_TAB_SWITCH",
+]
