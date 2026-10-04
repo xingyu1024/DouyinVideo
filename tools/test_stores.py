@@ -23,6 +23,9 @@ from tools.testkit import check, finish, section  # noqa: E402
 
 TASK_JS = (ROOT / "ui" / "src" / "stores" / "task.js").read_text(encoding="utf-8")
 SESSION_JS = (ROOT / "ui" / "src" / "stores" / "session.js").read_text(encoding="utf-8")
+AUTHOR_LIST_VUE = (ROOT / "ui" / "src" / "views" / "AuthorListView.vue").read_text(
+    encoding="utf-8"
+)
 
 
 def scenario_reconnect_guard() -> None:
@@ -52,10 +55,25 @@ def scenario_log_buffer() -> None:
         r"export function clearLogs\(\)\s*\{[\s\S]*?logBuffer = \[\]", TASK_JS)))
 
 
+def scenario_author_collect_queue() -> None:
+    """行内「采集这一位」必须能在有任务运行时排进队列，而不是被前端挡住。"""
+    section("[3] 主页清单：单个主播采集可排队")
+    check("collect 不再因 task.running 提前返回",
+          not re.search(
+              r"async function collect\(row\)[\s\S]{0,180}?if \(task\.running\) return;",
+              AUTHOR_LIST_VUE,
+          ))
+    check("行内采集按钮不再随任务运行禁用",
+          not re.search(r'"row-collect"\s*,\s*task\.running', AUTHOR_LIST_VUE))
+    check("排队任务带主播昵称标签",
+          "采集 ${row.nickname" in AUTHOR_LIST_VUE)
+
+
 if __name__ == "__main__":
     print("=" * 60)
     print("前端 store 源码守卫（不依赖 node 与 Electron）")
     print("=" * 60)
     scenario_reconnect_guard()
     scenario_log_buffer()
+    scenario_author_collect_queue()
     finish()

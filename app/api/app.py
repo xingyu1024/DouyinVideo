@@ -81,9 +81,9 @@ MODE_LABELS: Dict[str, str] = {
 
 # 允许"排队"的任务模式：忙的时候不拒绝，排进 TaskRunner 的待跑队列，
 # 等当前任务收尾再自动开跑（见 app/api_context.TaskRunner）。
-# 只放不下文件的那两个：它们耗时短、用户想到就该能记下来；而下载类任务是
-# 几十分钟的大活，默默排队只会让人以为"点了没反应"。
-QUEUEABLE_MODES = frozenset({"author", "refresh"})
+# home 是单个主播的采集：排队时会带主播昵称，界面的排队角标能分辨；
+# authors / batch 这类整批任务仍忙则拒绝，避免一次点下去叠出一长串大活。
+QUEUEABLE_MODES = frozenset({"author", "refresh", "home"})
 
 
 def free_port() -> int:
@@ -524,7 +524,7 @@ class ApiApp:
 
     # ---------- 任务 ----------
 
-    def start_task(self, mode: str, url: str = "") -> Dict[str, Any]:
+    def start_task(self, mode: str, url: str = "", label: str = "") -> Dict[str, Any]:
         if not self.ready:
             return {"ok": False, "error": "内核尚未就绪"}
         mode = (mode or "").strip()
@@ -560,7 +560,8 @@ class ApiApp:
             return service.download_batch()
 
         return self.runner.submit(
-            mode, MODE_LABELS[mode], runner, queue=mode in QUEUEABLE_MODES
+            mode, (label or "").strip() or MODE_LABELS[mode], runner,
+            queue=mode in QUEUEABLE_MODES,
         )
 
     def note(self, message: str, level: str = "info") -> Dict[str, Any]:

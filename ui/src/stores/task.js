@@ -61,8 +61,8 @@ export const task = reactive({
   logs: [],
   /**
    * 排队等着的任务（内核接受了、但当前任务还没跑完）。
-   * 只有"加入主页清单 / 检测更新"这类不下文件的短任务会走这条路：
-   * 忙的时候不拒绝，排进内核的待跑队列（见 app/api_context.TaskRunner）。
+   * 「加入主页清单 / 检测更新 / 单个主播采集」会走这条路：忙的时候不拒绝，
+   * 排进内核的待跑队列（见 app/api_context.TaskRunner）。
    * 界面必须把它显示出来 —— 排队最难受的就是"点完半天没反应"。
    */
   queued: [],
@@ -324,8 +324,8 @@ export function startTicker() {
 
 // ---------------------------------------------------------------- 动作
 
-export async function startTask(mode, url = "") {
-  const result = await post("/api/tasks", { mode, url });
+export async function startTask(mode, url = "", label = "") {
+  const result = await post("/api/tasks", { mode, url, label });
   if (!result.ok) {
     notify(false, "无法启动", result.error || "");
     return result;

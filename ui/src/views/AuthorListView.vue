@@ -13,10 +13,10 @@
  * 几个入口都是「起任务」，不是「改数据」：内核的任务槽是串行的（同一个 Playwright
  * 页面不能并发），所以「采集全部」走 mode=authors 让内核自己跑完整批，界面绝不用
  * 连发 N 次请求。
- * 另外两个不下文件的短任务——「加入主播」（mode=author）与「检测更新」
- * （mode=refresh）——内核允许**排队**：忙的时候不拒绝，排进待跑队列等当前任务收尾
- * （见 app/api_context.TaskRunner）。它们一样要开一次页面才能认出身份/读到计数，
- * 所以是排队而不是并发。
+ * 「加入主播」（mode=author）、「检测更新」（mode=refresh）与行内「采集这一位」
+ * （mode=home）内核都允许**排队**：忙的时候不拒绝，排进待跑队列等当前任务收尾
+ * （见 app/api_context.TaskRunner）。它们一样要开一次页面才能干活，所以是排队
+ * 而不是并发。「采集全部」仍是忙则禁用：整批任务不参与排队。
  */
 import { computed, h, onBeforeUnmount, onMounted, ref } from "vue";
 import {
@@ -72,7 +72,7 @@ function onSort(value) {
 }
 
 /* 「采集全部」看的是整张清单，所以用未筛选的 counts.all，不是当前页的 total。
-   任务槽一次只容一个任务，运行中就禁用，避免点了被内核拒绝只剩一条通知。 */
+   整批任务不参与排队，任务运行中就禁用，避免点了被内核拒绝只剩一条通知。 */
 const collectAllDisabled = computed(() => task.running || !(data.authors.counts.all ?? 0));
 
 async function copy(url) {
@@ -104,13 +104,12 @@ async function askDelete(row) {
  * 没链接的老档案（当初只拿到昵称、地址没落库）就地说明，不给内核送空链接。
  */
 async function collect(row) {
-  if (task.running) return;
   const url = row.homepage_url || "";
   if (!url) {
     notify(false, "这条档案没有主页链接", "去主页重新采集一次这位主播即可补上");
     return;
   }
-  await startTask("home", url);
+  await startTask("home", url, `采集 ${row.nickname || `#${row.id}`}`);
 }
 
 /**
@@ -304,8 +303,8 @@ const columns = [
       h("div", { class: "flex items-center justify-end gap-1" }, [
         iconAction(
           "download",
-          task.running ? "已有任务在运行，先等它结束" : "采集这位主播的主页作品",
-          () => collect(row), false, "row-collect", task.running
+          task.running ? "已有任务在跑，点击排入采集队列" : "采集这位主播的主页作品",
+          () => collect(row), false, "row-collect"
         ),
         iconAction("openFolder", "打开存储位置", () => openPath(row.dir), false, "row-dir"),
         iconAction("edit", "修改", () => openEdit(row), false, "row-edit"),

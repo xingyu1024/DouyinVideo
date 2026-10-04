@@ -91,7 +91,7 @@ const showStep = computed(() => !progressOnly.value);
     </template>
     <span class="mono t-aux t-dim">{{ fmt.fmtDuration(task.elapsed) }}</span>
 
-    <!-- 排队项：不下文件的那两个短任务（加入清单 / 检测更新）忙时会排进队列。
+    <!-- 排队项：加入清单 / 检测更新 / 单个主播采集忙时会排进队列。
          没有这个角标，用户点完只会看到"没反应"，然后怀疑是不是没点上。 -->
     <span
       v-if="task.queued.length" class="queued" data-test="taskbar-queued"

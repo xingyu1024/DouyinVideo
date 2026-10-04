@@ -443,7 +443,11 @@ class ApiHandler(BaseHTTPRequestHandler):
             return self._author_update(int(path.rsplit("/", 1)[-1]), payload)
 
         if path == "/api/tasks":
-            return app.start_task(payload.get("mode", ""), payload.get("url", ""))
+            return app.start_task(
+                payload.get("mode", ""),
+                payload.get("url", ""),
+                payload.get("label", ""),
+            )
         if path == "/api/resolve":
             return self._resolve_url(str(payload.get("url", "")))
         if path == "/api/tasks/cancel":

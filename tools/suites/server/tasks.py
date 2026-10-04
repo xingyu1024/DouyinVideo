@@ -9,6 +9,7 @@ import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
+from app.api.app import QUEUEABLE_MODES
 from app.api_context import ApiObserver, EventBroadcaster, TaskRunner
 from app.server import ApiApp
 from core.cancel import CancellationToken
@@ -48,8 +49,20 @@ def scenario_task_and_events(client: Client, app: ApiApp) -> None:
     task_id = data.get("task_id")
     check("返回了 task_id", bool(task_id), str(data))
 
-    status, data = client.request("POST", "/api/tasks", {"mode": "home"})
-    check("运行中拒绝第二个任务", data.get("ok") is False, str(data)[:160])
+    status, data = client.request(
+        "POST", "/api/tasks",
+        {"mode": "home", "url": "https://x/2", "label": "采集 二号主播"},
+    )
+    check("运行中再点一位主播不拒绝、进队列",
+          status == 200 and data.get("ok") is True and data.get("queued") is True,
+          str(data)[:160])
+    queued_events = [
+        e for e in app.bus.recent()
+        if e.get("kind") == "task" and e.get("phase") == "queued"
+    ]
+    check("排队事件带主播标签（队列角标能分辨哪一位）",
+          any(e.get("label") == "采集 二号主播" for e in queued_events),
+          str(queued_events[-2:])[:200])
 
     thread.join(timeout=15)
     kinds = [e.get("kind") for e in received]
@@ -109,7 +122,11 @@ def scenario_task_queue() -> None:
          时候判为假，复位被跳过 —— 表现是"点过一次停止，之后再点开始就立刻
          失败，只能重启内核"。
     """
-    section("【5b】任务队列：短任务排队、下载类任务仍忙则拒绝")
+    section("【5b】任务队列：单个主播可排队、整批任务仍忙则拒绝")
+    check("单个主播采集在可排队集合里", "home" in QUEUEABLE_MODES,
+          str(sorted(QUEUEABLE_MODES)))
+    check("整批采集不在可排队集合里", "authors" not in QUEUEABLE_MODES,
+          str(sorted(QUEUEABLE_MODES)))
     bus = EventBroadcaster()
     token = CancellationToken()
     executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="queue-test")
@@ -148,8 +165,8 @@ def scenario_task_queue() -> None:
         check("status 报出队列长度", runner.status().get("queued") == 1,
               str(runner.status()))
 
-        third = runner.submit("home", "又一个下载任务", lambda: work("C"))
-        check("下载类任务仍然忙则拒绝（不默默排队）", not third.get("ok"), str(third))
+        third = runner.submit("authors", "主页批量", lambda: work("C"))
+        check("整批任务仍然忙则拒绝（不默默排队）", not third.get("ok"), str(third))
 
         gate.set()
         deadline = time.time() + 8

@@ -13,7 +13,7 @@
     python tools/run_tests.py                 # 全部套件
     python tools/run_tests.py storage server  # 只跑名字里带这些关键词的
     python tools/run_tests.py --skip-node     # 跳过所有要 node 的套件（CI 用）
-    python tools/run_tests.py --skip-electron # 只跳过真起 Electron 的两个（19 个）
+    python tools/run_tests.py --skip-electron # 只跳过真起 Electron 的两个（20 个）
     python tools/run_tests.py --jobs 4        # 并行跑（默认串行）
 
 两个"跳过"开关的区别（**别把 NODE_SUITES 拆掉**）：
@@ -146,7 +146,7 @@ def main() -> int:
     parser.add_argument("--skip-node", action="store_true",
                         help="跳过所有依赖 node 的套件")
     parser.add_argument("--skip-electron", action="store_true",
-                        help="只跳过真起 Electron 的套件（2 个，剩下 19 个）")
+                        help="只跳过真起 Electron 的套件（2 个，剩下 20 个）")
     parser.add_argument("--jobs", type=int, default=1,
                         help="并行跑几个套件，默认 1（串行）。各套件互相隔离，"
                              "但会一起抢 CPU 与磁盘，按机器情况调。")

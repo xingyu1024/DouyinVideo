@@ -28,8 +28,9 @@ class AuthorTasksMixin:
         和 `download_batch` 的差别只在数据源：那边读 `download_list`（命令行手加的
         待办地址），这里读 `author`（界面上看得见的主播档案）。
 
-        为什么必须是一个任务而不让界面连发 N 次 `home`：`TaskRunner` 是「忙则拒绝」
-        的串行单槽（同一个 Playwright 页面不能并发），连发只会从第二条开始全被拒。
+        为什么必须是一个任务而不让界面连发 N 次 `home`：`TaskRunner` 是串行单槽
+        （同一个 Playwright 页面不能并发），N 个 `home` 只会把下载任务逐个塞进
+        队列，既没有整批进度，也难以一次停止后统一统计。
         """
         self.apply_settings()
         rows = self.db.get_authors()
