@@ -14,7 +14,9 @@ import {
   refreshRecords,
   refreshRuns,
 } from "./data";
-import { bindEvents, bindSession, browser, startTicker, task } from "./task";
+import {
+  bindEvents, bindReconnect, bindSession, browser, resetReconnect, startTicker, task,
+} from "./task";
 
 const THEME_KEY = "dy.ui.theme";
 
@@ -32,6 +34,26 @@ export const session = reactive({
 // task.js 需要读写连接状态，但两个 store 不能互相 import（会成环），
 // 所以在模块初始化时把引用交过去。
 bindSession(session);
+
+/**
+ * SSE 断线重连时由 task.js 调用：重新问一次内核地址再探活。
+ *
+ * 只重建 EventSource 是不够的 —— 内核重启后端口会变（源码态每次随机），
+ * 拿着旧 base 重连等于永远连不上。这里顺着 `connect()` 的同一条路把地址
+ * 从外壳再要一次。
+ */
+bindReconnect(async () => {
+  if (window.desktopAPI) {
+    const info = await window.desktopAPI.info();
+    conn.value = {
+      base: info.apiBase,
+      token: info.token,
+      cdpPort: info.cdpPort,
+      projectRoot: info.projectRoot,
+    };
+  }
+  await refreshHealth();
+});
 
 export function readStoredTheme() {
   try {
@@ -51,6 +73,14 @@ export function setTheme(mode) {
   }
   applyTokens(session.theme);
   return session.theme;
+}
+
+// 重连放弃后（task.js 的 RECONNECT_MAX_ATTEMPTS 到顶）给用户一条出路：
+// 窗口重新聚焦时复位计数、立刻再试，不用重启界面。
+if (typeof window !== "undefined") {
+  window.addEventListener("focus", () => {
+    resetReconnect();
+  });
 }
 
 export function initTheme() {
@@ -116,6 +146,9 @@ export async function connect() {
     session.connecting = false;
   }
 
+  // 手动重连是新的一轮：历史计数（可能已在放弃上限）不清的话，
+  // 内核明明回来了 EventSource 却被上限挡住不再重试。
+  resetReconnect();
   bindEvents();
   startTicker();
 }

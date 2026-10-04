@@ -13,6 +13,15 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from .domain import DownloadJob, DownloadResult
 
+# 字节级进度（on_progress）的节流间隔，秒。
+#
+# 下载是每 chunk_size（默认 64KB）回调一次，一个 100MB 的视频就是 1600 次。
+# 每个观察者都要为这一次回调干活——写日志、发 SSE、刷新终端进度条——而人眼
+# 与界面一秒能看清楚的刷新本来就只有几十次。放在 core 里是**单一来源**：
+# 文件日志（adapters/file_log.py）与内核 API（app/api_context.py）都用它，
+# 别在各自那边再抄一个数。
+PROGRESS_FLUSH_SECONDS = 2.0
+
 
 # ---------------- 任务上下文：日志 / 状态 / 进度 / 统计 / 交互 ----------------
 
@@ -326,8 +335,13 @@ class FetcherPort(abc.ABC):
         ...
 
     @abc.abstractmethod
-    def fetch_json(self, url: str, headers: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
-        """请求接口并返回 dict（合集列表用）。"""
+    def fetch_json(self, url: str, headers: Optional[Dict[str, str]] = None,
+                   token: Optional[CancellationTokenPort] = None) -> Dict[str, Any]:
+        """请求接口并返回 dict（合集列表用）。
+
+        `token` 用于让重试退避可被取消：合集分页连着失败时要等 5/15/25 秒，
+        不能取消的话用户点了停止还得干等。被取消时抛 `CancelledError`。
+        """
 
 
 __all__ = [

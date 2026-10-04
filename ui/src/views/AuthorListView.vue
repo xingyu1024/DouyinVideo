@@ -18,7 +18,7 @@
  * （见 app/api_context.TaskRunner）。它们一样要开一次页面才能认出身份/读到计数，
  * 所以是排队而不是并发。
  */
-import { computed, h, onMounted, ref } from "vue";
+import { computed, h, onBeforeUnmount, onMounted, ref } from "vue";
 import {
   NButton,
   NDataTable,
@@ -317,6 +317,10 @@ const columns = [
 onMounted(() => {
   refreshAuthors();
 });
+
+// 搜索防抖的定时器要跟着组件一起走：输完字 320ms 内切走页面，
+// 那个定时器仍会发一次请求（请求本身无害，但没必要在卸载后再动 store）。
+onBeforeUnmount(() => clearTimeout(searchTimer));
 
 /* scroll-x 必须 ≥ 列宽合计，否则 naive 按 scroll-x 把表格压扁、昵称列被迫换行
    （同 RecordsView 里那个 minTableWidth 的道理）。多给的 60 是加这列之前就有的富余。

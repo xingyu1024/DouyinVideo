@@ -87,50 +87,61 @@ unset ELECTRON_RUN_AS_NODE          # Git Bash
 
 ## 测试
 
-21 个套件、共 **1000+ 项**（本机全量实测 1080；少数套件随本地库里的数据增减），
-全部离线可跑（下载 / 服务端测试起本地 HTTP，e2e 真起 Electron）。
-一条命令跑全部：
+22 个套件（本机全量实测：内核 20 套 **1051** 项，只调 `node` 读源码的 6 套 **231** 项，
+两个真起 Electron 的套件 16 / 88 项）。全部离线可跑（下载 / 服务端测试起本地 HTTP，
+e2e 真起 Electron）。一条命令跑全部：
 
 ```bash
-python tools/run_tests.py            # 全跑，按套件汇总，红绿看退出码
-python tools/run_tests.py storage    # 只跑文件名含关键词的套件
-python tools/run_tests.py --skip-node  # 跳过依赖 node/Electron 的套件
+.venv/Scripts/python.exe tools/run_tests.py            # 全跑，按套件汇总，红绿看退出码
+.venv/Scripts/python.exe tools/run_tests.py storage    # 只跑文件名含关键词的套件
+.venv/Scripts/python.exe tools/run_tests.py --skip-node      # 跳过 8 个要 node 的套件（剩 14）
+.venv/Scripts/python.exe tools/run_tests.py --skip-electron  # 只跳过 2 个起 Electron 的（剩 20）
+.venv/Scripts/python.exe tools/run_tests.py --jobs 4         # 并行跑（默认串行）
 ```
 
-`run_tests.py` 只认各套件收尾那行「结果：通过 N，失败 M」——认不出就按失败处理，
-不会静默显示成全绿（子进程按 UTF-8 输出，收尾行才解析得到）。
+**解释器必须是 `.venv/Scripts/python.exe`，不能用裸 `python`**：系统 python 没装
+playwright / requests，14 个内核套件会在 import 阶段一起退出。聚合器起跑前会探一次
+依赖，缺了就先把"你用的是哪个解释器"打在最前面 —— 否则那 13 行只会显示
+「未识别到结果行（按失败处理）」，看着像套件坏了。
 
-推上 GitHub 后，`.github/workflows/tests.yml` 会在每次 push / PR 用 `--skip-node`
-跑一遍内核侧套件。**这条命令在干净检出上必须能跑绿**：不依赖 `config/config.db`
-（它被 gitignore，CI 上没有）与 `ui/node_modules`。依赖 Electron 的 e2e 与
-`test_protocol_guard.py` 不进 CI，按下面「改界面后四步验证」在本机跑。
+`run_tests.py` 只认各套件收尾那行「结果：通过 N，失败 M」——认不出就按失败处理，
+不会静默显示成全绿（子进程按 UTF-8 输出，收尾行才解析得到）。每行还会带上该套件
+耗时，收尾汇总给出最慢的三个与总耗时，想知道"从哪儿省时间"不必自己掐表。
+
+推上 GitHub 后，`.github/workflows/tests.yml` 跑两个 job：`kernel` 用 `--skip-node`
+跑内核侧 14 套；`contracts` 跑另外 6 个**只调 `node`** 的套件（出包契约、版本单源、
+PS1 的 BOM、数据根判定、内核启动计划、更新器分档、预览口径、样式守卫）——它们不碰
+`ui/node_modules`、不开窗口，runner 自带 node 就够。**这条命令在干净检出上必须能跑绿**：
+不依赖 `config/config.db`（它被 gitignore，CI 上没有）与 `ui/node_modules`。
+`test_protocol_guard.py` 与 `test_ui_e2e.py` 要真起 Electron 与图形环境，不进 CI，
+按下面「改界面后四步验证」在本机跑。
 
 `test_ui_e2e.py` 有一批用例读 `config/config.db` 里的真实数据（行内采集按钮、修改弹窗、最近下载、
 记录路径能不能还原），空库时它们跳过而不是失败，库里有主播和下载记录时会多出一批
-（本机开发库实测 87 项，干净检出远少于这个数）：
+（本机开发库实测 88 项，干净检出远少于这个数）：
 
 ```bash
-python tools/test_storage.py         #  83   配置库（含旧配置迁移；干净检出上空库那节跳过）
-python tools/test_url_parser.py      #  35   链接识别
-python tools/test_naming.py          #  52   文件名模板
-python tools/test_downloader.py      #  43   多线程下载（起本地 HTTP 服务）
-python tools/test_service.py         #  78   采集模式编排（假浏览器，含主页批量 / 只加入清单 / 短链入口）
-python tools/test_record.py          #  61   数据层去重、任务历史与发布时间、类型白名单单源
-python tools/test_author.py          #  95   主页档案与改名
-python tools/test_server.py          # 177   内核 REST 接口（含静态/媒体/日志/打开目录的路径护栏）
-python tools/test_cli.py             #  11   命令行参数拼装
-python tools/test_logging.py         #  29   日志系统
-python tools/test_paths.py           #  17   路径锚点：APP_ROOT / DATA_ROOT 各形态
-python tools/test_save_root.py       #  28   保存根锚定：产物进数据根而不是 CWD，落库仍是相对串（有记录时 30）
-python tools/test_data_root.py       #  37   外壳数据根判定：PORTABLE 标记决定四种走法（要 node）
-python tools/test_kernel_launch.py   #  32   内核启动计划：源码态/打包态分叉怎么拼 argv（要 node）
-python tools/test_browser.py         #  42   浏览器适配器：三级回退选哪个 + 冻结态缺接管目标怎么报错 + 初始化失败回滚
-python tools/test_packaging.py       #  45   出包契约：builder 配置/脚本顺序/asar 与 resources 的目录名对得上 + 版本单源（要 node）
-python tools/test_protocol_guard.py  #  16   外部协议拦截：douyin:// 之类不弹 Microsoft Store（要 Electron）
-python tools/test_updater.py         #  80   自动更新：形态分档 + 版本比较 + 有无更新源（要 node）
-python tools/test_ui_style.py        #  19   样式守卫：禁色值字面量 / 对比度
-python tools/test_preview.py         #  16   预览类型单源：图集代表行走弹窗，视图里不许再抄白名单/标签表（要 node）
-python tools/test_ui_e2e.py          #  88   界面端到端（真起 Electron；读真实数据的那批空库时跳过）
+.venv/Scripts/python.exe tools/test_storage.py         #  91   配置库（含旧配置迁移；干净检出上空库那节跳过）
+.venv/Scripts/python.exe tools/test_url_parser.py      #  35   链接识别
+.venv/Scripts/python.exe tools/test_naming.py          #  52   文件名模板
+.venv/Scripts/python.exe tools/test_downloader.py      #  48   多线程下载（起本地 HTTP 服务）
+.venv/Scripts/python.exe tools/test_service.py         #  92   采集模式编排（假浏览器，含主页批量 / 只加入清单 / 短链入口）
+.venv/Scripts/python.exe tools/test_record.py          #  61   数据层去重、任务历史与发布时间、类型白名单单源
+.venv/Scripts/python.exe tools/test_author.py          #  95   主页档案与改名
+.venv/Scripts/python.exe tools/test_server.py          # 196   内核 REST 接口（含静态/媒体/日志/打开目录的路径护栏 + 进度节流）
+.venv/Scripts/python.exe tools/test_cli.py             #  11   命令行参数拼装
+.venv/Scripts/python.exe tools/test_logging.py         #  32   日志系统与日志清理
+.venv/Scripts/python.exe tools/test_paths.py           #  17   路径锚点：APP_ROOT / DATA_ROOT 各形态
+.venv/Scripts/python.exe tools/test_save_root.py       #  28   保存根锚定：产物进数据根而不是 CWD，落库仍是相对串（有记录时 30）
+.venv/Scripts/python.exe tools/test_data_root.py       #  37   外壳数据根判定：PORTABLE 标记决定四种走法（要 node）
+.venv/Scripts/python.exe tools/test_kernel_launch.py   #  32   内核启动计划：源码态/打包态分叉怎么拼 argv（要 node）
+.venv/Scripts/python.exe tools/test_browser.py         #  47   浏览器适配器：三级回退选哪个 + 冻结态缺接管目标怎么报错 + 初始化失败回滚 + 响应缓冲只留 JSON
+.venv/Scripts/python.exe tools/test_packaging.py       #  47   出包契约：builder 配置/脚本顺序/asar 与 resources 的目录名对得上 + 版本单源（要 node）
+.venv/Scripts/python.exe tools/test_protocol_guard.py  #  16   外部协议拦截：douyin:// 之类不弹 Microsoft Store（要 Electron）
+.venv/Scripts/python.exe tools/test_updater.py         #  80   自动更新：形态分档 + 版本比较 + 有无更新源（要 node）
+.venv/Scripts/python.exe tools/test_ui_style.py        #  19   样式守卫：禁色值字面量 / 对比度（要 node）
+.venv/Scripts/python.exe tools/test_preview.py         #  16   预览类型单源：图集代表行走弹窗，视图里不许再抄白名单/标签表（要 node）
+.venv/Scripts/python.exe tools/test_ui_e2e.py          #  88   界面端到端（真起 Electron；读真实数据的那批空库时跳过）
 ```
 
 **架构边界**（`core/` 不许依赖 `adapters/`、`app/` 与外部库）由 `test_downloader.py` 的

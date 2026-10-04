@@ -196,6 +196,9 @@ function startKernel(cdpPort) {
 
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
+      // 超时必须当场收掉子进程：失败路径会直接 app.quit()，
+      // 而 stopKernel 的强杀是延迟执行的兜底，等不到（见 killKernelChild）。
+      killKernelChild(child);
       reject(new Error("内核启动超时（15 秒），请检查 Python 环境与依赖是否完整"));
     }, 15000);
 
@@ -229,6 +232,34 @@ function startKernel(cdpPort) {
       reject(new Error(`无法启动内核：${error.message}`));
     });
   });
+}
+
+/**
+ * 立即收掉内核子进程（连同它拉起的浏览器进程树）。
+ *
+ * 为什么不能只靠 `stopKernel()` 里那个 1200ms 的强杀兜底：那条路是**延迟**执行
+ * 的，给内核留出优雅收尾的时间；而启动超时之后 `bootstrap()` 会直接
+ * `app.quit()`，Electron 不会等这个定时器，于是内核活下来，下一次启动就有两个
+ * 内核抢同一个数据根、SQLite 文件和 CDP 端口。
+ *
+ * Windows 上 `child.kill()` 只终止直接子进程，Chromium 那些孙进程还在，所以
+ * 再补一发 `taskkill /T`（用 `stdio: "ignore"`，不捕获输出）。
+ */
+function killKernelChild(child) {
+  if (!child || child.killed) return;
+  try {
+    child.kill();
+  } catch {
+    /* 已经退出了 */
+  }
+  if (process.platform === "win32" && child.pid) {
+    try {
+      spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"],
+            { stdio: "ignore", windowsHide: true });
+    } catch {
+      /* 尽力而为：强杀失败也不该盖住"启动超时"这个真正的错误 */
+    }
+  }
 }
 
 let kernelToken = "";
@@ -675,13 +706,20 @@ async function bootstrap() {
   app.commandLine.appendSwitch("disable-software-rasterizer");
 
   // 关闭 Chromium 沙箱是 POC 阶段的沙箱环境权宜之计（见 POC 报告：GPU 进程反复
-  // 崩溃、沙箱环境起不来）。真机通常不需要，所以默认只在开发模式关；打包态要用
-  // 显式开关才关，否则保留沙箱这一层纵深防御。
-  const allowNoSandbox = DEV_MODE || process.env.DY_ELECTRON_NO_SANDBOX === "1";
-  if (allowNoSandbox) {
+  // 崩溃、沙箱环境起不来）。**必须显式要求**才关，见下。
+  //
+  // 为什么不再跟着 DEV_MODE 自动关：--no-sandbox 是**进程级**全局开关，它同样作用
+  // 于加载真实抖音页面的那个 WebContentsView。开发态跑的是线上页面，而主窗口一侧
+  // 握着内核 token（preload 的 app:info），等于把一个纵深防御白送掉，只为省一个
+  // 环境变量。开发流程不受影响：`yarn start:dev` 已经把这个变量带上（见
+  // ui/package.json），e2e 也自己设了它。
+  if (process.env.DY_ELECTRON_NO_SANDBOX === "1") {
     app.commandLine.appendSwitch("no-sandbox");
   }
 
+  // CDP 调试端口在**打包态也必须开**：内核就是靠 connect_over_cdp 接管这个
+  // Chromium 才拿到登录态与页面的（外壳无条件传 --cdp-port）。关掉它等于把
+  // 「接管浏览器」整条功能砍掉，所以这里不能按 isPackaged 收窄。
   const cdpPort = Number(process.env.DY_CDP_PORT || (await freePort()));
   process.env.DY_CDP_PORT = String(cdpPort);
   app.commandLine.appendSwitch("remote-debugging-port", String(cdpPort));

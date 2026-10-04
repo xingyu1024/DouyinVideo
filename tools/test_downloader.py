@@ -21,7 +21,7 @@ from typing import Dict, List
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from adapters.fetcher import RequestsFetcher  # noqa: E402
-from core.cancel import CancellationToken  # noqa: E402
+from core.cancel import CancelledError, CancellationToken  # noqa: E402
 from core.domain import DownloadJob  # noqa: E402
 from core.downloader import DownloadPool, PoolConfig  # noqa: E402
 from core.ports import DownloadObserver, NullContext  # noqa: E402
@@ -402,6 +402,53 @@ def main() -> int:
         except PlaywrightError:
             raised = True
         check("其它类型的导航错误照旧抛出（不掩盖真故障）", raised)
+
+        # 10. 下载池空闲态与接口重试的取消
+        section("[10] 池子空闲态与接口重试可取消")
+        idle_pool = DownloadPool(RequestsFetcher(retries=0), NullContext(),
+                                 PoolConfig(workers=2), PeakObserver())
+        # 重建下载池前要问这一句：池子非空时换池会把在途结果记进被丢弃的 stats
+        check("新建的池子是空闲的", idle_pool.busy is False)
+        # 不取消令牌，靠服务端延迟让任务留在在途状态
+        idle_pool.submit_many(make_jobs(base_url, str(dest / "busy")))
+        busy_now = idle_pool.busy
+        idle_pool.wait()          # 收尾，并清掉已完成的 future
+        check("提交后在途任务让它变成非空闲", busy_now is True, str(busy_now))
+        check("wait() 收尾后又回到空闲", idle_pool.busy is False)
+        idle_pool.shutdown()
+
+        # fetch_json 的退避等待必须可取消：合集分页连着失败要等 5/15/25 秒，
+        # 点了停止不能还让人干等（过去用的是裸 time.sleep）。
+        cancelled_token = CancellationToken()
+        cancelled_token.cancel("测试取消")
+        raised_cancel = False
+        started_wait = time.time()
+        try:
+            RequestsFetcher(retries=2).fetch_json(
+                f"{base_url}/not_exists.json", token=cancelled_token
+            )
+        except CancelledError:
+            raised_cancel = True
+        except Exception as exc:  # noqa: BLE001 - 其它异常说明没走取消分支
+            print(f"     意外异常：{exc}")
+        check("已取消的 token 让 fetch_json 立刻抛 CancelledError", raised_cancel)
+        check("且不是等满退避才返回（< 2 秒）", time.time() - started_wait < 2.0,
+              f"{time.time() - started_wait:.2f}s")
+
+        # 4xx（403 频控 / cookie 失效这类）不该陪着重试白等 5/15/25 秒：
+        # 这个请求再发一次也是同样结果。5xx 与网络异常才走退避（原有行为）。
+        section("[11] 接口 4xx 不重试")
+        started_wait = time.time()
+        raised_404 = False
+        try:
+            RequestsFetcher(retries=2).fetch_json(f"{base_url}/not_exists.json")
+        except RuntimeError as exc:
+            raised_404 = "HTTP 404" in str(exc)
+        except Exception as exc:  # noqa: BLE001 - 其它异常说明没走到这条分支
+            print(f"     意外异常：{exc}")
+        check("404 直接报真实状态码", raised_404, f"耗时 {time.time() - started_wait:.2f}s")
+        check("4xx 不等退避（< 2 秒）", time.time() - started_wait < 2.0,
+              f"{time.time() - started_wait:.2f}s")
 
     finally:
         httpd.shutdown()

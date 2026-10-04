@@ -528,6 +528,44 @@ try:
 finally:
     browser_mod.PlaywrightBrowser._attach_remote = _saved_attach2
 
+section("【9】响应缓冲只留可能是接口数据的那些")
+
+
+class _FakeResponse:
+    def __init__(self, url: str, status: int = 200, content_type: str = "") -> None:
+        self.url = url
+        self.status = status
+        self.headers = {"content-type": content_type} if content_type else {}
+
+    def body(self) -> str:
+        return "{}"
+
+
+_resp_browser = browser_mod.PlaywrightBrowser()
+for _fake in (
+    _FakeResponse("https://www.douyin.com/aweme/v1/web/aweme/post/", 200,
+                  "application/json; charset=utf-8"),
+    _FakeResponse("https://p3.douyinpic.com/a.jpeg", 200, "image/jpeg"),
+    _FakeResponse("https://sf.douyin.com/app.js", 200, "text/javascript"),
+    _FakeResponse("https://sf.douyin.com/site.css", 200, "text/css"),
+    _FakeResponse("https://www.douyin.com/no-content-type", 200),
+    _FakeResponse("https://www.douyin.com/aweme/v1/web/aweme/post/", 403,
+                  "application/json"),
+):
+    _resp_browser._on_response(_fake)
+
+_kept = [r.url for r in _resp_browser._responses]
+check("JSON 接口响应被留下", any("aweme/post" in u for u in _kept), str(_kept))
+# 图片/JS/CSS 是页面上数量最多的响应，留它们等于让 Playwright 把 body
+# 一直缓存在 driver 里（长会话内存增长的主因）
+check("图片/JS/CSS 不再留存", not any(
+    u.endswith((".jpeg", ".js", ".css")) for u in _kept), str(_kept))
+check("拿不到 content-type 时照旧留存（宁可多留不改行为）",
+      any("no-content-type" in u for u in _kept), str(_kept))
+check("非 200 不留", len(_kept) == 2, str(_kept))
+check("取走之后缓冲清空", _resp_browser.take_responses("nothing-matches") == []
+      and _resp_browser._responses == [])
+
 # ============================================================ 汇总
 
 finish()

@@ -192,7 +192,8 @@ def build_runtime(
     if keep_days > 0:
         removed = clean_logs(keep_days, settings.get("log_dir") or "video/Log")
         if removed:
-            log.write(f"清理了 {removed} 个 {keep_days} 天前的运行日志", "INFO")
+            log.write(f"清理了 {removed} 个 {keep_days} 天前的日志"
+                      f"（运行日志与按天汇总）", "INFO")
 
     if with_ui:
         ui.start()

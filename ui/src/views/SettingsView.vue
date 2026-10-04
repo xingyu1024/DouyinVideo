@@ -29,7 +29,7 @@ import {
   session,
   setSetting,
   setSettings,
-  setNameRule,
+  setNameRules,
   setTheme,
 } from "../api";
 import { pickDirectory, copyText } from "../utils/desktop";
@@ -179,26 +179,33 @@ async function saveGroup() {
   await refreshSettings();
 }
 
-/** 保存文件名模板。模板要过服务端的校验，失败时错误留在草稿上。 */
+/** 保存文件名模板。模板要过服务端的校验，走批量接口一次写完整批。 */
 async function saveRules() {
   if (saving.value) return;
   const keys = ruleDirty.value;
   if (!keys.length) return;
   saving.value = true;
-  let failed = 0;
+  const items = {};
   try {
+    // 与设置项同一个套路：后端一个事务、任一非法整批拒绝。逐条 POST 时改三项
+    // 要往返三次，中途失败还会留下"一半改了一半没改"的状态，用户看不出
+    // 到底存进去几个。
     for (const item of data.nameRule.items) {
       if (!has(ruleDraft, item.key)) continue;
-      const result = await setNameRule(item.key, ruleDraft[item.key]);
-      if (result.ok) delete ruleDraft[item.key];
-      else failed += 1;
+      items[item.key] = ruleDraft[item.key];
     }
-    await refreshNameRule();
+    const result = await setNameRules(items);
+    if (result.ok) {
+      for (const key of Object.keys(items)) delete ruleDraft[key];
+      notify(true, "已保存", `文件名模板 · ${Object.keys(items).length} 项`);
+      if (result.warning) notify(true, "已保存（有提醒）", result.warning);
+    } else {
+      notify(false, "没有保存", result.error || "");
+    }
   } finally {
     saving.value = false;
   }
-  if (failed) notify(false, "没有全部保存", `${failed} 项有问题，已保留在输入框里`);
-  else notify(true, "已保存", `文件名模板 · ${keys.length} 项`);
+  await refreshNameRule();
 }
 
 function saveAll() {

@@ -43,7 +43,9 @@ class _PrefetchedCursor:
         return rest
 
     def __iter__(self):
-        return iter(self._rows)
+        # 从当前读取位置继续，别从头重放：`fetchone()` 已经推进过 `_pos`，
+        # 返回 `iter(self._rows)` 会让"取一行再 for 一下"静默拿到重复数据。
+        return iter(self._rows[self._pos:])
 
 
 class _GuardedConnection:

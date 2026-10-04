@@ -102,10 +102,22 @@ const dockTop = computed(() => {
 const askValue = ref("");
 const askStyle = { width: "var(--dialog-w)", maxWidth: "var(--dialog-max-vw)" };
 
+/**
+ * 遮罩计数按**状态迁移**加减，不按对象变化。
+ *
+ * task.ask 是整体替换的：内核连着问两次（第二次在前一个弹窗还开着时就到了）
+ * 会让 watch 再次拿到一个真值。若照"见到真值就 push"写，就会 push 两次却只
+ * pop 一次 —— 计数只增不减，原生视图被永久停在 1×1（见 stores/ui.js 的说明，
+ * 表现是「去登录」点了没反应，只能重启界面）。
+ */
+let askOpen = false;
 watch(
   () => task.ask,
   (ask) => {
-    if (ask) {
+    const now = Boolean(ask);
+    if (now === askOpen) return;
+    askOpen = now;
+    if (now) {
       askValue.value = "";
       pushOverlay();
     } else {
@@ -115,7 +127,12 @@ watch(
 );
 
 // 提问弹窗还开着就被卸载时补一次 pop，否则遮罩计数只增不减（见 stores/ui.js）
-onBeforeUnmount(() => { if (task.ask) popOverlay(); });
+onBeforeUnmount(() => {
+  if (askOpen) {
+    askOpen = false;
+    popOverlay();
+  }
+});
 
 function submitAsk() {
   answerAsk(askValue.value);

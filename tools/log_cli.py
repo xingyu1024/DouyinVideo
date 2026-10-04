@@ -179,7 +179,7 @@ def cmd_find(args: argparse.Namespace) -> int:
 def cmd_clean(args: argparse.Namespace) -> int:
     directory = _resolve_dir(args.dir)
     removed = clean_logs(args.days, str(directory))
-    print(f"已删除 {removed} 个 {args.days} 天前的运行日志（目录：{directory}）")
+    print(f"已删除 {removed} 个 {args.days} 天前的运行日志与按天汇总（目录：{directory}）")
     return 0
 
 

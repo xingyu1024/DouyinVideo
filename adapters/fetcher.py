@@ -237,32 +237,56 @@ class RequestsFetcher(FetcherPort):
         except OSError:
             pass
 
-    def fetch_json(self, url: str, headers: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    def fetch_json(self, url: str, headers: Optional[Dict[str, str]] = None,
+                   token: Optional[CancellationTokenPort] = None) -> Dict[str, Any]:
         """请求接口并返回 dict（合集列表用）。
 
         带重试：合集分页循环一遇到异常就整趟收工（见 download_service
         `_download_from_api`），单发一次太脆 —— 一次瞬时 403 / 连接重置就废掉
         整个合集。退避节奏与 download() 一致。
+
+        `token` 与 download() 同义：退避等待走可中断的 `_sleep`，
+        用户点了停止不必等这 5/15/25 秒走完。被取消时抛 CancelledError，
+        由调用方按"停止"处理（不是一次可重试的失败）。
         """
         merged = dict(self.headers)
         if headers:
             merged.update(headers)
         last_error = ""
         for attempt in range(self.retries + 1):
+            if token is not None and token.is_cancelled():
+                raise CancelledError("已取消")
             try:
                 resp = self._session().get(url, headers=merged, timeout=self.timeout)
                 self._log(f"[诊断] 接口 HTTP {resp.status_code} host={self._host(url)}",
                           "debug")
-                if resp.status_code >= 400:
+                # 4xx 是"再发一次也是同样结果"的错（频控/下架/cookie 失效），
+                # 退避 5/15/25 秒只是白等。立即退出，把真实原因摆给调用方；
+                # 5xx 与网络异常才值得走重试。
+                if 400 <= resp.status_code < 500:
+                    raise _FatalStatusError(
+                        f"接口返回 HTTP {resp.status_code}（{self._host(url)}）"
+                    )
+                if resp.status_code >= 500:
                     raise RuntimeError(
                         f"接口返回 HTTP {resp.status_code}（{self._host(url)}）"
                     )
                 return resp.json()
+            except CancelledError:
+                raise
+            except _FatalStatusError as exc:
+                last_error = str(exc)
+                break
             except Exception as exc:  # noqa: BLE001 - 统一转成重试/最终失败
                 last_error = str(exc) or exc.__class__.__name__
                 if attempt >= self.retries:
                     break
                 wait_seconds = 5 + 10 * attempt  # 5s / 15s / 25s ...
                 self._log(f"接口请求失败（{last_error}），{wait_seconds}s 后重试")
-                time.sleep(wait_seconds)
+                if self._sleep(token, wait_seconds):
+                    raise CancelledError("已取消")
         raise RuntimeError(last_error or "接口请求失败")
+
+
+class _FatalStatusError(Exception):
+    """HTTP 4xx 专用的"不要重试"标记（内部用，不外抛）。"""

@@ -23,8 +23,8 @@ import AppIcon from "../components/AppIcon.vue";
 import MediaPreview from "../components/MediaPreview.vue";
 import { canPreview, mediaLabel } from "../utils/media";
 import {
-  KIND_ACTION, KIND_MODE, data, diagnose, fmt, loggedIn, openBrowser, openPath,
-  recognize, resolveUrl, session, startTask, task, refreshRecent,
+  KIND_ACTION, KIND_MODE, RECENT_LIMIT, data, diagnose, fmt, loggedIn, openBrowser,
+  openPath, recognize, resolveUrl, session, startTask, task, refreshRecent,
 } from "../api";
 
 const url = ref("");
@@ -36,14 +36,14 @@ let timer = null;
 /* —— 最近下载：极简填空白，给用户"程序在工作"的安全感 ——
    数据走独立的 recent store：不能借 records 的分页状态（会把记录页的
    每页条数一起改掉），也不能借它的行（记录页翻到哪页这里就该跟哪页）。
-   多取一些（20 条）是为了展开后能滚 —— 只取 5 条的话"查看全部"名不副实。 */
-const RECENT_FETCH = 20;
+   取多少条由 store 的 RECENT_LIMIT 定（20）—— 任务结束后的自动刷新也用它，
+   两边各写一个数字的话，那边用默认的 3 条就会把展开后的列表截回去。 */
 const RECENT_VISIBLE = 5;
 const recentExpanded = ref(false);
 const recentRows = computed(() => data.recent.rows || []);
 // 折叠时只留 1 行；展开后全部行都在 DOM 里，靠 CSS 限高 5 行 + 滚动
 const recent = computed(() =>
-  recentRows.value.slice(0, recentExpanded.value ? RECENT_FETCH : 1));
+  recentRows.value.slice(0, recentExpanded.value ? RECENT_LIMIT : 1));
 const hasRecent = computed(() => recentRows.value.length > 0);
 const recentScrollable = computed(
   () => recentExpanded.value && recentRows.value.length > RECENT_VISIBLE
@@ -166,7 +166,7 @@ function act() {
 }
 
 onMounted(() => {
-  refreshRecent(RECENT_FETCH);
+  refreshRecent(RECENT_LIMIT);
 });
 
 onBeforeUnmount(() => clearTimeout(timer));

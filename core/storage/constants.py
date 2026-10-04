@@ -125,8 +125,8 @@ SETTING_SPECS: Dict[str, tuple] = {
                               "写入文件的最低级别，排查问题时改成 DEBUG"),
     "log_dir":               ("TEXT", "video/Log", None, None, "日志目录",
                               "日志文件的存放位置"),
-    "log_keep_days":         ("INTEGER", 0, 0, 365, "日志保留天数",
-                              "超过天数的运行日志会被清理，0 表示不清理"),
+    "log_keep_days":         ("INTEGER", 30, 0, 365, "日志保留天数",
+                              "超过天数的运行日志与按天汇总会被清理，0 表示不清理"),
 }
 
 DEFAULT_DOWNLOAD_SETTINGS = {k: v[1] for k, v in SETTING_SPECS.items()}

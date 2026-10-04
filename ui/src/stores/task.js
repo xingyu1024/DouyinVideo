@@ -8,7 +8,7 @@
  *     用完可收起（见 docs/界面.md §2 与 §5）。
  */
 
-import { computed, reactive } from "vue";
+import { computed, markRaw, reactive } from "vue";
 import { conn, get, post } from "./http";
 import { notify } from "./ui";
 import {
@@ -19,6 +19,28 @@ import {
 // 界面靠它自动翻转登录状态，不必等用户去点什么。
 const KINDS = ["log", "state", "progress", "step", "stats", "download", "task", "ask",
                "health", "bye", "notice"];
+
+/**
+ * 日志批量刷新间隔（毫秒）与内存上限（条）。
+ *
+ * 采集高峰时内核每秒能推几十条 log：逐条 push 进响应式数组，会让每一份挂着的
+ * LogStream（任务抽屉与停靠面板可能同时两份）都重算一遍过滤、并重渲染末尾
+ * 400 行。攒一小会儿整批推，渲染次数降一个数量级，界面感知不到差别。
+ * 上限只影响内存里留多少条，与 LogStream 的渲染上限是两件事。
+ */
+const LOG_FLUSH_MS = 120;
+const LOG_LIMIT = 2000;
+
+/**
+ * 断线重连的退避节奏（毫秒）。
+ *
+ * EventSource 自带的重连只认**同一个 URL**；内核重启后端口会变（源码态每次
+ * 随机），旧 URL 永远连不上，界面就永久停在「内核未连接」，只能重启窗口。
+ * 所以这里自己退避重试：重问一次地址（由 session.js 注入的探测函数负责）
+ * 再重建 EventSource。
+ */
+const RECONNECT_DELAYS = [1000, 2000, 4000, 8000, 15000];
+const RECONNECT_MAX_ATTEMPTS = 20;
 
 /** 任务与运行态。 */
 export const task = reactive({
@@ -56,10 +78,20 @@ let source = null;
 let startedAt = 0;
 let bytesWindow = 0;
 let ticker = null;
+let logBuffer = [];
+let logTimer = null;
+let reconnectTimer = null;
+let reconnectAttempt = 0;
+/** 由 session.js 注入的"重新问一次内核地址"探针（避免两个 store 互相 import）。 */
+let reconnectProbe = null;
 
 // ---------------------------------------------------------------- 事件流
 
 export function bindEvents() {
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
   if (source) source.close();
   const token = conn.value.token ? `?token=${conn.value.token}` : "";
   source = new EventSource(`${conn.value.base}/api/events${token}`);
@@ -67,10 +99,13 @@ export function bindEvents() {
   source.onopen = () => {
     session_.connected = true;
     session_.connecting = false;
+    reconnectAttempt = 0;
   };
   source.onerror = () => {
-    // EventSource 自己会重连，这里只改状态，避免刷屏
+    // EventSource 自己会重连，但只重连同一个 URL；换过端口就永远连不上，
+    // 所以这里补一层"重问地址 + 重建流"的退避重试。
     session_.connected = false;
+    scheduleReconnect();
   };
 
   for (const kind of KINDS) {
@@ -84,6 +119,64 @@ export function bindEvents() {
   }
 }
 
+/** 由 session.js 注入"重问一次内核地址并探活"的实现。 */
+export function bindReconnect(probe) {
+  reconnectProbe = probe;
+}
+
+/** 重连放弃后由 session.js 在窗口重新聚焦时调：复位计数并立刻再试。 */
+export function resetReconnect() {
+  if (session_.connected) return;
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  reconnectAttempt = 0;
+  scheduleReconnect();
+}
+
+function scheduleReconnect() {
+  if (reconnectTimer) return;
+  if (reconnectAttempt >= RECONNECT_MAX_ATTEMPTS) {
+    // 到顶放弃：内核彻底没了之后继续每 15 秒戳一次没有意义，还把后台定时器
+    // 永远挂着。窗口重新聚焦时由 session.js 调 resetReconnect() 复位再试。
+    return;
+  }
+  const delay = RECONNECT_DELAYS[Math.min(reconnectAttempt, RECONNECT_DELAYS.length - 1)];
+  reconnectAttempt += 1;
+  reconnectTimer = setTimeout(async () => {
+    reconnectTimer = null;
+    if (reconnectProbe) {
+      try {
+        await reconnectProbe();
+      } catch {
+        /* 内核还没回来，按下一档退避继续试 */
+      }
+    }
+    bindEvents();
+  }, delay);
+}
+
+/**
+ * 日志先入缓冲、按间隔整批推进响应式数组（见 LOG_FLUSH_MS）。
+ * 行本身用 markRaw 包一层：日志只读不写，没必要让 Vue 给每条都建深层代理。
+ */
+function queueLog(entry) {
+  logBuffer.push(markRaw(entry));
+  if (logTimer) return;
+  logTimer = setTimeout(flushLogs, LOG_FLUSH_MS);
+}
+
+function flushLogs() {
+  logTimer = null;
+  if (!logBuffer.length) return;
+  const batch = logBuffer;
+  logBuffer = [];
+  for (let i = 0; i < batch.length; i += 1) task.logs.push(batch[i]);
+  const overflow = task.logs.length - LOG_LIMIT;
+  if (overflow > 0) task.logs.splice(0, overflow);
+}
+
 /** 由 session.js 注入，避免两个 store 互相 import。 */
 let session_ = { connected: false, connecting: true };
 export function bindSession(target) {
@@ -92,14 +185,13 @@ export function bindSession(target) {
 
 function handleEvent(kind, payload) {
   if (kind === "log") {
-    task.logs.push({
+    // 入缓冲整批推（见 queueLog）：采集高峰时逐条推会让日志面板反复重渲染
+    queueLog({
       id: payload.id,
       ts: new Date((payload.ts || 0) * 1000).toTimeString().slice(0, 8),
       level: payload.level || "info",
       text: payload.message || "",
     });
-    // 只留最近 2000 条：长时间运行时日志是主要的显存/内存占用来源
-    if (task.logs.length > 2000) task.logs.splice(0, task.logs.length - 2000);
     return;
   }
 
@@ -279,6 +371,7 @@ export function answerAsk(text) {
 
 export function clearLogs() {
   task.logs.splice(0, task.logs.length);
+  logBuffer = [];          // 还没推出去的也一并丢掉，否则清空后又会冒出来
 }
 
 /** 识别一段链接属于哪种任务（短链会联网展开）。 */

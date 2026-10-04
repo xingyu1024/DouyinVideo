@@ -25,7 +25,13 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 
-from core.ports import DownloadJob, DownloadObserver, DownloadResult, TaskContext
+from core.ports import (
+    PROGRESS_FLUSH_SECONDS,
+    DownloadJob,
+    DownloadObserver,
+    DownloadResult,
+    TaskContext,
+)
 
 
 class EventBroadcaster:
@@ -163,21 +169,48 @@ class ApiContext(TaskContext):
 
 
 class ApiObserver(DownloadObserver):
-    """字节级下载进度：阶段 start / progress / finish 全部推给 UI。"""
+    """字节级下载进度：阶段 start / progress / finish 全部推给 UI。
 
-    def __init__(self, bus: EventBroadcaster) -> None:
+    **progress 按 `PROGRESS_FLUSH_SECONDS` 节流**，与文件日志观察者同一取舍。
+    字节级回调是每 chunk（默认 64KB）一次，一个 100MB 的视频就是 1600 次；
+    每次 publish 都要拿 EventBroadcaster 的锁、给每个 SSE 订阅者入队，再由
+    handler 逐条 json.dumps + write + flush 到 socket。不节流的话下载线程和
+    SSE 线程都在为"界面上看不出来的那点精度"打工，慢消费者还会因此被剔除。
+    节流是按**槽位**累积 delta，攒够间隔一次推出去，所以界面拿到的字节总数不变。
+    """
+
+    def __init__(self, bus: EventBroadcaster,
+                 flush_seconds: float = PROGRESS_FLUSH_SECONDS) -> None:
         self.bus = bus
+        self._flush_seconds = max(0.0, float(flush_seconds))
+        self._lock = threading.Lock()
+        self._pending: Dict[int, int] = {}
+        self._flushed_at: Dict[int, float] = {}
 
     def on_start(self, slot: int, job: DownloadJob, total: int) -> None:
+        with self._lock:
+            self._pending[slot] = 0
+            self._flushed_at[slot] = 0.0
         self.bus.publish(
             "download", phase="start", slot=slot, title=job.title,
             media_kind=job.kind, size=total,
         )
 
     def on_progress(self, slot: int, delta: int) -> None:
-        self.bus.publish("download", phase="progress", slot=slot, delta=delta)
+        with self._lock:
+            self._pending[slot] = self._pending.get(slot, 0) + delta
+            now = time.monotonic()
+            if now - self._flushed_at.get(slot, 0.0) < self._flush_seconds:
+                return
+            self._flushed_at[slot] = now
+            flushed = self._pending[slot]
+            self._pending[slot] = 0
+        self.bus.publish("download", phase="progress", slot=slot, delta=flushed)
 
     def on_finish(self, slot: int, result: DownloadResult) -> None:
+        with self._lock:
+            self._pending.pop(slot, None)
+            self._flushed_at.pop(slot, None)
         self.bus.publish(
             "download", phase="finish", slot=slot, title=result.job.title,
             ok=result.ok, skipped=result.skipped, size=result.size,

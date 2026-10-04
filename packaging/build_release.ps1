@@ -60,7 +60,11 @@ Step "2/6 构建前端（vite）"
 Push-Location ui
 try {
     yarn build
-    if ($LASTEXITCODE -ne 0) { throw "yarn build 失败" }
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "  yarn 没找到 vite，回退 node 直调（Windows 沙箱偶发 PATH 解析问题）"
+        node node_modules/vite/bin/vite.js build
+        if ($LASTEXITCODE -ne 0) { throw "vite build 失败" }
+    }
 } finally { Pop-Location }
 
 # ---------------------------------------------------------------- 3 内核

@@ -94,6 +94,18 @@ class DownloadPool:
         """取回 Future 对应的任务；映射缺失时退回空任务，保证类型契约成立。"""
         return self._job_of.get(future) or DownloadJob(url="", dest="")
 
+    @property
+    def busy(self) -> bool:
+        """还有在途任务吗。
+
+        重建下载池前必须问这一句：旧池被 `shutdown(wait=False)` 扔掉之后，
+        在途线程仍会调 `_record()`，但记的是**被丢弃的那份 stats**——
+        而任务历史是用 `pool.stats` 跟基线做差算的（见
+        download_service.task._run_stats_delta），这一截就凭空少了。
+        """
+        with self._lock:
+            return any(not future.done() for future in self._pending)
+
     # ---------- 提交与执行 ----------
 
     def submit(self, job: DownloadJob) -> Future:

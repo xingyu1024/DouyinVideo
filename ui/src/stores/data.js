@@ -47,6 +47,24 @@ export const AUTHOR_SORTS = [
 
 // ---------------------------------------------------------------- 读取
 
+/**
+ * 请求序号守卫：同一份数据只认**最后发出**的那次响应。
+ *
+ * 搜索框里 "abc" 改成 "abcdef"，两个请求并发在飞，慢的那个后到就会把结果
+ * 覆盖回旧关键词的；快速翻页同理（页码连点时尤其明显）。每个资源一个自增号，
+ * 响应回来时对不上就丢弃 —— 只丢状态写入，返回值照旧给调用方。
+ */
+const requestSeq = { authors: 0, records: 0, runs: 0, recent: 0 };
+
+function nextSeq(name) {
+  requestSeq[name] += 1;
+  return requestSeq[name];
+}
+
+function isStale(name, seq) {
+  return seq !== requestSeq[name];
+}
+
 export async function refreshSettings() {
   const result = await get("/api/settings");
   if (result.groups) data.settings = result;
@@ -81,7 +99,9 @@ export async function refreshAuthors(patch = {}) {
     q: String(query.q || ""),
     sort: String(query.sort || "default"),
   });
+  const seq = nextSeq("authors");
   const result = await get(`/api/authors?${params.toString()}`);
+  if (isStale("authors", seq)) return result;
   if (result.rows) data.authors = result;
   return result;
 }
@@ -106,23 +126,37 @@ export async function refreshRecords(patch = {}) {
     // 作品记录页按发布时间倒序（这一列是表的默认排序依据，翻页要保持稳定）
     order: "published",
   });
+  const seq = nextSeq("records");
   const result = await get(`/api/records?${params.toString()}`);
+  if (isStale("records", seq)) return result;
   if (result.rows) data.records = result;
   return result;
 }
+
+/**
+ * 主页「最近下载」一次拉多少条（展开「查看全部」后显示这么多）。
+ *
+ * 放在 store 里当**默认值**，而不是让调用方各传各的：任务结束时 task.js 会
+ * 不带参数地刷新一次「最近下载」，过去那个默认值是 3，于是主页展开的列表
+ * 被悄悄截回 3 条 —— 而标签还写着「查看全部 N 条」。
+ */
+export const RECENT_LIMIT = 20;
 
 /**
  * 主页「最近下载」预览：独立取数，不写进 records store。
  * 早年共用一个 store，主页拿 3 条把下载记录页的每页条数一起改成了 3 ——
  * 用户一进记录页只看得到 3 条，就是这个原因。
  */
-export async function refreshRecent(limit = 3) {
+export async function refreshRecent(limit = RECENT_LIMIT) {
+  const size = Math.max(1, Number(limit) || RECENT_LIMIT);
   const params = new URLSearchParams({
-    page: "1", page_size: String(limit), run_id: "0",
+    page: "1", page_size: String(size), run_id: "0",
     // 「最近下载」说的就是刚下下来的东西，别跟着作品记录页改成按发布时间排
     order: "downloaded",
   });
+  const seq = nextSeq("recent");
   const result = await get(`/api/records?${params.toString()}`);
+  if (isStale("recent", seq)) return result;
   if (result.rows) {
     data.recent = { rows: result.rows, count: result.count || result.rows.length };
   }
@@ -139,7 +173,9 @@ export async function refreshRuns(patch = {}) {
     page: String(query.page),
     page_size: String(query.page_size),
   });
+  const seq = nextSeq("runs");
   const result = await get(`/api/runs?${params.toString()}`);
+  if (isStale("runs", seq)) return result;
   if (result.rows) data.runs = result;
   return result;
 }
@@ -181,6 +217,19 @@ export async function setNameRule(key, value) {
   if (result.name_rule) data.nameRule = result.name_rule;
   if (!result.ok) notify(false, "模板无效", result.error || "");
   else if (result.warning) notify(true, "已保存（有提醒）", result.warning);
+  return result;
+}
+
+/**
+ * 批量保存文件名模板：一次请求写整批，后端一个事务、任一非法整批拒绝。
+ *
+ * 与设置页的批量保存同一套路。逐条 POST 的问题是：改三个模板要往返三次，
+ * 而且中途失败会留下一半改了一半没改的状态，用户看不出到底存进去几个。
+ * 调用方负责弹提示（这里不做，因为它要知道是哪几项）。
+ */
+export async function setNameRules(items) {
+  const result = await post("/api/name-rule/batch", { items });
+  if (result.name_rule) data.nameRule = result.name_rule;
   return result;
 }
 

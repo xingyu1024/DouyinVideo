@@ -143,6 +143,24 @@ def main() -> int:
         check("清理了过期日志", removed == 1 and not old.exists(), f"删除了 {removed} 个")
         check("保留了新的", recent.path.exists())
 
+    # 按天汇总是另一类文件（2026-09-25.log），过去不在清理范围内，
+    # 于是"设了保留天数"也挡不住它一直涨。
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+        import os
+
+        old_daily = tmp / "2020-01-01.log"
+        old_daily.write_text("旧的当天汇总", encoding="utf-8")
+        fresh_daily = tmp / "2099-01-01.log"
+        fresh_daily.write_text("新的当天汇总", encoding="utf-8")
+        old_time = time.time() - 30 * 86400
+        os.utime(old_daily, (old_time, old_time))
+        removed = clean_logs(7, str(tmp))
+        check("按天汇总也在清理范围内", not old_daily.exists() and removed == 1,
+              f"删除了 {removed} 个")
+        check("没到期的按天汇总保留", fresh_daily.exists())
+        check("0 天（永久）时一个都不删", clean_logs(0, str(tmp)) == 0)
+
     section("[7] 回归：实例属性不得覆盖 log() 方法")
     with tempfile.TemporaryDirectory() as raw:
         log = FileLog(log_dir=str(raw), run_name="t7")

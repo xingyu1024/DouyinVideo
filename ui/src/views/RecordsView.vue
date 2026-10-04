@@ -285,10 +285,16 @@ const recordColumns = [
  * 表格的最小宽度 = 各列宽度之和。scroll-x 必须不小于它 ——
  * 给小了 naive 会把表格按 scroll-x 压扁，列内容被迫换行，固定在右侧的
  * 操作列还会盖住旁边那列的尾巴。这里算出来，免得手写数字再次跑偏。
+ *
+ * 在**模块级**算一次：列定义是静态的，写在模板里会让每次重渲染（翻页、
+ * 悬浮、行状态变化）都白跑一遍 reduce。
  */
 function minTableWidth(columns) {
   return columns.reduce((sum, col) => sum + (col.width || col.minWidth || 0), 0);
 }
+
+const RUN_TABLE_X = minTableWidth(runColumns);
+const RECORD_TABLE_X = minTableWidth(recordColumns);
 
 onMounted(() => {
   refreshRuns({ page: 1 });
@@ -323,7 +329,7 @@ onMounted(() => {
           <n-data-table
             :columns="runColumns" :data="data.runs.rows" :bordered="false"
             :single-line="false" :row-key="(row) => row.id" size="small"
-            :scroll-x="minTableWidth(runColumns)" flex-height
+            :scroll-x="RUN_TABLE_X" flex-height
             data-test="runs-table"
           >
             <template #empty>
@@ -365,7 +371,7 @@ onMounted(() => {
           <n-data-table
             :columns="recordColumns" :data="data.records.rows" :bordered="false"
             :single-line="false" :row-key="(row) => row.id" size="small"
-            :scroll-x="minTableWidth(recordColumns)" flex-height
+            :scroll-x="RECORD_TABLE_X" flex-height
             data-test="records-table"
           >
             <template #empty>

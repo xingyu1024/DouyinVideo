@@ -16,6 +16,7 @@ from .basic import (
 )
 from .tasks import (
     scenario_cookie_bridge,
+    scenario_observer_throttle,
     scenario_shutdown,
     scenario_task_and_events,
     scenario_task_queue,
@@ -29,6 +30,7 @@ __all__ = [
     "scenario_list",
     "scenario_misc",
     "scenario_name_rule",
+    "scenario_observer_throttle",
     "scenario_path_guard",
     "scenario_records_runs",
     "scenario_settings",

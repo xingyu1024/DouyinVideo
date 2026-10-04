@@ -9,9 +9,10 @@ import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-from app.api_context import EventBroadcaster, TaskRunner
+from app.api_context import ApiObserver, EventBroadcaster, TaskRunner
 from app.server import ApiApp
 from core.cancel import CancellationToken
+from core.domain import DownloadJob, DownloadResult
 from tools.suites.server.harness import Client, FakeService
 from tools.testkit import check, section
 
@@ -164,6 +165,91 @@ def scenario_task_queue() -> None:
     finally:
         gate.set()
         executor.shutdown(wait=True)
+
+
+def _spy_progress(bus: EventBroadcaster, sink: list):
+    """把 bus.publish 换成"记下进度事件再转发"的版本。
+
+    必须先取出原来的 publish 再替换：直接调 `bus.publish(...)` 会调到替身自己，
+    无限递归（这个坑本用例第一版就踩了）。
+    """
+    original = bus.publish
+
+    def spy(kind, **payload):
+        if kind == "download":
+            sink.append(payload)
+        return original(kind, **payload)
+
+    bus.publish = spy
+    return sink
+
+
+def scenario_observer_throttle() -> None:
+    """【11】字节级进度按间隔节流，但界面看到的字节数一个都不能少。
+
+    字节级回调是每 chunk（默认 64KB）一次：一个 100MB 的视频就是 1600 次
+    publish，每次都要拿广播器的锁、给每个 SSE 订阅者入队，再由 handler 逐条
+    序列化写 socket —— 而人眼一秒能看清的刷新就几十次。这里钉住四件事：
+      ① 一个间隔内只广播一次（降频确实发生）；
+      ② `on_start` 后**第一次**回调立刻放行，进度条不会先卡住两秒；
+      ③ 间隔内被合并的字节不会丢：收尾的 finish 事件带权威体积，界面按它对齐；
+      ④ 槽位之间互不吞并，收尾后状态清干净。
+    """
+    section("【11】下载进度节流（降频不丢字节）")
+    job = DownloadJob(url="https://x/1.mp4", dest="1.mp4", title="节流样本")
+
+    # ① 大间隔：整段只广播一次
+    bus = EventBroadcaster()
+    published = _spy_progress(bus, [])
+    slow = ApiObserver(bus, flush_seconds=600.0)
+    slow.on_start(0, job, total=1000)
+    for _ in range(50):
+        slow.on_progress(0, 10)
+    progress = [e for e in published if e.get("phase") == "progress"]
+    check("一个间隔内只广播一次进度", len(progress) == 1, str(len(progress)))
+    check("on_start 后第一次回调立刻放行（进度条不先卡住）",
+          progress and progress[0].get("delta") == 10, str(progress))
+    check("start / progress 都发出去了",
+          len([e for e in published if e.get("phase") == "start"]) == 1,
+          str([e.get("phase") for e in published]))
+
+    # ③ 被合并掉的 490 字节由 finish 的权威体积兜住：界面按 size 对齐，不会少
+    slow.on_finish(0, DownloadResult(job=job, ok=True, size=500))
+    finish = [e for e in published if e.get("phase") == "finish"]
+    check("on_finish 不受节流影响，且带权威体积（界面据此对齐）",
+          len(finish) == 1 and finish[0].get("size") == 500, str(finish))
+
+    # ② 间隔为 0 时逐次广播，总量精确对上
+    bus2 = EventBroadcaster()
+    fresh = _spy_progress(bus2, [])
+    fast = ApiObserver(bus2, flush_seconds=0.0)
+    fast.on_start(1, job, total=1000)
+    for _ in range(20):
+        fast.on_progress(1, 7)
+    deltas = [e.get("delta") for e in fresh if e.get("phase") == "progress"]
+    check("间隔为 0 时逐次广播", len(deltas) == 20, str(len(deltas)))
+    check("逐次广播的总字节数与回调总量一致", sum(deltas) == 140, str(sum(deltas)))
+
+    # ④ 槽位隔离 + 收尾清状态
+    bus3 = EventBroadcaster()
+    both = _spy_progress(bus3, [])
+    two = ApiObserver(bus3, flush_seconds=600.0)
+    two.on_start(0, job, total=1000)
+    two.on_start(1, job, total=1000)
+    two.on_progress(0, 5)
+    two.on_progress(1, 9)
+    pairs = [(e.get("slot"), e.get("delta")) for e in both
+             if e.get("phase") == "progress"]
+    check("每个槽位各自享有一次广播（互不吞并）",
+          sorted(pairs) == [(0, 5), (1, 9)], str(pairs))
+
+    two.on_finish(0, DownloadResult(job=job, ok=True, size=5))
+    two.on_start(0, job, total=1000)
+    two.on_progress(0, 3)
+    last0 = [e.get("delta") for e in both
+             if e.get("phase") == "progress" and e.get("slot") == 0][-1]
+    check("on_finish 清掉了该槽位的累积量（新一次只有 3，不是 5+3）",
+          last0 == 3, str(last0))
 
 
 def scenario_cookie_bridge(client: Client, app: ApiApp) -> None:

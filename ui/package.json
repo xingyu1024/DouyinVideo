@@ -10,7 +10,7 @@
     "build": "vite build",
     "prestart": "vite build",
     "start": "electron .",
-    "start:dev": "cross-env DY_DEV=1 electron .",
+    "start:dev": "cross-env DY_DEV=1 DY_ELECTRON_NO_SANDBOX=1 electron .",
     "dist": "electron-builder --win"
   },
   "dependencies": {

@@ -142,8 +142,27 @@ class DownloadService(
             log=self.ctx.log,
         )
 
-        if self.pool is None or self.pool.config.workers != config.workers:
-            previous = self.pool
+        self._rebuild_pool_if_needed(config)
+
+    def _rebuild_pool_if_needed(self, config: PoolConfig) -> None:
+        """按线程数决定要不要换一个下载池。
+
+        换池（= 重建 ThreadPoolExecutor 与槽位队列）只在**池子空着**的时候做。
+        下载途中换池会同时坏两件事：旧池的线程还在跑，而它们的 `_record()` 记进
+        那份被丢弃的 stats —— 任务历史的差值计数就少这一截；`shutdown(wait=False)`
+        也不会等它们。线程数改在下载途中是常见操作（界面上改完立即写入库，
+        每个任务入口都会再 apply_settings 一次），所以推迟到下一次入口即可，
+        不需要在这里强行生效。
+        """
+        pool = self.pool
+        if pool is not None and pool.config.workers != config.workers:
+            if getattr(pool, "busy", False):
+                self.ctx.log(
+                    f"下载线程数 {config.workers} 将在下次任务生效（当前仍有下载在跑）",
+                    "info",
+                )
+                return
+        if pool is None or pool.config.workers != config.workers:
             self.pool = DownloadPool(
                 fetcher=self.fetcher,
                 context=self.ctx,
@@ -151,12 +170,12 @@ class DownloadService(
                 observer=self.observer,
                 token=self.token,
             )
-            if previous is not None:
-                self.pool.stats.merge(previous.stats)
-                previous.shutdown(wait=False)
+            if pool is not None:
+                self.pool.stats.merge(pool.stats)
+                pool.shutdown(wait=False)
             self.ctx.log(f"下载线程数：{config.workers}", "info")
         else:
-            self.pool.config = config
+            pool.config = config
 
     @property
     def stats(self) -> TaskStats:

@@ -501,9 +501,24 @@ class PlaywrightBrowser(BrowserPort):
     # ---------- 数据抓取 ----------
 
     def _on_response(self, response: Any) -> None:
+        """只留下"可能是要解析的接口数据"的响应。
+
+        这里过去是「status == 200 就 append」，于是页面上每一张图、每一个 JS/CSS
+        分片都被留了下来。**代价不只是 Python 这边的列表长度**：Playwright 的
+        Response 会把 body 缓存在 driver 进程里，直到这个对象被回收 —— 抖音主页
+        是无限滚动 + 懒加载图片，采一轮下来留下的量相当可观，而真正会被
+        `take_responses` 取走解析的只有那几个 JSON 接口。
+
+        过滤条件刻意保守：只在 content-type **明确不是 JSON** 时丢弃。
+        拿不到 content-type（个别接口不给）时照旧留存，宁可多留也不改变行为。
+        """
         try:
-            if response.status == 200:
-                self._responses.append(response)
+            if response.status != 200:
+                return
+            content_type = (response.headers.get("content-type") or "").lower()
+            if content_type and "json" not in content_type:
+                return
+            self._responses.append(response)
         except Exception:
             pass
 

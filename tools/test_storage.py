@@ -471,6 +471,58 @@ def test_records_runs_paging_and_delete():
         db.close()
 
 
+def test_bulk_records_and_cursor() -> None:
+    """[13] 批量写记录 + 游标迭代位置。
+
+    批量写是把「一批文件 = 一批 COMMIT」收成一次事务（见
+    `ConfigDB.add_download_records`）；游标那条守的是"取过一行之后再迭代"
+    不能从头重放（`_PrefetchedCursor` 自称接口与 sqlite3.Cursor 一致）。
+    """
+    section("[13] 批量写记录与游标迭代位置")
+    with tempfile.TemporaryDirectory() as td:
+        db = ConfigDB(Path(td) / "c.db")
+        db.init_schema(auto_migrate=False)
+
+        rows = [
+            {"aweme_id": f"B-{i}", "media_type": "video",
+             "file_path": f"video/b/{i}.mp4", "title": f"批量{i}",
+             "author_name": "乙", "status": "success"}
+            for i in range(20)
+        ]
+        written = db.add_download_records(rows)
+        check("批量写入返回条数", written == 20, str(written))
+        check("批量写入后记录总数", db.download_record_count() == 20,
+              str(db.download_record_count()))
+
+        # 同一 (作品, 文件) 再写一次是覆盖而不是新增，与单条版语义一致
+        written = db.add_download_records([{**rows[0], "status": "failed"}])
+        check("批量里的重复写是覆盖", written == 1 and db.download_record_count() == 20,
+              str(db.download_record_count()))
+        stored = db.get_download_records(limit=1, aweme_id="B-0")
+        check("覆盖后状态跟着变", bool(stored) and stored[0]["status"] == "failed",
+              str(stored)[:120])
+
+        check("空批次直接返回 0", db.add_download_records([]) == 0)
+        check("没有 aweme_id 的行被丢弃",
+              db.add_download_records([{"aweme_id": "   "}]) == 0)
+
+        raised = False
+        try:
+            db.add_download_records([{"aweme_id": "B-x", "media_type": "nope"}])
+        except ValueError:
+            raised = True
+        check("批量里的非法媒体类型照样报错（不静默跳过）", raised)
+
+        # 游标：fetchone 已经推进了读取位置，之后的迭代必须从那里继续
+        cursor = db.conn.execute("SELECT aweme_id FROM download_record ORDER BY id")
+        first = cursor.fetchone()["aweme_id"]
+        rest = [row["aweme_id"] for row in cursor]
+        check("fetchone 之后迭代不重放已取走的那行",
+              first not in rest, f"first={first} 又出现在迭代结果里")
+        check("迭代拿到剩余全部", len(rest) == 19, str(len(rest)))
+        db.close()
+
+
 if __name__ == "__main__":
     print("=" * 60)
     print("配置存储层测试（写操作均在临时库，不影响真实配置）")
@@ -482,4 +534,5 @@ if __name__ == "__main__":
     test_query_authors()
     test_concurrent_read()
     test_records_runs_paging_and_delete()
+    test_bulk_records_and_cursor()
     finish()

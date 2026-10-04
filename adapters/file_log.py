@@ -29,7 +29,7 @@ from typing import Any, Dict, List, Optional
 
 from core.domain import DownloadJob, DownloadResult
 from core.paths import APP_ROOT, DATA_ROOT, IS_FROZEN
-from core.ports import DownloadObserver, TaskContext
+from core.ports import PROGRESS_FLUSH_SECONDS, DownloadObserver, TaskContext
 
 LEVELS = {"DEBUG": 10, "INFO": 20, "WARN": 30, "ERROR": 40}
 _LEVEL_NAME = {10: "DEBUG", 20: "INFO", 30: "WARN", 40: "ERROR", 50: "ERROR"}
@@ -38,7 +38,8 @@ _LEVEL_NAME = {10: "DEBUG", 20: "INFO", 30: "WARN", 40: "ERROR", 50: "ERROR"}
 CTX_LEVEL = {"debug": "DEBUG", "info": "INFO", "warn": "WARN",
              "error": "ERROR", "success": "INFO"}
 
-_PROGRESS_FLUSH_SECONDS = 2.0
+# 字节级进度的节流间隔（单一来源在 core.ports），这里只做本模块的别名
+_PROGRESS_FLUSH_SECONDS = PROGRESS_FLUSH_SECONDS
 
 
 def _default_log_dir() -> str:
@@ -323,21 +324,27 @@ def latest_run_log(log_dir: Optional[str] = None) -> Optional[Path]:
 
 
 def clean_logs(keep_days: int, log_dir: Optional[str] = None) -> int:
-    """删除 keep_days 天之前的运行日志，返回删除数量。"""
+    """删除 keep_days 天之前的**运行日志与按天汇总**，返回删除数量。
+
+    两类都要清：`20260925_014815_home.log` 是一次运行一份（数量最多，
+    界面上的日志列表就是它撑起来的），`2026-09-25.log` 是当天所有运行的汇总。
+    过去只认前者，于是即便用户设了保留天数，按天汇总仍会无限增长。
+    """
     if keep_days <= 0:
         return 0
     import re
 
-    pattern = re.compile(r"^\d{8}_\d{6}_")
+    run_pattern = re.compile(r"^\d{8}_\d{6}_")
+    daily_pattern = re.compile(r"^\d{4}-\d{2}-\d{2}\.log$")
     deadline = time.time() - keep_days * 86400
     removed = 0
     for path in list_logs(log_dir):
-        if not pattern.match(path.name):
+        if not (run_pattern.match(path.name) or daily_pattern.match(path.name)):
             continue
-        if path.stat().st_mtime < deadline:
-            try:
+        try:
+            if path.stat().st_mtime < deadline:
                 path.unlink()
                 removed += 1
-            except OSError:
-                pass
+        except OSError:
+            pass
     return removed

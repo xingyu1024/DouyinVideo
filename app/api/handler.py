@@ -10,7 +10,7 @@ import traceback
 import urllib.parse
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from core.naming import check_template
 from core.paths import DATA_ROOT
@@ -375,6 +375,35 @@ class ApiHandler(BaseHTTPRequestHandler):
             app.service.apply_settings()
             return {"ok": True, "key": key, "value": saved,
                     "settings": app.settings_payload()}
+
+        if path == "/api/name-rule/batch":
+            # 整批一次提交，与 /api/settings/batch 同一套路：任何一项非法就全批
+            # 拒绝。逐条 POST 时改三个模板要往返三次，中途失败还会留下
+            # "改了一半"的状态，用户看不出到底存进去几个。
+            items = payload.get("items")
+            if not isinstance(items, dict) or not items:
+                return {"ok": False, "error": "items 要是一个非空的 {键: 值} 字典"}
+            problems: List[str] = []
+            warnings: List[str] = []
+            for key, raw in items.items():
+                error, warning = check_template(key, str(raw if raw is not None else ""))
+                if error:
+                    problems.append(f"{key}：{error}")
+                elif warning:
+                    warnings.append(str(warning))
+            if problems:
+                return {"ok": False, "error": "；".join(problems)}
+            try:
+                db.save_name_rule(
+                    **{key: str(value if value is not None else "")
+                       for key, value in items.items()}
+                )
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+            app.service.apply_settings()
+            return {"ok": True, "saved": len(items),
+                    "warning": "；".join(warnings),
+                    "name_rule": app.name_rule_payload()}
 
         if path == "/api/name-rule":
             key, value = payload.get("key", ""), str(payload.get("value", ""))

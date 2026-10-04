@@ -225,7 +225,7 @@ class AuthorsMixin:
         - 记录里**没有** sec_uid（建档一直失败的那批老数据）→ 退化成按昵称认。
 
         老数据没有 sec_uid 是既成事实：早期建档因字段命名问题一直没成功，
-        `_write_record` 拿不到 `last_author_record` 就写不进 sec_uid。所以只按
+        `_record_row` 拿不到 `last_author_record` 就写不进 sec_uid。所以只按
         sec_uid 匹配会一条都回填不到 —— 那这个回填就等于没做。
         """
         uid = (sec_uid or "").strip()

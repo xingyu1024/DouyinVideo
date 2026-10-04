@@ -27,6 +27,7 @@ from tools.suites.server import (  # noqa: E402
     scenario_list,
     scenario_misc,
     scenario_name_rule,
+    scenario_observer_throttle,
     scenario_path_guard,
     scenario_records_runs,
     scenario_settings,
@@ -66,6 +67,7 @@ def main() -> int:
         scenario_list(client)
         scenario_task_and_events(client, app)
         scenario_task_queue()
+        scenario_observer_throttle()
         scenario_misc(client, app)
         scenario_path_guard(client, app, tmp)
         scenario_author_and_system(client, app, tmp)

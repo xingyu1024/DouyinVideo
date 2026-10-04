@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Sequence
 
+from core.cancel import CancelledError
 from core.domain import DownloadJob, MediaItem
 from core.downloader import BatchOutcome
 from core.errors import NoneDataError
@@ -67,7 +68,11 @@ class CollectMixin:
                 f"?reflow_source=reflow_page&mix_id={mix_id}&count=10&cursor={cursor}"
             )
             try:
-                payload = self.fetcher.fetch_json(url)
+                payload = self.fetcher.fetch_json(url, token=self.token)
+            except CancelledError:
+                # 用户在退避等待里点了停止：这不是接口失败，别再报一条"请求失败"
+                self.ctx.log("收到停止信号，结束合集下载", "warn")
+                return
             except Exception as exc:  # noqa: BLE001
                 self.ctx.log(f"合集接口请求失败：{exc}", "error")
                 return
@@ -141,7 +146,13 @@ class CollectMixin:
         return outcome
 
     def _collect_downloaded(self, results: Sequence[Any]) -> None:
-        """记录本次结果：新下载成功的作品 ID（供统计）与每个文件的下载记录。"""
+        """记录本次结果：新下载成功的作品 ID（供统计）与每个文件的下载记录。
+
+        逐条结果先摊成字段、再**整批落库**：一批几十个文件过去就是几十次
+        COMMIT（见 `_write_records`）。单个作品解析不出类型只影响它自己，
+        记一条 warn 继续。
+        """
+        rows: List[Dict[str, Any]] = []
         for result in results:
             job = getattr(result, "job", None)
             if job is None:      # 兼容只返回 dict 的极简下载器
@@ -151,4 +162,11 @@ class CollectMixin:
                     self._downloaded_ids.add(job.aweme_id)
             except AttributeError:  # pragma: no cover - 防御性
                 pass
-            self._write_record(job, result)
+            try:
+                row = self._record_row(job, result)
+            except Exception as exc:  # noqa: BLE001 - 记不下来不影响下载结果
+                self.ctx.log(f"写下载记录失败：{exc}", "warn")
+                continue
+            if row is not None:
+                rows.append(row)
+        self._write_records(rows)

@@ -25,6 +25,60 @@ class RecordsMixin:
     # media_type / status 的合法值放在 Python 侧校验，**不写进 CHECK 约束**：
     # 清单的 list_type 已经吃过一次亏（改 CHECK 要重建表），这里不再重复。
 
+    # 写入语句只此一份：单条与批量共用，免得两处 SQL 各自漂移。
+    _INSERT_RECORD_SQL = """
+                INSERT INTO download_record
+                    (aweme_id, author_sec_uid, author_name, title, media_type,
+                     file_path, file_size, width, height, status, error_message,
+                     task_run_id, downloaded_at, published_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (aweme_id, file_path) DO UPDATE SET
+                    title = excluded.title,
+                    media_type = excluded.media_type,
+                    file_size = excluded.file_size,
+                    width = excluded.width,
+                    height = excluded.height,
+                    status = excluded.status,
+                    error_message = excluded.error_message,
+                    downloaded_at = excluded.downloaded_at,
+                    published_at = CASE WHEN excluded.published_at <> ''
+                                        THEN excluded.published_at
+                                        ELSE download_record.published_at END
+                """
+
+    @staticmethod
+    def record_params(aweme_id: str, media_type: str = "video", file_path: str = "",
+                      file_size: int = 0, title: str = "", author_sec_uid: str = "",
+                      author_name: str = "", width: int = 0, height: int = 0,
+                      status: str = "success", error_message: str = "",
+                      task_run_id: Optional[int] = None,
+                      published_at: str = "") -> Optional[tuple]:
+        """校验一条下载记录并摊平成 SQL 参数元组；aweme_id 为空时返回 None。
+
+        aweme_id 为空没有作品 ID，无法用于去重，直接丢弃（沿用旧行为）。
+        media_type / status 不在白名单里**直接报错**，不再静默改写成
+        video / success：那样写出来的错数据看着一切正常，查起来只能靠猜
+        （调用方是 download_service，它把异常记成一条 warn，不影响下载结果本身）。
+        """
+        aweme_id = str(aweme_id or "").strip()
+        if not aweme_id:
+            return None
+        media_type = str(media_type or "").strip()
+        if media_type not in RECORD_MEDIA_TYPES:
+            raise ValueError(
+                f"未知的媒体类型：{media_type!r}（合法值：{'/'.join(RECORD_MEDIA_TYPES)}）"
+            )
+        status = str(status or "").strip()
+        if status not in RECORD_STATUSES:
+            raise ValueError(
+                f"未知的记录状态：{status!r}（合法值：{'/'.join(RECORD_STATUSES)}）"
+            )
+        return (
+            aweme_id, author_sec_uid, author_name, title, media_type, file_path,
+            int(file_size or 0), int(width or 0), int(height or 0),
+            status, error_message, task_run_id, _now(), published_at or "",
+        )
+
     def add_download_record(
         self,
         aweme_id: str,
@@ -44,51 +98,36 @@ class RecordsMixin:
         """写一条下载记录；同一 (作品, 文件) 重复写会覆盖。
 
         返回记录 id；aweme_id 为空时返回 None（没有作品 ID 的记录无法用于去重）。
-
-        media_type / status 不在白名单里**直接报错**，不再静默改写成
-        video / success：那样写出来的错数据看着一切正常，查起来只能靠猜
-        （调用方是 download_service._write_record，它把异常记成一条 warn，
-        不会影响下载结果本身）。
         """
-        aweme_id = str(aweme_id or "").strip()
-        if not aweme_id:
+        params = self.record_params(
+            aweme_id, media_type, file_path, file_size, title, author_sec_uid,
+            author_name, width, height, status, error_message, task_run_id,
+            published_at,
+        )
+        if params is None:
             return None
-        media_type = str(media_type or "").strip()
-        if media_type not in RECORD_MEDIA_TYPES:
-            raise ValueError(
-                f"未知的媒体类型：{media_type!r}（合法值：{'/'.join(RECORD_MEDIA_TYPES)}）"
-            )
-        status = str(status or "").strip()
-        if status not in RECORD_STATUSES:
-            raise ValueError(
-                f"未知的记录状态：{status!r}（合法值：{'/'.join(RECORD_STATUSES)}）"
-            )
         with self.tx() as conn:
-            cursor = conn.execute(
-                """
-                INSERT INTO download_record
-                    (aweme_id, author_sec_uid, author_name, title, media_type,
-                     file_path, file_size, width, height, status, error_message,
-                     task_run_id, downloaded_at, published_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT (aweme_id, file_path) DO UPDATE SET
-                    title = excluded.title,
-                    media_type = excluded.media_type,
-                    file_size = excluded.file_size,
-                    width = excluded.width,
-                    height = excluded.height,
-                    status = excluded.status,
-                    error_message = excluded.error_message,
-                    downloaded_at = excluded.downloaded_at,
-                    published_at = CASE WHEN excluded.published_at <> ''
-                                        THEN excluded.published_at
-                                        ELSE download_record.published_at END
-                """,
-                (aweme_id, author_sec_uid, author_name, title, media_type,
-                 file_path, int(file_size or 0), int(width or 0), int(height or 0),
-                 status, error_message, task_run_id, _now(), published_at or ""),
-            )
+            cursor = conn.execute(self._INSERT_RECORD_SQL, params)
             return cursor.lastrowid
+
+    def add_download_records(self, records: Iterable[Dict[str, Any]]) -> int:
+        """一次事务写多条下载记录，返回写入条数。
+
+        为什么需要它：采集一批几十个文件时，逐条调 `add_download_record`
+        就是逐条 COMMIT —— WAL 模式下每一次都要落盘。调用方
+        （download_service._collect_downloaded）手上本来就有整批结果，
+        合成一个事务写，往返次数从 N 降到 1。
+
+        每行独立校验：`record_params` 抛错的行会**中断整批**（与单条版一致，
+        因为白名单违规意味着调用方有 bug，不该被静默跳过）。
+        """
+        params = [self.record_params(**row) for row in records]
+        params = [item for item in params if item is not None]
+        if not params:
+            return 0
+        with self.tx() as conn:
+            conn.executemany(self._INSERT_RECORD_SQL, params)
+        return len(params)
 
     def fill_missing_published_at(self, pairs: Iterable[tuple]) -> int:
         """按作品 ID 补上还没有发布时间的记录，返回补了多少条。

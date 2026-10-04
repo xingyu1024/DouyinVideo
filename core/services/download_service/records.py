@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Sequence
+from typing import Any, Dict, Optional, Sequence
 
 from core.domain import DOWNLOAD_KINDS, DownloadJob
 from core.paths import to_data_relative
@@ -18,7 +18,7 @@ class RecordMixin:
 
         kind 与记录侧同名，只有 image 要分档：图集首图记 image_album（作品本体），
         其余几张记 image。认不出的 kind 直接报错而不是回落成某个值 ——
-        `_write_record` 会把异常记成一条 warn，而原来那句 `or "other"` 造出来的
+        `_record_row` 会把异常记成一条 warn，而原来那句 `or "other"` 造出来的
         "other" 并不在记录白名单里，只会被存储层静默改写成 video。
         """
         if job.kind == "video":
@@ -66,42 +66,70 @@ class RecordMixin:
         except Exception as exc:  # noqa: BLE001 - 补时间失败不该影响采集
             self.ctx.log(f"回填发布时间失败：{exc}", "warn")
 
-    def _write_record(self, job: DownloadJob, result: Any) -> None:
-        """把一个文件的结果写进下载记录。
+    def _record_row(self, job: DownloadJob, result: Any) -> Optional[Dict[str, Any]]:
+        """把一个文件的结果摊成一条下载记录的字段；**不写库**。
 
         失败也记：一来能回答"哪个作品没下来"，二来重试时能看出上次错在哪。
 
         file_path 存的是**相对数据根**的串（历史库里 250 条全是这个格式）：
         写入侧现在拿到的是绝对路径，这里转回去，否则整个数据根一搬走记录就全废，
         `UNIQUE (aweme_id, file_path)` 也会把同一条作品记成两行。
+
+        `_media_type_of` 对未知 kind 会抛，由调用方接住记成一条 warn。
+        """
+        if not getattr(job, "aweme_id", ""):
+            return None
+        record = self.last_author_record or {}
+        ok = bool(getattr(result, "ok", False))
+        skipped = bool(getattr(result, "skipped", False))
+        return {
+            "aweme_id": job.aweme_id,
+            "media_type": self._media_type_of(job),
+            "file_path": to_data_relative(job.dest),
+            "file_size": int(getattr(result, "size", 0) or 0),
+            "title": getattr(job, "title", "") or "",
+            "author_sec_uid": str(record.get("sec_uid", "") or ""),
+            "author_name": self.author_display_name or "",
+            "width": int(getattr(job, "width", 0) or 0),
+            "height": int(getattr(job, "height", 0) or 0),
+            "status": "success" if ok else ("skipped" if skipped else "failed"),
+            "error_message": str(getattr(result, "error", "") or ""),
+            "task_run_id": self._current_run_id,
+            "published_at": self._published_text(getattr(job, "create_time", 0) or 0),
+        }
+
+    def _write_records(self, rows: Sequence[Dict[str, Any]]) -> None:
+        """整批记录一个事务写下去（`ConfigDB.add_download_records`）。
+
+        逐条写的话，一批几十个文件就是几十次 COMMIT —— WAL 模式下每一次都要
+        落盘，而这些记录本来就是一整批一起产生的。写库失败一律吞成一条 warn：
+        记录写不进去不能影响已经下下来的文件。
         """
         db = self.db
-        if db is None or not hasattr(db, "add_download_record"):
+        if db is None or not rows:
             return
-        if not getattr(job, "aweme_id", ""):
+        if not hasattr(db, "add_download_records"):
+            # 极简替身（测试桩）只有单条接口时退回逐条，语义不变
+            for row in rows:
+                try:
+                    db.add_download_record(**row)
+                except Exception as exc:  # noqa: BLE001
+                    self.ctx.log(f"写下载记录失败：{exc}", "warn")
             return
         try:
-            record = self.last_author_record or {}
-            size = int(getattr(result, "size", 0) or 0)
-            ok = bool(getattr(result, "ok", False))
-            skipped = bool(getattr(result, "skipped", False))
-            db.add_download_record(
-                aweme_id=job.aweme_id,
-                media_type=self._media_type_of(job),
-                file_path=to_data_relative(job.dest),
-                file_size=size,
-                width=int(getattr(job, "width", 0) or 0),
-                height=int(getattr(job, "height", 0) or 0),
-                title=getattr(job, "title", "") or "",
-                author_sec_uid=str(record.get("sec_uid", "") or ""),
-                author_name=self.author_display_name or "",
-                status="success" if ok else ("skipped" if skipped else "failed"),
-                error_message=str(getattr(result, "error", "") or ""),
-                task_run_id=self._current_run_id,
-                published_at=self._published_text(getattr(job, "create_time", 0) or 0),
-            )
+            db.add_download_records(rows)
         except Exception as exc:  # noqa: BLE001 - 记录失败不能影响下载结果
-            self.ctx.log(f"写下载记录失败：{exc}", "warn")
+            self.ctx.log(f"批量写下载记录失败（{exc}），改逐条重写", "warn")
+            saved = 0
+            for row in rows:
+                try:
+                    db.add_download_record(**row)
+                except Exception as row_exc:  # noqa: BLE001
+                    self.ctx.log(f"写下载记录失败：{row_exc}", "warn")
+                else:
+                    saved += 1
+            if saved < len(rows):
+                self.ctx.log(f"批量写记录降级后仍丢了 {len(rows) - saved} 条", "warn")
 
     def _commit_author_stats(self) -> None:
         """任务收尾：回填本次采集的作品构成与新增下载数。"""

@@ -164,7 +164,8 @@ class FakeFetcher(FetcherPort):
         observer.on_finish(slot, result)
         return result
 
-    def fetch_json(self, url: str, headers: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    def fetch_json(self, url: str, headers: Optional[Dict[str, str]] = None,
+                   token: Optional[CancellationTokenPort] = None) -> Dict[str, Any]:
         self.json_calls.append(url)
         return self.api_payload
 
@@ -953,6 +954,41 @@ def test_short_link_entry() -> None:
         service.db.close()
 
 
+def test_bulk_write_fallback() -> None:
+    section("[19] 批量写记录失败时降级逐条重写")
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+        browser = FakeBrowser(payloads=[payload([video_aweme("9001", "降级测试")])])
+        fetcher = FakeFetcher()
+        service = make_service(tmp, browser, fetcher)
+        db = service.db
+
+        # 换掉批量入口：模拟磁盘满 / 库被锁 / 约束冲突这类运行时故障。
+        # 降级后逐条重写，记录不能整批丢。
+        saved_original = db.add_download_records
+
+        def always_fail(rows):
+            raise RuntimeError("模拟批量写入失败")
+
+        db.add_download_records = always_fail  # type: ignore[method-assign]
+        stats = service.download_home("https://www.douyin.com/user/MS4wLjABAAAA")
+
+        check("降级后记录仍在库里", db.download_record_count() == 1,
+              str(db.download_record_count()))
+        stored = db.get_download_records(limit=1, aweme_id="9001")
+        check("降级写进去的记录内容完整",
+              bool(stored) and stored[0]["aweme_id"] == "9001"
+              and stored[0]["status"] == "success", str(stored)[:160])
+        check("降级动作有日志",
+              any("改逐条重写" in line for line in service._logs),
+              str([line for line in service._logs if "写下载记录" in line or "降级" in line][:3]))
+        check("下载结果本身不受影响", stats.success == 1, str(stats.as_dict()))
+
+        db.add_download_records = saved_original  # type: ignore[method-assign]
+        service.close()
+        service.db.close()
+
+
 def main() -> int:
     test_home()
     test_share_text()
@@ -976,6 +1012,7 @@ def main() -> int:
     test_check_authors_empty()
     test_wait_front_page()
     test_short_link_entry()
+    test_bulk_write_fallback()
     return summary()
 
 

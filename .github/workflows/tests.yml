@@ -25,8 +25,41 @@ jobs:
       - name: 同步依赖（用锁文件）
         run: uv sync --frozen
 
-      # 跑内核侧套件（不依赖 node/Electron）。依赖 Electron 的 e2e 需要本地
-      # 装好 ui/node_modules 并真起窗口，放在开发者机器上按 README 的四步验证跑，
-      # 不进 CI。
-      - name: 批量测试（跳过 node/Electron 套件）
+      # 跑内核侧套件（不依赖 node）。这条命令在干净检出上必须能跑绿：
+      # 不依赖 config/config.db（它被 gitignore）与 ui/node_modules。
+      - name: 内核套件
         run: uv run python tools/run_tests.py --skip-node
+
+  contracts:
+    # 另外 6 个只调 `node` 读源码文件的套件：出包契约、版本单源、PS1 的 BOM、
+    # 数据根判定、内核启动计划、更新器分档、预览口径、样式守卫。
+    #
+    # 它们过去跟真起 Electron 的两个套件混在 run_tests.py 的同一档里，被
+    # `--skip-node` 一起跳过，于是**根本没进过 CI** —— 手工把版本号改漂、
+    # .gitignore 放跑 config.db、PS1 存成无 BOM，CI 都是绿的。
+    # 这里按关键词点名：不碰 ui/node_modules（runner 自带 node 就够），
+    # 不需要图形环境。真起 Electron 的 test_protocol_guard / test_ui_e2e
+    # 仍留在本机按 README 的四步验证跑。
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: 安装 uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: 同步依赖（用锁文件）
+        run: uv sync --frozen
+
+      # 套件名单与 ELECTRON_SUITES 相对：NODE_SUITES 里除去这两个就是它们。
+      # 逐个点名而不是加开关，是为了让"到底跑了哪几个"一眼可见。
+      - name: 前端与出包契约套件
+        run: >
+          uv run python tools/run_tests.py
+          data_root kernel_launch packaging preview updater ui_style
