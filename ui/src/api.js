@@ -80,7 +80,26 @@ export {
   hasDesktop,
 } from "./stores/session";
 export { diagnose } from "./utils/errors";
-export { checkUpdate, copyText, inDesktop, pickDirectory, updateInfo } from "./utils/desktop";
+export {
+  update,
+  checking,
+  acting,
+  dialogOpen,
+  hasNews,
+  canCheck,
+  canDownload,
+  downloading,
+  ready,
+  progressText,
+  normalizeUpdate,
+  initUpdateChannel,
+  closeUpdateDialog,
+  runUpdateCheck,
+  startUpdate,
+  cancelUpdateDownload,
+  installUpdateNow,
+} from "./stores/update";
+export { copyText, inDesktop, pickDirectory } from "./utils/desktop";
 export * as fmt from "./utils/format";
 export {
   recognize,

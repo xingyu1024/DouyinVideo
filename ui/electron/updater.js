@@ -5,6 +5,10 @@
  *
  * 一句话规则：**安装版能自我更新，其余两种只提示**。
  *
+ * 自我更新也不是"发现新版就闷头下"：`autoDownload` 一律 false，安装版走
+ * confirm —— 界面弹出确认框，用户点「立即更新」才调 startUpdateDownload()，
+ * 下载途中有进度、可以取消，下完再问要不要重启。
+ *
  * 只提示不是"做不到下载"，而是这两种形态都不该让程序改写自己所在的目录：
  *   - portable：整份解压目录就是数据根（决策记录 D35），"随手拷走"是它的价值。
  *     一个会后台改写自己的程序恰好把这个性质打破 —— 拷到 U 盘的那份被升了一半，
@@ -21,7 +25,8 @@
  * `decideMode()` / `compareVersions()` / `updateSourcePresent()` / `planFor()`
  * / `describeUpdateError()` 都是纯函数（探测结果当参数注入），分支在
  * tools/test_updater.py 里逐条可测；
- * 带副作用的只有 attachUpdater()，而它接的是注入进来的 updater / dialog / app，
+ * 带副作用的是 attachUpdater() / startUpdateDownload() / installUpdateAndQuit()，
+ * 而它们接的都是注入进来的 updater / dialog / app / CancellationToken，
  * 所以真机上要用的那条事件链路也能拿假对象验。
  */
 
@@ -101,7 +106,9 @@ function updateSourcePresent(resourcesPath) {
 /**
  * 拿到远端版本之后要做什么。
  *
- * `action`：none（不吭声）/ notify（提示用户自己去下）/ install（下载并重启安装）。
+ * `action`：none（不吭声）/ notify（提示用户自己去下）/ confirm（问一句，
+ * 用户点了「立即更新」才开始下载 —— 见 startUpdateDownload）。
+ * `autoDownload` 两种形态都是 false：发现新版就直接下等于不给用户说"不"的机会。
  * `hint` 由 decideMode 带进来 —— "该做什么"是形态决定的，这里只决定"说不说"。
  */
 function planFor({ mode, currentVersion, latestVersion, hasFeed = false, hint = "" } = {}) {
@@ -127,11 +134,11 @@ function planFor({ mode, currentVersion, latestVersion, hasFeed = false, hint = 
     };
   }
   return {
-    action: "install",
-    title: "正在更新",
+    action: "confirm",
+    title: "发现新版本",
     message: head + hint,
-    autoDownload: true,
-    why: "安装版自我更新",
+    autoDownload: false,
+    why: "安装版：先问用户，点了「立即更新」才开始下载",
   };
 }
 
@@ -193,6 +200,7 @@ function attachUpdater({
   app = null,
   autoUpdater = null,
   shouldDialog = () => true,
+  uiHandlesUpdate = false,
   onEvent = () => {},
   prepareQuit = async () => {},
 } = {}) {
@@ -237,8 +245,10 @@ function attachUpdater({
   }
   const hasSource = Boolean(feed) || updateSourcePresent(resourcesPath);
 
-  // notify 形态连下载都不做：不占带宽，也不在解压目录里落半截文件
-  updater.autoDownload = mode === "installed";
+  // 一律不自动下载：发现新版就直接下等于不给用户说"不"的机会，
+  // 而且 portable 形态连下载都不该做（不占带宽、不在解压目录里落半截文件）。
+  // 安装版由用户点「立即更新」触发 startUpdateDownload()。
+  updater.autoDownload = false;
   updater.autoInstallOnAppQuit = false;
 
   const planOf = (info) => planFor({
@@ -248,6 +258,18 @@ function attachUpdater({
     hasFeed: hasSource,
     hint,
   });
+
+  // 取消下载之后要退回到"发现新版"那一屏，可 electron-updater 的
+  // update-cancelled 事件不带 info，所以把最近一次可用的计划存下来。
+  let lastAvailable = null;
+  const emitCancelled = () => {
+    if (!lastAvailable) {
+      emit({ state: "idle", message: "已取消本次下载" });
+      return;
+    }
+    say("info", "已取消下载：", lastAvailable.message);
+    emit(Object.assign({ state: "available" }, lastAvailable));
+  };
 
   updater.on("checking-for-update", () => {
     log("检查更新中…");
@@ -266,22 +288,25 @@ function attachUpdater({
       return;
     }
     say("info", `${p.title}：${p.message}`);
-    // notify 形态必须把话说到人面前：他不点这个对话框就会一直用旧版，
-    // 而旧版拉不到新格式的接口时，看起来就像程序坏了。
-    if (dialog && p.action === "notify" && shouldDialog()) {
-      dialog.showMessageBox({ type: "info", title: p.title, message: p.message, buttons: ["知道了"] });
-    }
-    emit({
-      state: "available",
+    lastAvailable = {
       version: (info && info.version) || "",
       action: p.action,
       title: p.title,
       message: p.message,
-    });
+    };
+    // notify 形态必须把话说到人面前：他不点这个对话框就会一直用旧版，
+    // 而旧版拉不到新格式的接口时，看起来就像程序坏了。
+    // confirm 形态不弹原生框 —— 界面自己有一个带进度条的更新弹框（UpdateDialog.vue），
+    // 两个框一起冒出来只会让人不知道该点哪个。
+    if (dialog && p.action === "notify" && shouldDialog()) {
+      dialog.showMessageBox({ type: "info", title: p.title, message: p.message, buttons: ["知道了"] });
+    }
+    emit(Object.assign({ state: "available" }, lastAvailable));
   });
 
   updater.on("update-not-available", (info) => {
     const version = (info && info.version) || currentVersion;
+    lastAvailable = null;
     say("info", "已是最新版本：", version);
     emit({
       state: "latest",
@@ -290,7 +315,32 @@ function attachUpdater({
     });
   });
 
+  /**
+   * 下载进度。electron-updater 每个数据块都会发一次，直接转发能把渲染进程刷爆，
+   * 而界面只显示整数百分比 —— 所以按整数百分比去重，变了才往外发。
+   */
+  let lastPercent = -1;
+  updater.on("download-progress", (progress) => {
+    const percent = Math.floor(Number(progress && progress.percent) || 0);
+    if (percent === lastPercent) return;
+    lastPercent = percent;
+    emit({
+      state: "downloading",
+      percent,
+      bytesPerSecond: Math.round(Number(progress && progress.bytesPerSecond) || 0),
+      transferred: Number(progress && progress.transferred) || 0,
+      total: Number(progress && progress.total) || 0,
+    });
+  });
+
+  updater.on("update-cancelled", (info) => {
+    lastPercent = -1;
+    if (info && info.version && lastAvailable) lastAvailable.version = info.version;
+    emitCancelled();
+  });
+
   updater.on("update-downloaded", (info) => {
+    lastPercent = -1;
     const message = `新版本 ${(info && info.version) || ""} 已下载，重启后生效。`;
     say("info", "更新就绪：", message);
     emit({
@@ -298,7 +348,9 @@ function attachUpdater({
       version: (info && info.version) || "",
       message,
     });
-    if (!dialog || !app) return;
+    // 界面自己有更新弹框时（安装版），下载与重启都归它管 —— 再弹一个原生框
+    // 只会让人面对两个"立即重启"，不知道该点哪个。
+    if (!dialog || !app || uiHandlesUpdate) return;
     dialog
       .showMessageBox({
         type: "question",
@@ -308,15 +360,7 @@ function attachUpdater({
       })
       .then(async ({ response }) => {
         if (response !== 0) return;
-        // 不能先 app.quit() 再定时 quitAndInstall：Electron 不会等这个定时器，
-        // 进程退出后安装器可能根本不会启动。这里先把内核收干净，再让
-        // electron-updater 自己走退出与安装流程。
-        try {
-          await prepareQuit();
-        } catch (error) {
-          log("重启更新前清理失败（仍继续安装）：", error && error.message ? error.message : error);
-        }
-        updater.quitAndInstall(false, true);
+        await installUpdateAndQuit(updater, { prepareQuit, log });
       })
       .catch((error) => log("更新对话框出错：", error.message));
   });
@@ -325,11 +369,78 @@ function attachUpdater({
     // 更新出任何问题都只是"这次没升上"，不打扰用户、不影响使用 ——
     // 但必须在日志里留痕，否则"没提示"这件事连排查的人都看不到。
     const message = error && error.message ? error.message : String(error);
+    // 用户自己点的"取消下载"不是故障：走取消那条路退回确认屏，别报错误。
+    if (/cancel/i.test(message)) {
+      lastPercent = -1;
+      emitCancelled();
+      return;
+    }
     say("warn", "更新检查失败（忽略）：", message);
     emit({ state: "error", message: describeUpdateError(message) });
   });
 
   return updater;
+}
+
+/**
+ * 收干净内核再让 electron-updater 走退出与安装。
+ *
+ * 不能先 app.quit() 再定时 quitAndInstall：Electron 不会等这个定时器，
+ * 进程退出后安装器可能根本不会启动。清理失败也照样装 —— 内核没退干净最多
+ * 让安装器多等一会儿，比"更新卡死在这一步"好。
+ */
+async function installUpdateAndQuit(updater, { prepareQuit = async () => {}, log = () => {} } = {}) {
+  if (!updater || typeof updater.quitAndInstall !== "function") return false;
+  try {
+    await prepareQuit();
+  } catch (error) {
+    log("重启更新前清理失败（仍继续安装）：", error && error.message ? error.message : error);
+  }
+  updater.quitAndInstall(false, true);
+  return true;
+}
+
+/**
+ * 用户在确认框上点了「立即更新」之后才调这里。
+ *
+ * 为什么单独一个函数而不是塞进 attachUpdater：attachUpdater 的返回值被
+ * tools/test_updater.py 当成"updater 实例本身"来断言，改形状会把一堆用例掀翻；
+ * 而且下载是"用户动作触发"的，跟"启动时挂监听"本来就不是一件事。
+ *
+ * CancellationToken 由 electron-updater 自己再导出，不用去碰 builder-util-runtime。
+ * 拿不到就不传（downloadUpdate 的形参可选），只是失去取消能力，不该炸。
+ *
+ * @returns {{promise: Promise, cancel: function}} cancel() 点一下就能中止下载。
+ */
+function startUpdateDownload(updater, { CancellationToken = null, log = () => {} } = {}) {
+  if (!updater || typeof updater.downloadUpdate !== "function") {
+    return {
+      promise: Promise.reject(new Error("当前形态不支持下载更新")),
+      cancel: () => {},
+    };
+  }
+  let TokenCtor = CancellationToken;
+  if (!TokenCtor) {
+    try {
+      TokenCtor = require("electron-updater").CancellationToken;
+    } catch (error) {
+      log("CancellationToken 不可用，本次下载不能取消：", error.message);
+    }
+  }
+  const token = TokenCtor ? new TokenCtor() : undefined;
+  const promise = Promise.resolve()
+    .then(() => updater.downloadUpdate(token))
+    .catch((error) => {
+      // 取消会以 reject 的形式回来，那不算失败 —— 状态由 update-cancelled 事件推。
+      if (token && token.cancelled) return { cancelled: true };
+      throw error;
+    });
+  return {
+    promise,
+    cancel: () => {
+      if (token) token.cancel();
+    },
+  };
 }
 
 module.exports = {
@@ -341,4 +452,6 @@ module.exports = {
   planFor,
   describeUpdateError,
   attachUpdater,
+  installUpdateAndQuit,
+  startUpdateDownload,
 };

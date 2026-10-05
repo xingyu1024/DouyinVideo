@@ -5,10 +5,15 @@
 理由不是做不到，而是那两种形态都不该让程序在后台改写自己所在的目录
 （portable 的整份目录就是数据根，见决策记录 D35）。
 
+自我更新也不是"发现新版就闷头下"：`autoDownload` 一律 false，安装版走 confirm ——
+界面弹出确认框，用户点「立即更新」才调 `startUpdateDownload()`，下载途中有进度、
+可以取消，下完再问要不要重启。这一段（进度归一化与去重、取消退回确认屏、
+CancellationToken 接线）在【8】里逐条验，界面那头的接线在【9】。
+
 主进程代码不在 Python 进程里，所以按项目惯例用 node 跑被测模块：纯函数走
 `node -e` 一次一个调用；带事件的 `attachUpdater()` 走一段临时 harness，
-把假的 autoUpdater / dialog / app 注进去，再按脚本喂事件、收回调记录 ——
-真机上那条链路（electron-updater 发事件 → 我们决定说不说、说什么）
+把假的 autoUpdater / dialog / app / CancellationToken 注进去，再按脚本喂事件、
+收回调记录 —— 真机上那条链路（electron-updater 发事件 → 我们决定说不说、说什么）
 因此不需要联网、也不需要真装一个旧版本就能验。
 
 运行： .venv/Scripts/python.exe tools/test_updater.py
@@ -29,6 +34,11 @@ MAIN_JS = (ROOT / "ui" / "electron" / "main.js").read_text(encoding="utf-8")
 PRELOAD_JS = (ROOT / "ui" / "electron" / "preload.js").read_text(encoding="utf-8")
 DESKTOP_JS = (ROOT / "ui" / "src" / "utils" / "desktop.js").read_text(encoding="utf-8")
 SETTINGS_VUE = (ROOT / "ui" / "src" / "views" / "SettingsView.vue").read_text(encoding="utf-8")
+UPDATE_STORE_JS = (ROOT / "ui" / "src" / "stores" / "update.js").read_text(encoding="utf-8")
+UPDATE_DIALOG_VUE = (ROOT / "ui" / "src" / "components" / "UpdateDialog.vue").read_text(encoding="utf-8")
+APP_SHELL_VUE = (ROOT / "ui" / "src" / "layouts" / "AppShell.vue").read_text(encoding="utf-8")
+APP_VUE = (ROOT / "ui" / "src" / "App.vue").read_text(encoding="utf-8")
+UPDATER_JS = MODULE.read_text(encoding="utf-8")
 
 NODE = shutil.which("node") or ""
 
@@ -60,11 +70,48 @@ const { EventEmitter } = require("node:events");
 const up = require(process.argv[1]);
 const s = JSON.parse(process.argv[2]);
 
+let tokenInstance = null;
+
+class FakeToken {
+  constructor() {
+    this.cancelled = false;
+    tokenInstance = this;
+  }
+  cancel() {
+    this.cancelled = true;
+    order.push("token-cancel");
+    // 真 electron-updater 取消时是把 downloadUpdate 的 promise reject 掉，
+    // 这里照抄，才能验到"取消不算下载失败"那条分支。
+    if (fake._rejectDownload) {
+      const reject = fake._rejectDownload;
+      fake._rejectDownload = null;
+      reject(new Error("cancelled"));
+    }
+  }
+}
+
 class FakeUpdater extends EventEmitter {
   constructor() { super(); this.calls = []; }
   setFeedURL(o) { this.calls.push(["setFeedURL", o]); }
   checkForUpdates() { this.calls.push(["checkForUpdates"]); return Promise.resolve(); }
   quitAndInstall(...a) { this.calls.push(["quitAndInstall", a]); }
+  downloadUpdate(token) {
+    this.calls.push(["downloadUpdate", token instanceof FakeToken ? "token" : String(token)]);
+    return new Promise((resolve, reject) => {
+      // 真 CancellationToken 也是这样：进来就先看一眼有没有已经被取消，
+      // 否则"点了更新又立刻反悔"会让下载白跑一趟。
+      if (token && token.cancelled) { reject(new Error("cancelled")); return; }
+      this._resolveDownload = resolve;
+      this._rejectDownload = reject;
+      if (s.downloadFails) {
+        this._rejectDownload = null;
+        reject(new Error(s.downloadFails));
+      } else if (s.downloadResolves) {
+        this._rejectDownload = null;
+        resolve(["C:\\fake\\DouyinVideo.exe"]);
+      }
+    });
+  }
 }
 
 const fake = new FakeUpdater();
@@ -86,6 +133,7 @@ const prepareQuit = async () => {
   order.push("prepare-start");
   await new Promise((resolve) => setTimeout(resolve, s.prepareDelay || 10));
   order.push("prepare-done");
+  if (s.prepareThrows) throw new Error(s.prepareThrows);
 };
 
 const returned = up.attachUpdater({
@@ -100,6 +148,7 @@ const returned = up.attachUpdater({
   app,
   autoUpdater: fake,
   shouldDialog: () => s.suppressDialog !== true,
+  uiHandlesUpdate: s.uiHandlesUpdate === true,
   onEvent: (event) => events.push(event),
   prepareQuit,
 });
@@ -111,10 +160,34 @@ fake.quitAndInstall = (...args) => {
   return originalQuitAndInstall(...args);
 };
 
+// 下载与安装是"用户点一下才发生"的，所以按场景显式触发，不混进事件流。
+let downloadResult = "none";
+if (s.startDownload) {
+  const handle = up.startUpdateDownload(
+    s.bareUpdater ? {} : fake,
+    { CancellationToken: FakeToken, log: (...a) => logs.push(a.join(" ")) }
+  );
+  order.push("startDownload");
+  handle.promise.then(
+    (value) => { downloadResult = value && value.cancelled ? "cancelled" : "done"; },
+    (error) => { downloadResult = `rejected:${error.message}`; }
+  );
+  if (s.cancelDownload) handle.cancel();
+  // 下载中途取消：等 downloadUpdate 真的挂上去之后再点，才是界面上那条路
+  if (s.cancelAfter) setTimeout(() => handle.cancel(), s.cancelAfter);
+}
+if (s.installNow) {
+  order.push("installNow");
+  up.installUpdateAndQuit(fake, { prepareQuit, log: (...a) => logs.push(a.join(" ")) });
+}
+
 // update-downloaded 走的是 dialog Promise + prepareQuit，等一拍才看得全
-const settle = (s.events || []).some((e) => e.name === "update-downloaded")
-  ? Math.max(450, (s.prepareDelay || 10) + 200)
-  : 0;
+const settle = Math.max(
+  (s.events || []).some((e) => e.name === "update-downloaded")
+    ? Math.max(450, (s.prepareDelay || 10) + 200) : 0,
+  s.startDownload || s.installNow ? (s.prepareDelay || 10) + 200 : 0,
+  10
+);
 setTimeout(() => {
   process.stdout.write(JSON.stringify({
     returned: returned === fake ? "updater" : (returned === null ? "null" : "other"),
@@ -127,6 +200,8 @@ setTimeout(() => {
     quits,
     events,
     order,
+    downloadResult,
+    tokenCancelled: tokenInstance ? tokenInstance.cancelled === true : null,
   }));
 }, settle);
 """
@@ -321,8 +396,14 @@ def test_plan_for():
 
     install = call("planFor", {"mode": "installed", "currentVersion": "1.0.0",
                                "latestVersion": "1.0.1", "hasFeed": True, "hint": "重启即装。"})
-    check("安装版有新版本 → 下载并安装", install["action"] == "install", str(install))
-    check("安装版开自动下载", install["autoDownload"] is True, str(install))
+    check("安装版有新版本 → 先问一句（confirm），不是直接下载",
+          install["action"] == "confirm", str(install))
+    check("安装版也不许自动下载（用户没说「要」之前一个字节都不下）",
+          install["autoDownload"] is False, str(install))
+    check("confirm 的标题与话术和 notify 一致（区别只在动手方式）",
+          install["title"] == "发现新版本" and "1.0.1" in install["message"],
+          str(install))
+    check("形态给出的做法照旧进话术", "重启即装。" in install["message"], str(install))
 
 
 # ============================================================ 事件链路
@@ -355,7 +436,8 @@ def test_attach():
               urls and urls[0][1]["provider"] == "generic", str(urls))
 
         installed = run({"mode": "installed", "currentVersion": "1.0.0", "resourcesPath": res})
-        check("安装版 autoDownload 开", installed["autoDownload"] is True)
+        check("安装版 autoDownload 也是关的（下载由用户点「立即更新」触发）",
+              installed["autoDownload"] is False)
         notify = run({"mode": "notify", "currentVersion": "1.0.0", "resourcesPath": res})
         check("报信形态 autoDownload 关", notify["autoDownload"] is False)
         check("两种形态都不许退出时偷偷装",
@@ -395,10 +477,21 @@ def test_attach():
                           "hint": "重启即装。", "resourcesPath": res,
                           "events": [{"name": "update-available",
                                        "payload": {"version": "1.0.1"}}]})
-        check("安装版在 available 阶段不弹框（下载中弹框只会吵）",
+        check("安装版在 available 阶段不弹原生框（确认交给界面那个更新弹框）",
               inst_avail["dialogs"] == [], str(inst_avail["dialogs"]))
         check("安装版 available 留且只留一行统一日志",
               len(inst_avail["notes"]) == 1, str(inst_avail["notes"]))
+        check("available 事件带上 confirm，界面据此决定显示「立即更新」而不是提示文字",
+              any(e.get("state") == "available" and e.get("action") == "confirm"
+                  for e in inst_avail["events"]),
+              str(inst_avail["events"]))
+        check("available 事件带上标题与话术，界面不必自己再拼一遍",
+              any(e.get("title") == "发现新版本" and "1.0.1" in e.get("message", "")
+                  for e in inst_avail["events"]),
+              str(inst_avail["events"]))
+        check("光发现新版一个字节都没下（autoDownload 关，也没人调 downloadUpdate）",
+              all(c[0] != "downloadUpdate" for c in inst_avail["calls"]),
+              str(inst_avail["calls"]))
 
         noinfo = run({"mode": "installed", "currentVersion": "1.0.0", "resourcesPath": res,
                       "events": [{"name": "update-not-available",
@@ -408,9 +501,11 @@ def test_attach():
               len(noinfo["notes"]) == 1 and "已是最新" in noinfo["notes"][0][0],
               str(noinfo["notes"]))
 
+        # 下面这一组是**兜底**路径：界面没接管更新（uiHandlesUpdate=false）时，
+        # 主进程仍然要能把"重启安装"这句话说到人面前。
         dl = run({"mode": "installed", "currentVersion": "1.0.0", "resourcesPath": res,
                   "events": [{"name": "update-downloaded", "payload": {"version": "1.0.1"}}]})
-        check("下载完成弹'立即重启 / 稍后'",
+        check("界面没接管时，下载完成兜底弹'立即重启 / 稍后'",
               len(dl["dialogs"]) == 1 and dl["dialogs"][0]["buttons"][0] == "立即重启",
               str(dl["dialogs"]))
         check("选立即重启 → 不再先 app.quit 抢跑 electron-updater",
@@ -422,6 +517,18 @@ def test_attach():
               any(c[0] == "quitAndInstall" for c in dl["calls"]), str(dl["calls"]))
         check("重启安装前把消息写进内核日志",
               len(dl["notes"]) == 1, str(dl["notes"]))
+
+        ui_dl = run({"mode": "installed", "currentVersion": "1.0.0", "resourcesPath": res,
+                     "uiHandlesUpdate": True,
+                     "events": [{"name": "update-downloaded", "payload": {"version": "1.0.1"}}]})
+        check("界面接管后不再弹原生重启框（两个'立即重启'会让人不知道点哪个）",
+              ui_dl["dialogs"] == [], str(ui_dl["dialogs"]))
+        check("界面接管后主进程也不自作主张装（等界面点）",
+              all(c[0] != "quitAndInstall" for c in ui_dl["calls"]), str(ui_dl["calls"]))
+        check("但 downloaded 事件照样推给界面，进度条能收尾到 100%",
+              any(e.get("state") == "downloaded" and e.get("version") == "1.0.1"
+                  for e in ui_dl["events"]),
+              str(ui_dl["events"]))
 
         later = run({"mode": "installed", "currentVersion": "1.0.0", "resourcesPath": res,
                      "dialogResponse": 1,
@@ -503,6 +610,119 @@ def test_attach():
               str(ready["events"]))
 
 
+def test_download_flow():
+    section("【8】下载链路：进度、取消、startUpdateDownload()、installUpdateAndQuit()")
+    with tempfile.TemporaryDirectory() as raw:
+        res = Path(raw) / "resources"
+        res.mkdir()
+        (res / "app-update.yml").write_text("provider: generic\n", encoding="utf-8")
+        res = str(res)
+        base = {"mode": "installed", "currentVersion": "1.0.0", "resourcesPath": res}
+
+        # ---- 进度：字段要归一化，而且要按整数百分比去重
+        prog = run({**base, "events": [
+            {"name": "download-progress",
+             "payload": {"percent": 12.4, "bytesPerSecond": 1048576.6,
+                         "transferred": 1000, "total": 8000}},
+        ]})
+        got = [e for e in prog["events"] if e.get("state") == "downloading"]
+        check("download-progress 会上报 downloading 状态（以前这个事件压根没人听）",
+              len(got) == 1, str(prog["events"]))
+        check("百分比取整、速度与字节数归一化，界面拿到就能直接画",
+              got and got[0]["percent"] == 12 and got[0]["bytesPerSecond"] == 1048577
+              and got[0]["transferred"] == 1000 and got[0]["total"] == 8000,
+              str(got))
+        check("进度不占统一日志（一次下载几百条，日志会被刷没）",
+              prog["notes"] == [], str(prog["notes"]))
+        check("进度不弹框", prog["dialogs"] == [], str(prog["dialogs"]))
+
+        dedupe = run({**base, "events": [
+            {"name": "download-progress", "payload": {"percent": 12.1, "total": 8000}},
+            {"name": "download-progress", "payload": {"percent": 12.9, "total": 8000}},
+            {"name": "download-progress", "payload": {"percent": 13.0, "total": 8000}},
+        ]})
+        percents = [e["percent"] for e in dedupe["events"] if e.get("state") == "downloading"]
+        check("同一整数百分比只往外发一次（electron-updater 每个数据块都发，直接转发会刷爆渲染进程）",
+              percents == [12, 13], str(percents))
+
+        junk = run({**base, "events": [
+            {"name": "download-progress", "payload": None},
+        ]})
+        check("进度 payload 缺失也不炸，按 0 处理",
+              [e["percent"] for e in junk["events"] if e.get("state") == "downloading"] == [0],
+              str(junk["events"]))
+
+        # ---- 取消：退回"发现新版"那一屏，而不是报错
+        cancelled = run({**base, "hint": "重启即装。", "events": [
+            {"name": "update-available", "payload": {"version": "1.0.1"}},
+            {"name": "download-progress", "payload": {"percent": 40, "total": 8000}},
+            {"name": "update-cancelled", "payload": {"version": "1.0.1"}},
+        ]})
+        states = [e.get("state") for e in cancelled["events"]]
+        check("取消后状态退回 available（弹框重新变回「立即更新」那一屏）",
+              states[-1] == "available", str(states))
+        back = cancelled["events"][-1]
+        check("退回时版本、标题、话术都还在（update-cancelled 事件不带 info，得自己记住）",
+              back.get("version") == "1.0.1" and back.get("action") == "confirm"
+              and "1.0.1" in back.get("message", ""),
+              str(back))
+        check("取消不算故障：不上报 error，也不写 warn 级统一日志",
+              "error" not in states
+              and all(level != "warn" for _, level in cancelled["notes"]),
+              str(cancelled["notes"]))
+
+        orphan = run({**base, "events": [{"name": "update-cancelled", "payload": None}]})
+        check("没头没尾的取消事件也不炸，退回 idle",
+              [e.get("state") for e in orphan["events"]] == ["idle"], str(orphan["events"]))
+
+        errcancel = run({**base, "events": [
+            {"name": "update-available", "payload": {"version": "1.0.1"}},
+            {"name": "error", "payload": {"message": "cancelled"}},
+        ]})
+        check("electron-updater 把取消当 error 抛回来时，也走取消那条路而不是报错",
+              [e.get("state") for e in errcancel["events"]][-1] == "available",
+              str(errcancel["events"]))
+
+        # ---- startUpdateDownload()：用户点了「立即更新」才动
+        started = run({**base, "startDownload": True, "downloadResolves": True})
+        check("startUpdateDownload 真的调了 downloadUpdate",
+              any(c[0] == "downloadUpdate" for c in started["calls"]), str(started["calls"]))
+        check("调用时带着 CancellationToken（否则「取消下载」这个按钮是假的）",
+              any(c[0] == "downloadUpdate" and c[1] == "token" for c in started["calls"]),
+              str(started["calls"]))
+        check("下载正常结束时 promise 兑现", started["downloadResult"] == "done",
+              str(started["downloadResult"]))
+
+        stop = run({**base, "startDownload": True, "cancelDownload": True})
+        check("点了更新又立刻反悔：cancel() 把 token 标成已取消",
+              stop["tokenCancelled"] is True, str(stop))
+        check("反悔发生在下载真正开始之前，也不会白跑一趟",
+              stop["downloadResult"] == "cancelled", str(stop["downloadResult"]))
+
+        midway = run({**base, "startDownload": True, "cancelAfter": 30})
+        check("下载中途取消：cancel() 走到 token 上", midway["tokenCancelled"] is True,
+              str(midway))
+        check("中途取消让 promise 以「已取消」收场，不是抛异常（否则界面会弹一个假报错）",
+              midway["downloadResult"] == "cancelled", str(midway["downloadResult"]))
+
+        failed = run({**base, "startDownload": True, "downloadFails": "sha512 checksum mismatch"})
+        check("下载真失败时 promise 拒绝，让上层去报错",
+              failed["downloadResult"].startswith("rejected:"), str(failed["downloadResult"]))
+
+        bare = run({**base, "startDownload": True, "bareUpdater": True})
+        check("updater 不具备下载能力时直接拒绝，不去摸 undefined",
+              "当前形态不支持下载更新" in bare["downloadResult"], str(bare["downloadResult"]))
+
+        # ---- installUpdateAndQuit()：清理失败也照样装
+        boom = run({**base, "installNow": True, "prepareThrows": "内核没退干净",
+                    "prepareDelay": 5})
+        check("内核清理抛错也继续安装（更新卡死在这一步比多等一会儿更糟）",
+              boom["order"] == ["installNow", "prepare-start", "prepare-done", "quitAndInstall"],
+              str(boom["order"]))
+        check("清理失败会留一行日志说明为什么仍然继续",
+              any("仍继续安装" in m for m in boom["logs"]), str(boom["logs"]))
+
+
 def test_main_wiring():
     section("【6】main.js 接线：什么时候查、拿什么去查")
     check("引了 updater 模块", 'require("./updater")' in MAIN_JS)
@@ -534,9 +754,12 @@ def test_main_wiring():
     check("安装版更新前等待内核退出，避免定时器被 app.quit 截断",
           "prepareQuit: () => stopKernel({ wait: true })" in MAIN_JS
           and 'child.once("close", finish)' in MAIN_JS)
-    check("主进程暴露读取状态与手动检查两个 IPC",
+    check("主进程暴露更新相关的五个 IPC（读状态 / 检查 / 下载 / 取消 / 装）",
           'ipcMain.handle("app:update-info"' in MAIN_JS
-          and 'ipcMain.handle("app:update-check"' in MAIN_JS)
+          and 'ipcMain.handle("app:update-check"' in MAIN_JS
+          and 'ipcMain.handle("app:update-download"' in MAIN_JS
+          and 'ipcMain.handle("app:update-cancel"' in MAIN_JS
+          and 'ipcMain.handle("app:update-install"' in MAIN_JS)
     check("源码态 / 无源态的手动检查保留原状态，不误报不可用",
           "if (!updaterInstance) return updateSnapshot();" in MAIN_JS)
     check("更新器模块加载失败才标 unavailable",
@@ -544,17 +767,89 @@ def test_main_wiring():
     check("手动检查超时、重复点击复用同一个 Promise",
           "manualUpdatePromise" in MAIN_JS and "30000" in MAIN_JS
           and "if (manualUpdatePromise) return manualUpdatePromise;" in MAIN_JS)
-    check("preload 只暴露两个更新方法",
+    check("只有安装版能就地下载（另两种形态压根不给下载入口）",
+          'if (!updaterInstance || updaterMode !== "installed") return updateSnapshot();' in MAIN_JS)
+    check("重复点「立即更新」不会起第二次下载",
+          "if (activeDownload) return updateSnapshot();" in MAIN_JS)
+    check("安装版的更新交互整体交给界面，主进程不再弹原生框",
+          'uiHandlesUpdate: mode === "installed"' in MAIN_JS)
+    check("状态变化主动推给界面（进度靠轮询画出来是一格一格跳的）",
+          'mainWindow.webContents.send("update:event"' in MAIN_JS
+          and "function pushUpdaterEvent(" in MAIN_JS)
+    check("窗口关掉后推送只是没人听，不把主进程带崩",
+          "if (mainWindow && !mainWindow.isDestroyed())" in MAIN_JS)
+    check("进度事件不会把「发现新版本 x.y.z」那行字冲掉",
+          'if (state === "downloading") {' in MAIN_JS
+          and "Object.assign({}, previous, {" in MAIN_JS)
+    check("preload 把五个通道与一条订阅都暴露出去，且退订函数拿得回来",
           'updateInfo: () => ipcRenderer.invoke("app:update-info")' in PRELOAD_JS
-          and 'checkUpdate: () => ipcRenderer.invoke("app:update-check")' in PRELOAD_JS)
+          and 'checkUpdate: () => ipcRenderer.invoke("app:update-check")' in PRELOAD_JS
+          and 'downloadUpdate: () => ipcRenderer.invoke("app:update-download")' in PRELOAD_JS
+          and 'cancelUpdate: () => ipcRenderer.invoke("app:update-cancel")' in PRELOAD_JS
+          and 'installUpdate: () => ipcRenderer.invoke("app:update-install")' in PRELOAD_JS
+          and 'ipcRenderer.removeListener("update:event", listener)' in PRELOAD_JS)
     check("纯浏览器调试时更新接口安全降级",
           "NO_UPDATE_API" in DESKTOP_JS and "export async function updateInfo()" in DESKTOP_JS
-          and "export async function checkUpdate()" in DESKTOP_JS)
+          and "export function checkUpdate()" in DESKTOP_JS
+          and "export function onUpdateEvent(" in DESKTOP_JS)
+    check("浏览器里订阅推送不炸，返回一个能调的空退订函数",
+          "if (typeof api?.onUpdateEvent !== \"function\") return () => {};" in DESKTOP_JS)
     check("设置页有检查按钮、状态锚点与安装形态说明",
           'data-test="update-check"' in SETTINGS_VUE
           and 'data-test="update-status"' in SETTINGS_VUE
-          and "安装版自动下载" in SETTINGS_VUE
+          and "安装版可就地下载并重启安装" in SETTINGS_VUE
           and "便携版下载整份新包替换" in SETTINGS_VUE)
+    check("设置页不再自己存一份更新状态（两个消费方各说各话就是这么来的）",
+          "const updater = ref(" not in SETTINGS_VUE
+          and "updatePollTimer" not in SETTINGS_VUE
+          and "from \"../api\"" in SETTINGS_VUE)
+    check("设置页不再写「发现新版，下载中」（下载现在要用户点头）",
+          "发现新版，待确认" in SETTINGS_VUE and "发现新版，下载中" not in SETTINGS_VUE)
+
+
+def test_ui_wiring():
+    section("【9】界面接线：store / 弹框 / 侧栏灯")
+    check("更新状态收在 stores/update.js 一处，设置页与弹框都读它",
+          "export const update = reactive(" in UPDATE_STORE_JS
+          and "export { diagnose }" in (ROOT / "ui" / "src" / "api.js").read_text(encoding="utf-8")
+          and "from \"./stores/update\"" in (ROOT / "ui" / "src" / "api.js").read_text(encoding="utf-8"))
+    check("订阅是幂等的（重复调用不叠监听，否则热更新会一次收到 N 份进度）",
+          "if (unsubscribe) return unsubscribe;" in UPDATE_STORE_JS)
+    check("手动检查才自动弹框，后台自动检查只点侧栏那颗灯",
+          "if (manual && [" in UPDATE_STORE_JS
+          and '["available", "downloaded", "downloading"].includes(update.state)' in UPDATE_STORE_JS)
+    check("只有 confirm 形态给「立即更新」按钮（notify 形态点了也下不动）",
+          'update.mode === "installed" && update.action === "confirm"' in UPDATE_STORE_JS)
+    check("下载中不许再发起检查（checking 会把弹框上的版本号冲成空白）",
+          '"off", "unavailable", "checking", "downloading"' in UPDATE_STORE_JS)
+    check("百分比夹在 0~100 之间，脏值按 0 读（进度条不能画出界）",
+          "Math.max(0, Math.min(100," in UPDATE_STORE_JS)
+    check("收起弹框和取消下载是两个按钮（关掉只是不看，下载照旧在跑）",
+          "export const downloading = computed(" in UPDATE_STORE_JS
+          and 'data-test="update-cancel"' in UPDATE_DIALOG_VUE
+          and 'data-test="update-later"' in UPDATE_DIALOG_VUE
+          and "const closable" not in UPDATE_DIALOG_VUE)
+    check("下载中收起之后侧栏那颗灯还在，并且报百分比（唯一的回路）",
+          '"downloading"].includes(update.state)' in UPDATE_STORE_JS
+          and "if (downloading.value) return `下载中 ${update.percent}%`;" in APP_SHELL_VUE)
+    check("弹框有确认、进度、重启三种主按钮，且各自带 data-test",
+          'data-test="update-primary"' in UPDATE_DIALOG_VUE
+          and 'data-test="update-cancel"' in UPDATE_DIALOG_VUE
+          and 'data-test="update-percent"' in UPDATE_DIALOG_VUE
+          and 'data-test="update-modal"' in UPDATE_DIALOG_VUE)
+    check("弹框挂在 AppShell 上（不属于任何一页，人在哪都点得到）",
+          "<UpdateDialog />" in APP_SHELL_VUE
+          and 'import UpdateDialog from "../components/UpdateDialog.vue";' in APP_SHELL_VUE)
+    check("侧栏那颗灯只在真有新版时出现，点击才开弹框",
+          'v-if="hasNews"' in APP_SHELL_VUE
+          and 'data-test="update-chip"' in APP_SHELL_VUE
+          and "@click=\"openUpdate\"" in APP_SHELL_VUE)
+    check("订阅在应用根上接一次，不随路由切换反复挂",
+          "initUpdateChannel()" in APP_VUE)
+    check("遮罩计数在弹框开着被卸载时也要还回去（见 stores/ui.js）",
+          "pushOverlay()" in UPDATE_DIALOG_VUE and "popOverlay()" in UPDATE_DIALOG_VUE)
+    check("CancellationToken 是懒加载的（源码态没装 electron-updater 也不该炸）",
+          'TokenCtor = require("electron-updater").CancellationToken;' in UPDATER_JS)
 
 
 def main() -> int:
@@ -579,6 +874,8 @@ def main() -> int:
         test_attach()
         test_main_wiring()
         test_describe_update_error()
+        test_download_flow()
+        test_ui_wiring()
     return summary()
 
 

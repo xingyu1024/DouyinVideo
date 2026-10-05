@@ -12,8 +12,23 @@ contextBridge.exposeInMainWorld("desktopAPI", {
   info: () => ipcRenderer.invoke("app:info"),
   /** 当前安装形态、版本与更新状态。 */
   updateInfo: () => ipcRenderer.invoke("app:update-info"),
-  /** 手动检查更新；安装版会继续下载，portable 只返回可下载版本信息。 */
+  /** 手动检查更新；安装版查到新版后由界面弹框，用户点了才下载。 */
   checkUpdate: () => ipcRenderer.invoke("app:update-check"),
+  /** 开始下载更新（仅安装版）。 */
+  downloadUpdate: () => ipcRenderer.invoke("app:update-download"),
+  /** 中止下载，状态退回"发现新版"。 */
+  cancelUpdate: () => ipcRenderer.invoke("app:update-cancel"),
+  /** 装已下好的更新：先收干净内核再退出安装。 */
+  installUpdate: () => ipcRenderer.invoke("app:update-install"),
+  /**
+   * 订阅主进程推来的更新状态（检查中 / 发现新版 / 下载进度 / 就绪 / 失败）。
+   * 返回退订函数 —— 组件卸载时必须调，否则热更新会叠出好几份监听。
+   */
+  onUpdateEvent: (handler) => {
+    const listener = (_event, snapshot) => handler(snapshot);
+    ipcRenderer.on("update:event", listener);
+    return () => ipcRenderer.removeListener("update:event", listener);
+  },
   /** 把内嵌浏览器视图摆到指定矩形（坐标相对窗口左上角，CSS 像素）。 */
   setBrowserBounds: (bounds) => ipcRenderer.invoke("browser:set-bounds", bounds),
   /** 显示 / 隐藏内嵌浏览器视图。 */

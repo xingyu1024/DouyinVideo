@@ -16,7 +16,28 @@ const NO_UPDATE_API = {
   state: "unavailable",
   message: "浏览器调试模式没有桌面更新能力，请使用安装版或 portable 版。",
   hint: "",
+  action: "",
+  title: "",
+  percent: 0,
+  bytesPerSecond: 0,
+  transferred: 0,
+  total: 0,
 };
+
+/**
+ * 更新类 IPC 都长一个样：调一个通道、拿回一份完整快照、出错就退回一份带话的快照。
+ * 抽出来是为了让新增通道不必再抄一遍 try/catch —— 漏一个 catch，异常就会直接
+ * 冒到 Vue 的事件处理里变成未捕获错误。
+ */
+async function invokeUpdate(method, failMessage) {
+  const api = window.desktopAPI;
+  if (typeof api?.[method] !== "function") return { ...NO_UPDATE_API };
+  try {
+    return (await api[method]()) || { ...NO_UPDATE_API };
+  } catch {
+    return { ...NO_UPDATE_API, state: "error", message: failMessage };
+  }
+}
 
 /** 读取桌面更新状态。纯浏览器调试时返回稳定的空快照。 */
 export async function updateInfo() {
@@ -33,17 +54,43 @@ export async function updateInfo() {
 }
 
 /** 手动检查更新。错误只返回状态，不把异常抛给视图。 */
-export async function checkUpdate() {
+export function checkUpdate() {
+  return invokeUpdate("checkUpdate", "检查更新失败，请稍后重试或查看日志。");
+}
+
+/** 用户点了「立即更新」：开始下载。只有安装版会真的动起来。 */
+export function downloadUpdate() {
+  return invokeUpdate("downloadUpdate", "开始下载失败，请稍后重试或查看日志。");
+}
+
+/** 中止下载。状态由主进程推回来的 update-cancelled 决定，这里只负责发指令。 */
+export function cancelUpdate() {
+  return invokeUpdate("cancelUpdate", "取消下载失败，请稍后重试或查看日志。");
+}
+
+/** 装已下好的更新：主进程会先收干净内核再退出安装，这个 Promise 通常不会回来。 */
+export function installUpdate() {
+  return invokeUpdate("installUpdate", "重启安装失败，请稍后重试或查看日志。");
+}
+
+/**
+ * 订阅主进程推来的更新状态。
+ *
+ * 为什么要推送而不是继续轮询：下载进度一秒能变几十次，2 秒一轮的 IPC 拉取
+ * 画出来的进度条是一格一格跳的，而且设置页不在前台时那份轮询纯属白跑。
+ *
+ * @returns {function} 退订函数；纯浏览器调试时返回空函数，调用方不必判空。
+ */
+export function onUpdateEvent(handler) {
   const api = window.desktopAPI;
-  if (!api?.checkUpdate) return { ...NO_UPDATE_API };
+  if (typeof api?.onUpdateEvent !== "function") return () => {};
   try {
-    return (await api.checkUpdate()) || { ...NO_UPDATE_API };
+    const off = api.onUpdateEvent((snapshot) => {
+      if (snapshot) handler({ ...NO_UPDATE_API, ...snapshot });
+    });
+    return typeof off === "function" ? off : () => {};
   } catch {
-    return {
-      ...NO_UPDATE_API,
-      state: "error",
-      message: "检查更新失败，请稍后重试或查看日志。",
-    };
+    return () => {};
   }
 }
 

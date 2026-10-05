@@ -50,7 +50,15 @@ const {
   resolveDataRoot,
 } = require("./data-root");
 const { buildPlan } = require("./kernel-launch");
-const { decideMode, updateSourcePresent, attachUpdater, describeUpdateError, FEED_ENV } = require("./updater");
+const {
+  decideMode,
+  updateSourcePresent,
+  attachUpdater,
+  describeUpdateError,
+  startUpdateDownload,
+  installUpdateAndQuit,
+  FEED_ENV,
+} = require("./updater");
 const { isolateWindowsCwd } = require("./runtime-cwd");
 
 // 必须在创建任何 BrowserWindow 之前改；Chromium 按 CWD 决定拼写目录位置。
@@ -331,6 +339,12 @@ function kernelNote(message, level = "info") {
 
 // ---------------------------------------------------------------- 窗口与视图
 
+/**
+ * 主窗口的模块级引用，只为一件事：主进程要能主动往界面推消息（更新进度）。
+ * 其余地方都还是用参数传 win —— 那些调用点本来就在窗口生命周期里。
+ */
+let mainWindow = null;
+
 function createMainWindow() {
   // DY_WIN=WxH：测试探针用——不改代码就能起一个指定尺寸的窗口
   const m = /^(\d+)x(\d+)$/.exec(process.env.DY_WIN || "");
@@ -373,6 +387,11 @@ function createMainWindow() {
            再启动本程序。</p><p style="color:#77777f">${DEV_URL}</p></body>`
         )
     );
+  });
+
+  mainWindow = win;
+  win.on("closed", () => {
+    if (mainWindow === win) mainWindow = null;
   });
 
   return win;
@@ -675,6 +694,42 @@ function registerIpc(win) {
     return pending;
   });
 
+  // 用户在确认框上点了「立即更新」。只有安装版走得到这里 —— portable/fallback
+  // 压根不允许程序改写自己所在的目录（见 updater.js 顶部那段）。
+  ipcMain.handle("app:update-download", () => {
+    if (!updaterInstance || updaterMode !== "installed") return updateSnapshot();
+    if (activeDownload) return updateSnapshot();
+    const { promise, cancel } = startUpdateDownload(updaterInstance, { log });
+    activeDownload = { cancel };
+    promise
+      .then(() => {
+        activeDownload = null;
+      })
+      .catch((error) => {
+        activeDownload = null;
+        // 用户自己点取消不算失败：那条路由 update-cancelled 事件把状态推回确认屏。
+        const raw = error?.message ? String(error.message) : String(error);
+        log("更新下载失败：", raw);
+        kernelNote(`更新下载失败：${raw}`, "warn");
+        recordUpdaterEvent({ state: "error", message: describeUpdateError(raw) });
+      });
+    return updateSnapshot();
+  });
+
+  ipcMain.handle("app:update-cancel", () => {
+    if (activeDownload) activeDownload.cancel();
+    return updateSnapshot();
+  });
+
+  ipcMain.handle("app:update-install", async () => {
+    if (!updaterInstance) return updateSnapshot();
+    await installUpdateAndQuit(updaterInstance, {
+      prepareQuit: () => stopKernel({ wait: true }),
+      log,
+    });
+    return updateSnapshot();
+  });
+
   ipcMain.handle("dialog:directory", async () => {
     const result = await dialog.showOpenDialog({ properties: ["openDirectory"] });
     return result.canceled ? "" : result.filePaths[0] || "";
@@ -700,27 +755,75 @@ let manualUpdateCheck = false;
 let manualUpdatePromise = null;
 let manualUpdateResolve = null;
 let manualUpdateTimer = 0;
+let activeDownload = null;
 
-function updateSnapshot(extra = {}) {
-  const state = extra.state || updaterState.state || "idle";
+function updateSnapshot() {
+  const state = updaterState.state || "idle";
   return {
     ok: state !== "error",
     mode: updaterMode,
     source: dataRootInfo ? dataRootInfo.source : "dev",
     version: app.getVersion(),
-    latestVersion: extra.latestVersion || updaterState.version || "",
+    latestVersion: updaterState.version || "",
     state,
-    message: extra.message || updaterState.message || "",
+    message: updaterState.message || "",
     hint: updaterHint,
+    // 弹框要靠这几个字段决定显示"立即更新"还是进度条还是"重启安装"
+    action: updaterState.action || "",
+    title: updaterState.title || "",
+    percent: Number(updaterState.percent) || 0,
+    bytesPerSecond: Number(updaterState.bytesPerSecond) || 0,
+    transferred: Number(updaterState.transferred) || 0,
+    total: Number(updaterState.total) || 0,
   };
 }
 
-function finishManualUpdate(event = {}) {
-  updaterState = {
-    state: event.state || "error",
+/**
+ * 把一次更新事件折进 updaterState。
+ *
+ * `downloading` 单独一支：进度事件只带数字，没有 version / title / message，
+ * 直接覆盖会把"发现新版本 1.0.5"那行字冲成空白，弹框就变成一根没有说明的进度条。
+ */
+function shapeUpdaterState(event = {}, previous = {}) {
+  const state = event.state || "idle";
+  if (state === "downloading") {
+    return Object.assign({}, previous, {
+      state,
+      percent: Number(event.percent) || 0,
+      bytesPerSecond: Number(event.bytesPerSecond) || 0,
+      transferred: Number(event.transferred) || 0,
+      total: Number(event.total) || 0,
+    });
+  }
+  return {
+    state,
     message: event.message || "",
     version: event.version || "",
+    action: event.action || "",
+    title: event.title || "",
+    percent: state === "downloaded" ? 100 : 0,
+    bytesPerSecond: 0,
+    transferred: 0,
+    total: 0,
   };
+}
+
+/** 主动推给界面。窗口正在关时没人听是正常的，不该把主进程带崩。 */
+function pushUpdaterEvent(snapshot) {
+  try {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send("update:event", snapshot);
+    }
+  } catch (error) {
+    log("推送更新事件失败（忽略）：", error?.message || error);
+  }
+}
+
+function finishManualUpdate(event = null) {
+  if (event) {
+    updaterState = shapeUpdaterState(event, updaterState);
+    pushUpdaterEvent(updateSnapshot());
+  }
   manualUpdateCheck = false;
   if (manualUpdateTimer) {
     clearTimeout(manualUpdateTimer);
@@ -733,20 +836,18 @@ function finishManualUpdate(event = {}) {
 }
 
 function recordUpdaterEvent(event = {}) {
-  updaterState = {
-    state: event.state || "idle",
-    message: event.message || "",
-    version: event.version || "",
-  };
+  updaterState = shapeUpdaterState(event, updaterState);
+  pushUpdaterEvent(updateSnapshot());
   if (manualUpdateCheck && ["latest", "available", "downloaded", "error"].includes(updaterState.state)) {
-    finishManualUpdate(event);
+    finishManualUpdate();
   }
 }
 
 function beginManualUpdate() {
   if (manualUpdatePromise) return manualUpdatePromise;
   manualUpdateCheck = true;
-  updaterState = { state: "checking", message: "正在检查更新…" };
+  updaterState = shapeUpdaterState({ state: "checking", message: "正在检查更新…" }, updaterState);
+  pushUpdaterEvent(updateSnapshot());
   manualUpdatePromise = new Promise((resolve) => {
     manualUpdateResolve = resolve;
     manualUpdateTimer = setTimeout(() => {
@@ -793,6 +894,8 @@ function startUpdater() {
     app,
     // 手动检查由界面展示结果，避免便携版同时弹出原生提示框。
     shouldDialog: () => !manualUpdateCheck,
+    // 安装版的确认、进度、重启全交给界面里那个更新弹框，主进程不再弹原生框。
+    uiHandlesUpdate: mode === "installed",
     onEvent: recordUpdaterEvent,
     prepareQuit: () => stopKernel({ wait: true }),
   });

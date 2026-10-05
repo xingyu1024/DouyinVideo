@@ -17,7 +17,8 @@ import AppIcon from "../components/AppIcon.vue";
 import BrowserDock from "../components/BrowserDock.vue";
 import TaskBar from "../components/TaskBar.vue";
 import TaskDetailDrawer from "../components/TaskDetailDrawer.vue";
-import { answerAsk, browser, data, hasDesktop, loggedIn, openBrowser, popOverlay, pushOverlay, session, task, taskbarHidden, taskbarTall } from "../api";
+import UpdateDialog from "../components/UpdateDialog.vue";
+import { answerAsk, browser, data, dialogOpen, downloading, hasDesktop, hasNews, loggedIn, openBrowser, popOverlay, pushOverlay, ready, session, task, taskbarHidden, taskbarTall, update } from "../api";
 import { parkBrowserView } from "../utils/browser-view";
 import { avatarChar as pickAvatarChar } from "../utils/format";
 
@@ -47,6 +48,20 @@ function go(item) {
 function badgeOf(item) {
   const value = item.badge ? item.badge() : 0;
   return value > 0 ? value : 0;
+}
+
+/**
+ * 侧栏更新入口的文案：包下好了就说"重启"，下载中报百分比，其余只说"有新版"。
+ * 下载中也要有这条路 —— 弹框收起来之后，这是唯一的回路。
+ */
+const updateChipText = computed(() => {
+  if (ready.value) return "重启安装新版";
+  if (downloading.value) return `下载中 ${update.percent}%`;
+  return "有新版本可用";
+});
+
+function openUpdate() {
+  dialogOpen.value = true;
 }
 
 const STATUS = {
@@ -258,6 +273,18 @@ onMounted(() => {
         </button>
 
         <div class="mt-auto border-t border-line pt-3 nav-foot">
+          <!-- 后台自动检查发现新版时只亮这一条，不弹框打断人（弹框留给手动检查）。
+               放在侧栏底部而不是标题栏：那里已经挤了状态胶囊和窗口按钮。 -->
+          <n-tooltip v-if="hasNews" trigger="hover" placement="right">
+            <template #trigger>
+              <button class="update-chip" data-test="update-chip" @click="openUpdate">
+                <span class="update-dot" :class="{ ready }" />
+                <span class="update-text clip">{{ updateChipText }}</span>
+              </button>
+            </template>
+            {{ ready ? "新版本已下载好，点击重启安装" : "点击查看详情并决定是否更新" }}
+          </n-tooltip>
+
           <n-tooltip trigger="hover" placement="right">
             <template #trigger>
               <button
@@ -322,6 +349,9 @@ onMounted(() => {
     </n-modal>
 
     <TaskDetailDrawer v-model:show="detailOpen" />
+
+    <!-- 更新弹框挂在外壳上：它不属于任何一页，自动检查发现新版时人在哪都点得到。 -->
+    <UpdateDialog />
   </div>
 </template>
 
@@ -491,6 +521,58 @@ onMounted(() => {
   opacity: 0.7;
 }
 
+.nav-foot {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-sm);
+}
+
+/* 更新入口：一条能点的灯，不是徽章。它只在"确实有新版"时出现，
+   所以出现即有意义，不需要再靠颜色喊。 */
+.update-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--text-2);
+  font-family: var(--font-family);
+  font-size: var(--fs-aux);
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--mo-fast) var(--ease), border-color var(--mo-fast) var(--ease);
+}
+.update-chip:hover {
+  background: var(--bg-hover);
+  border-color: var(--line-strong);
+  color: var(--text-1);
+}
+.update-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-left: 2px;
+  border-radius: 50%;
+  background: var(--brand);
+  animation: update-pulse 2s var(--ease) infinite;
+}
+/* 下载完了就不用再催了：静止的绿点表示"就绪，等你决定" */
+.update-dot.ready {
+  background: var(--ok);
+  animation: none;
+}
+.update-text {
+  min-width: 0;
+}
+
+@keyframes update-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
 /* 账号卡：把原来两行「配置库 / 任务历史」的调试式信息换成"我是谁、登没登录"。
    版本号降级进 tooltip —— 它是排查时才看的东西，不该占导航区最显眼的一行。 */
 .account {
@@ -579,6 +661,14 @@ onMounted(() => {
     padding: 6px 0;
   }
   .account-text {
+    display: none;
+  }
+  /* 更新入口同理：文字收掉，只剩那颗会呼吸的点，仍然点得开弹框 */
+  .update-chip {
+    justify-content: center;
+    padding: 6px 0;
+  }
+  .update-text {
     display: none;
   }
   .pill {

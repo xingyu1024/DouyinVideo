@@ -15,11 +15,14 @@ import AppIcon from "../components/AppIcon.vue";
 import LogStream from "../components/LogStream.vue";
 import {
   backupDb,
-  checkUpdate,
+  canCheck,
+  checking,
   clearCookies,
   clearRecords,
   confirmAction,
   data,
+  dialogOpen,
+  hasNews,
   notify,
   openPath,
   readLog,
@@ -27,30 +30,19 @@ import {
   refreshNameRule,
   refreshSettings,
   refreshSystemInfo,
+  runUpdateCheck,
   session,
   setSetting,
   setSettings,
   setNameRules,
   setTheme,
-  updateInfo,
+  update,
 } from "../api";
 import { pickDirectory, copyText } from "../utils/desktop";
 
 const active = ref("");
 const logLines = ref([]);
 const currentLog = ref("");
-const updater = ref({
-  ok: true,
-  mode: "off",
-  source: "dev",
-  version: "",
-  latestVersion: "",
-  state: "off",
-  message: "",
-  hint: "",
-});
-const checkingUpdate = ref(false);
-let updatePollTimer = 0;
 
 /**
  * 菜单项额外挂一个 data-test。n-menu 不会把任意属性透传到 DOM 上，
@@ -297,88 +289,36 @@ const DATA_SOURCE_LABEL = {
 };
 
 const updateModeLabel = computed(
-  () => UPDATE_MODE_LABEL[updater.value.mode] || updater.value.mode || "未知"
+  () => UPDATE_MODE_LABEL[update.mode] || update.mode || "未知"
 );
 
 const dataSourceLabel = computed(
-  () => DATA_SOURCE_LABEL[updater.value.source] || updater.value.source || "未知"
+  () => DATA_SOURCE_LABEL[update.source] || update.source || "未知"
 );
 
 const updateStateLabel = computed(() => {
-  const state = updater.value.state;
-  if (checkingUpdate.value || state === "checking") return "检查中";
+  const state = update.state;
+  if (checking.value || state === "checking") return "检查中";
   return {
     off: "不检查",
     idle: "待检查",
     latest: "已是最新",
-    available: updater.value.mode === "installed" ? "发现新版，下载中" : "发现新版",
+    // 安装版不再"发现即下载"：要用户点「立即更新」，所以这里不能说下载中
+    available: update.mode === "installed" ? "发现新版，待确认" : "发现新版",
+    downloading: "下载中",
     downloaded: "等待重启安装",
     unavailable: "不可用",
     error: "检查失败",
   }[state] || state || "未知";
 });
 
-const canCheckUpdate = computed(() => (
-  !checkingUpdate.value
-  && ["installed", "notify"].includes(updater.value.mode)
-  && !["off", "unavailable"].includes(updater.value.state)
-));
-
 const updateDetail = computed(
-  () => updater.value.message || updater.value.hint || "暂无更新状态。"
+  () => update.message || update.hint || "暂无更新状态。"
 );
 
-function normalizeUpdater(snapshot = {}) {
-  return {
-    ok: snapshot.ok !== false,
-    mode: String(snapshot.mode || "off"),
-    source: String(snapshot.source || "dev"),
-    version: String(snapshot.version || ""),
-    latestVersion: String(snapshot.latestVersion || ""),
-    state: String(snapshot.state || "idle"),
-    message: String(snapshot.message || ""),
-    hint: String(snapshot.hint || ""),
-  };
-}
-
-function stopUpdatePoll() {
-  if (!updatePollTimer) return;
-  clearTimeout(updatePollTimer);
-  updatePollTimer = 0;
-}
-
-function scheduleUpdatePoll() {
-  stopUpdatePoll();
-  if (active.value !== "diagnostics") return;
-  if (updater.value.mode !== "installed") return;
-  if (!["checking", "available"].includes(updater.value.state)) return;
-  updatePollTimer = setTimeout(async () => {
-    await loadUpdateInfo();
-  }, 2000);
-}
-
-async function loadUpdateInfo() {
-  const snapshot = normalizeUpdater(await updateInfo());
-  if (active.value !== "diagnostics") return;
-  updater.value = snapshot;
-  scheduleUpdatePoll();
-}
-
-async function doCheckUpdate() {
-  if (!canCheckUpdate.value) return;
-  stopUpdatePoll();
-  checkingUpdate.value = true;
-  updater.value = normalizeUpdater({
-    ...updater.value,
-    state: "checking",
-    message: "正在检查更新…",
-  });
-  try {
-    updater.value = normalizeUpdater(await checkUpdate());
-  } finally {
-    checkingUpdate.value = false;
-    scheduleUpdatePoll();
-  }
+/** 有新版待处理时给个入口，把挂在 AppShell 上的那个更新弹框叫出来。 */
+function openUpdateDialog() {
+  dialogOpen.value = true;
 }
 
 async function copyPath(value) {
@@ -509,13 +449,11 @@ watch(active, async (value, prev) => {
   if (value === "diagnostics") {
     refreshLogs();
     refreshSystemInfo();
-    loadUpdateInfo();
     autoLoadLatestLog();
     stopUptimeTimer();
     uptimeTimer = setInterval(refreshSystemInfo, 5000);
   } else {
     stopUptimeTimer();
-    stopUpdatePoll();
   }
 });
 
@@ -549,7 +487,6 @@ onBeforeRouteLeave(async () => {
 
 onUnmounted(() => {
   stopUptimeTimer();
-  stopUpdatePoll();
   clearTimeout(flashTimer);
 });
 </script>
@@ -721,27 +658,35 @@ onUnmounted(() => {
             <div class="update-head">
               <div>
                 <div class="update-title">软件更新</div>
-                <div class="update-sub">安装版自动下载，便携版下载整份新包替换</div>
+                <div class="update-sub">安装版可就地下载并重启安装，便携版下载整份新包替换</div>
               </div>
-              <n-button
-                size="small" type="primary" secondary
-                :loading="checkingUpdate" :disabled="!canCheckUpdate"
-                data-test="update-check" @click="doCheckUpdate"
-              >
-                <template #icon><AppIcon name="refresh" :size="14" /></template>
-                检查更新
-              </n-button>
+              <div class="flex items-center gap-2">
+                <n-button
+                  v-if="hasNews" size="small" type="primary"
+                  data-test="update-open" @click="openUpdateDialog"
+                >
+                  查看详情
+                </n-button>
+                <n-button
+                  size="small" type="primary" secondary
+                  :loading="checking" :disabled="!canCheck"
+                  data-test="update-check" @click="runUpdateCheck"
+                >
+                  <template #icon><AppIcon name="refresh" :size="14" /></template>
+                  检查更新
+                </n-button>
+              </div>
             </div>
             <div class="update-meta">
-              <span class="kv"><i>当前版本</i><b>{{ updater.version || "—" }}</b></span>
+              <span class="kv"><i>当前版本</i><b>{{ update.version || "—" }}</b></span>
               <span class="kv"><i>安装形态</i><b>{{ updateModeLabel }}</b></span>
               <span class="kv"><i>数据位置</i><b>{{ dataSourceLabel }}</b></span>
-              <span class="kv"><i>更新状态</i><b data-test="update-status" :data-state="updater.state">{{ updateStateLabel }}</b></span>
+              <span class="kv"><i>更新状态</i><b data-test="update-status" :data-state="update.state">{{ updateStateLabel }}</b></span>
             </div>
-            <div class="update-message" :class="{ error: updater.state === 'error' }">
+            <div class="update-message" :class="{ error: update.state === 'error' }">
               {{ updateDetail }}
             </div>
-            <div v-if="updater.hint" class="update-hint">{{ updater.hint }}</div>
+            <div v-if="update.hint" class="update-hint">{{ update.hint }}</div>
           </div>
 
           <div class="ops">

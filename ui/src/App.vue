@@ -21,12 +21,17 @@ import {
 import AppShell from "./layouts/AppShell.vue";
 import NProviderBridge from "./components/NProviderBridge.vue";
 import { buildOverrides } from "./theme/naive";
-import { connect, session } from "./api";
+import { connect, initUpdateChannel, session } from "./api";
 
 const theme = computed(() => (session.theme === "light" ? lightTheme : darkTheme));
 const overrides = computed(() => buildOverrides(session.theme));
 
-onMounted(connect);
+onMounted(() => {
+  connect();
+  // 更新状态订阅挂在根上：侧栏那颗灯和更新弹框都要它，
+  // 放在 AppShell 里的话路由切换虽然不卸载、但语义上这是"应用级"的接线。
+  initUpdateChannel();
+});
 </script>
 
 <template>
