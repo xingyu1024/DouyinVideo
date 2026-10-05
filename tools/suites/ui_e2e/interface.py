@@ -7,6 +7,7 @@ import json
 import re
 
 from tools.testkit import check, section
+from tools.test_ui_style import load_tokens
 
 
 HOME_MUST_BE_BARE = """
@@ -454,6 +455,12 @@ def _check_recent(page, switch):
 
 def _check_settings_and_tasks(page, home_input, row_count, switch):
     # ---- 设置：主题切换真的会改变令牌
+    #
+    # 期望值现读 tokens.js，不写死十六进制。这几条量的是"令牌 → apply.js →
+    # :root 变量"这条链在运行时通不通，写死色值等于把链路检查降级成
+    # "改主题时记得同步改测试"（D97 把深色底调成深空蓝黑时，#101014 就漏在这红过一次）。
+    themes = load_tokens()["themes"]
+
     switch(page, "settings")
     page.wait_for_timeout(700)
     page.locator('[data-test="nav-appearance"]').first.click()
@@ -469,12 +476,13 @@ def _check_settings_and_tasks(page, home_input, row_count, switch):
         ".getPropertyValue('--brand-text').trim()"
     ).lower()
     check("切浅色后文字用品牌色换成压暗的一档",
-          light_text == "#d81e44", f"实际 {light_text}")
+          light_text == themes["light"]["brandText"].lower(), f"实际 {light_text}")
     light_bg = page.evaluate(
         "getComputedStyle(document.documentElement)"
         ".getPropertyValue('--bg-surface').trim()"
     ).lower()
-    check("浅色主题底色也跟着换", light_bg == "#ffffff", f"实际 {light_bg}")
+    check("浅色主题底色也跟着换",
+          light_bg == themes["light"]["bgSurface"].lower(), f"实际 {light_bg}")
 
     # 切回深色，避免把偏好留在浅色
     page.locator('[data-test="theme-select"]').first.click()
@@ -485,7 +493,7 @@ def _check_settings_and_tasks(page, home_input, row_count, switch):
         "getComputedStyle(document.documentElement)"
         ".getPropertyValue('--bg-base').trim()"
     ).lower()
-    check("切回深色主题", back == "#101014", f"实际 {back}")
+    check("切回深色主题", back == themes["dark"]["bgBase"].lower(), f"实际 {back}")
 
     # ---- 设置保存：改输入框必须能把「保存」点亮。
     #      曾因草稿判脏用 hasOwnProperty（走 getOwnPropertyDescriptor，

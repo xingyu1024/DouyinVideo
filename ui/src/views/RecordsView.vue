@@ -15,6 +15,9 @@ import { NButton, NDataTable, NSelect, NTabPane, NTabs, NTag, NTooltip } from "n
 import AppIcon from "../components/AppIcon.vue";
 import MediaPreview from "../components/MediaPreview.vue";
 import Pager from "../components/Pager.vue";
+import GlowBorder from "../components/inspira/GlowBorder.vue";
+import NumberTicker from "../components/inspira/NumberTicker.vue";
+import TextShimmer from "../components/inspira/TextShimmer.vue";
 import { canPreview, mediaLabel } from "../utils/media";
 import {
   clearRecords,
@@ -360,9 +363,10 @@ onMounted(() => {
   <div class="page" data-page="records">
     <div class="head">
       <div class="flex items-baseline gap-3">
-        <h1 class="t-h2">下载记录</h1>
+        <h1 class="t-h2"><TextShimmer>下载记录</TextShimmer></h1>
         <span class="t-aux t-dim">
-          {{ data.runs.count }} 次任务 · {{ data.records.count }} 条作品记录
+          <NumberTicker :value="data.runs.count" /> 次任务 ·
+          <NumberTicker :value="data.records.count" /> 条作品记录
         </span>
       </div>
 
@@ -380,6 +384,7 @@ onMounted(() => {
     <n-tabs v-model:value="tab" type="line" animated class="tabs" data-test="record-tabs">
       <n-tab-pane name="runs" :tab="`任务历史（${data.runs.count}）`">
         <div class="table-card">
+          <GlowBorder :duration="16" :width="1" :opacity="0.2" />
           <n-data-table
             :columns="runColumns" :data="data.runs.rows" :bordered="false"
             :single-line="false" :row-key="(row) => row.id" size="small"
@@ -441,6 +446,7 @@ onMounted(() => {
         </div>
 
         <div class="table-card">
+          <GlowBorder :duration="16" :width="1" :opacity="0.2" />
           <n-data-table
             :columns="recordColumns" :data="data.records.rows" :bordered="false"
             :single-line="false" :row-key="(row) => row.id" size="small"
@@ -563,6 +569,7 @@ onMounted(() => {
   否则窗口一收窄，横向滚动条和长长的行会一起顶破页面边界（2026-09-25）。
 */
 .table-card {
+  position: relative;
   flex: 1;
   /* 窗口极矮时卡到 140px 就不再让，改由整页滚动兜底（见 .page 的 overflow） */
   min-height: 140px;

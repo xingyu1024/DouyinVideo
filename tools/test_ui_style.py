@@ -6,11 +6,13 @@
 写一句 `color: #FE2C55`，界面看着没坏，但主题切换、对比度、令牌流转全部悄悄失效，
 等到有人发现"浅色主题下这个字看不见"时，已经找不到是哪一处漏的。
 
-四组检查：
+六组检查：
   【1】源码守卫   色值字面量 / 字号 / 旧版自研类名 / Tailwind preflight
   【2】令牌流转   深色与浅色键集合必须对齐；tokens 里定义的键必须真的被注入
   【3】对比度     关键前景/背景组合的 WCAG 对比度阈值（浅色主题最容易翻车）
   【4】语义类对齐 Tailwind @theme 里映射的每个 CSS 变量都必须有人注入
+  【5】跨进程     Electron 窗口底色必须等于 tokens.dark.bgBase
+  【6】分层光效   背景 / 面板 / 元素三层的落点白名单与常驻动画预算
 
 用法：
     python tools/test_ui_style.py
@@ -392,30 +394,201 @@ def guard_electron_bg(tokens: Dict[str, Any]) -> None:
     check("没有绕过 WINDOW_BG 直接写底色的地方", not loose, f"发现 {loose}")
 
 
-def guard_skeleton() -> None:
-    section("【6】科技感骨架（背景层 / 流光 / 追光的接线与护栏）")
-    shell = (SRC / "layouts" / "AppShell.vue").read_text(encoding="utf-8")
-    bg = (SRC / "components" / "AppBackground.vue").read_text(encoding="utf-8")
-    beam = (SRC / "components" / "inspira" / "BorderBeam.vue").read_text(encoding="utf-8")
-    spot = (SRC / "components" / "inspira" / "CardSpotlight.vue").read_text(encoding="utf-8")
-    pat = (SRC / "components" / "inspira" / "PatternBackground.vue").read_text(encoding="utf-8")
+# ---------------------------------------------------------------- 【6】分层光效
+
+INSPIRA_DIR = SRC / "components" / "inspira"
+
+# 覆盖层组件的公共契约。少一条就不是"装饰层"了：
+#   position: absolute + inset: 0  → 贴在宿主上，不参与布局
+#   pointer-events: none           → 不吃宿主的点击（漏了整块面板点不动）
+#   border-radius: inherit         → 圆角跟宿主，不另起一套
+OVERLAY_CONTRACT = ("position: absolute", "inset: 0", "pointer-events: none", "border-radius: inherit")
+
+# 背景层组件是覆盖层的一个子类：它们贴的是**整个窗口**，不是某个宿主，
+# 所以 inset / 圆角这两条没有意义（极光带甚至是故意超出边界的）。
+# 共同点只有一条 —— 绝对定位 + 不吃点击。
+BACKDROP_COMPONENTS = {"AuroraBand", "PatternBackground"}
+BACKDROP_CONTRACT = ("position: absolute", "pointer-events: none")
+
+# 长在主人身上的两个例外：它们改的是字，不是贴在表面上的膜，必须包内容。
+TEXT_COMPONENTS = {"TextShimmer", "NumberTicker"}
+
+# 每种光允许落在哪些文件 —— 这张表就是"光效预算"本身。
+# 分层的意义不是"能多挂几种光"，而是每一层只负责一件事：
+#   背景层管氛围（极光带 / 网格 / 光晕 / 收暗，四页共用，不跟路由重绘）
+#   面板层管轮廓（GlowBorder 给可停留的卡片一圈边光）
+#   元素层管动作（BorderBeam 只给任务条、SheenSweep 只给主操作、
+#                TextShimmer 只给页头标题、NumberTicker 只给会变的计数）
+# 串层就是失控：极光带一旦进了某个页面，那一页和其余页就不是一套皮了。
+EFFECT_HOSTS: Dict[str, Tuple[str, ...]] = {
+    "AuroraBand": ("components/AppBackground.vue",),
+    "PatternBackground": ("components/AppBackground.vue",),
+    "BorderBeam": ("components/TaskBar.vue",),
+    "CardSpotlight": ("layouts/AppShell.vue",),
+    "SheenSweep": ("views/HomeView.vue",),
+    "GlowBorder": (
+        "views/HomeView.vue",
+        "views/AuthorListView.vue",
+        "views/RecordsView.vue",
+        "views/SettingsView.vue",
+    ),
+    "TextShimmer": (
+        "views/AuthorListView.vue",
+        "views/RecordsView.vue",
+        "views/SettingsView.vue",
+    ),
+    "NumberTicker": (
+        "layouts/AppShell.vue",
+        "views/AuthorListView.vue",
+        "views/RecordsView.vue",
+    ),
+}
+
+# 挂了覆盖层的宿主类名。覆盖层是 position:absolute，宿主没有 position:relative
+# 时它会一路找到 fixed 的背景层，边光直接框住整个窗口。
+RELATIVE_HOSTS = (
+    ("views/HomeView.vue", ".input-row"),
+    ("views/AuthorListView.vue", ".table-card"),
+    ("views/RecordsView.vue", ".table-card"),
+    ("views/SettingsView.vue", ".panel"),
+)
+
+# 允许"不靠交互就一直跑"的文件。超出这个集合就多烧一份合成帧 ——
+# 窗口里还开着数据表和内置浏览器，常驻动画的数量是性能预算，不是审美偏好。
+AMBIENT_ANIMATION = {
+    "components/inspira/AuroraBand.vue",
+    "components/inspira/PatternBackground.vue",
+    "components/inspira/BorderBeam.vue",
+    "components/inspira/GlowBorder.vue",
+    "components/inspira/TextShimmer.vue",
+    "components/inspira/SheenSweep.vue",  # 声明着 infinite，实际由全局规则停在 paused
+    "layouts/AppShell.vue",               # 更新入口那颗呼吸点
+}
+
+
+def src_text(rel: str) -> str:
+    return (SRC / rel).read_text(encoding="utf-8")
+
+
+def css_rule(text: str, selector: str) -> Optional[str]:
+    """取某条 CSS 规则的正文，找不到返回 None。
+
+    只按 `选择器 {` 定位，所以 `.panel` 不会误命中 `.panel.compact` 或
+    `.panel-body`（后面紧跟的不是空白也不是花括号）。
+    """
+    match = re.search(rf"{re.escape(selector)}\s*\{{(.*?)\n\}}", text, re.S)
+    return match.group(1) if match else None
+
+
+def guard_effects() -> None:
+    section("【6】分层光效（落点白名单 / 覆盖层契约 / 常驻动画预算）")
+
+    shell = src_text("layouts/AppShell.vue")
+    bg = src_text("components/AppBackground.vue")
+    entry = strip_css_comments(STYLE_ENTRY.read_text(encoding="utf-8"))
+
+    # ---- 6.1 背景层接线 ----
     check("背景层挂在外壳根上，且根节点建了 stacking context（否则负 z-index 会钻到外壳底色下面）",
           "<AppBackground />" in shell and "isolate" in shell)
     check("背景层不接点击、落在面板底色之下（z-index 为负）",
           "pointer-events: none" in bg and "z-index: -1" in bg)
+    check("背景层四层齐全：极光带 / 网格 / 两团光晕 / 四周收暗",
+          "<AuroraBand" in bg and "<PatternBackground" in bg
+          and "glow-brand" in bg and "glow-alt" in bg and "app-bg-vignette" in bg)
     check("背景层只吃令牌变量，不自己调色",
           "var(--glow-brand)" in bg and "var(--glow-alt)" in bg
-          and "var(--grid-line)" in pat)
+          and "var(--vignette)" in bg
+          and "var(--grid-line)" in src_text("components/inspira/PatternBackground.vue")
+          and "var(--aurora-a)" in src_text("components/inspira/AuroraBand.vue"))
 
-    for name, text in (("BorderBeam", beam), ("CardSpotlight", spot), ("PatternBackground", pat)):
-        check(f"{name} 是纯 JS 组件（项目没有 tsconfig，Inspira 原件的 TS 必须剥掉）",
-              'lang="ts"' not in text and "<script setup>" in text)
+    # ---- 6.2 组件契约：抄改 Inspira 时必须守住的三条 ----
+    comps = sorted(INSPIRA_DIR.glob("*.vue"))
+    check(f"inspira 目录有组件（当前 {len(comps)} 个）", bool(comps))
+
+    ts_offenders = [
+        p.name for p in comps
+        if 'lang="ts"' in p.read_text(encoding="utf-8")
+        or "<script setup>" not in p.read_text(encoding="utf-8")
+    ]
+    check("全部组件是纯 JS（项目没有 tsconfig，Inspira 原件的 TS 必须剥掉）",
+          not ts_offenders, "带 TS 的：" + ", ".join(ts_offenders))
+
+    motion_offenders = [
+        p.name for p in comps
+        if "@keyframes" in p.read_text(encoding="utf-8")
+        and "prefers-reduced-motion" not in p.read_text(encoding="utf-8")
+    ]
     check("会自己动的组件都遵守 prefers-reduced-motion",
-          all("prefers-reduced-motion" in text for text in (beam, pat)))
-    check("流光只挂在任务条上（正在干活才亮，不做满屏霓虹）",
-          "<BorderBeam" in (SRC / "components" / "TaskBar.vue").read_text(encoding="utf-8"))
-    check("追光挂在侧栏导航与账号卡上，而不是铺满四页",
-          shell.count("<CardSpotlight />") >= 2)
+          not motion_offenders, "漏掉的：" + ", ".join(motion_offenders))
+
+    # 覆盖层 = 贴在宿主上的装饰层。它一旦包了内容，就越过"组件外观只走
+    # Naive themeOverrides"那条线去改控件长相；漏了 pointer-events 更狠 ——
+    # 一层透明的膜盖住整块面板，底下所有按钮全点不动。
+    overlay_offenders = []
+    for path in comps:
+        text = path.read_text(encoding="utf-8")
+        if path.stem in TEXT_COMPONENTS or "<slot" in text:
+            continue
+        contract = BACKDROP_CONTRACT if path.stem in BACKDROP_COMPONENTS else OVERLAY_CONTRACT
+        missing = [k for k in contract if k not in text]
+        if missing:
+            overlay_offenders.append(f"{path.name} 缺 {' / '.join(missing)}")
+    check("覆盖层组件一律不包内容、不吃点击（宿主层还要贴边与跟圆角）",
+          not overlay_offenders, "\n         " + "\n         ".join(overlay_offenders))
+
+    # ---- 6.3 落点白名单：每种光只许出现在名单内的文件里 ----
+    used: set = set()
+    stray = []
+    for path in SRC.rglob("*.vue"):
+        if INSPIRA_DIR in path.parents:
+            continue
+        text = path.read_text(encoding="utf-8")
+        rel = path.relative_to(SRC).as_posix()
+        for name, allowed in EFFECT_HOSTS.items():
+            if f"<{name}" not in text:
+                continue
+            used.add(name)
+            if rel not in allowed:
+                stray.append(f"{rel} 用了 <{name}>（只许在 {' / '.join(allowed)}）")
+    check("光效落点没有越界（背景层不外溢，元素层不铺满四页）",
+          not stray, "\n         " + "\n         ".join(stray))
+
+    unwired = sorted(set(EFFECT_HOSTS) - used)
+    check("白名单里没有死条目（登记过的光效都真的挂在某处）",
+          not unwired, "没人用的：" + ", ".join(unwired))
+
+    # 覆盖层靠 position:absolute 贴宿主；宿主漏写 position:relative 时，
+    # 绝对定位会一路找到 fixed 的背景层，边光直接框住整个窗口。
+    host_offenders = []
+    for rel, selector in RELATIVE_HOSTS:
+        block = css_rule(src_text(rel), selector)
+        if block is None or "position: relative" not in block:
+            host_offenders.append(f"{rel} 的 {selector}")
+    check("挂覆盖层的宿主都声明了 position: relative",
+          not host_offenders, "\n         " + "\n         ".join(host_offenders))
+
+    # ---- 6.4 常驻动画预算 ----
+    ambient = []
+    for path in source_files():
+        text = path.read_text(encoding="utf-8")
+        if re.search(r"animation\s*:[^;]*\binfinite\b", text):
+            ambient.append(path.relative_to(SRC).as_posix())
+    extra = sorted(set(ambient) - AMBIENT_ANIMATION)
+    check("无限循环的动画只在预算内那几处（背景两层 + 边光 + 标题流光 + 呼吸点）",
+          not extra, "多出来的：" + ", ".join(extra))
+    check("扫光默认停住、只在指针经过时跑（否则每个宿主都在白烧帧）",
+          "animation-play-state: paused" in entry)
+    # SFC 的 scoped 样式是**无分层**的独立文件，@layer 里的规则抢不过它，
+    # 所以 hover 点亮这种跨文件规则必须带 !important，否则是死代码。
+    check("hover 点亮规则带 !important（SFC scoped 样式无分层，抢不过就是死代码）",
+          "opacity: var(--gb-hot) !important" in entry)
+
+    # ---- 6.5 主页的"字面极简" ----
+    home = src_text("views/HomeView.vue")
+    home_effects = sorted(n for n in EFFECT_HOSTS if f"<{n}" in home)
+    check("主页只许覆盖层光效，不新增文字与统计（docs/界面.md §2 的字面极简）",
+          set(home_effects) <= {"GlowBorder", "SheenSweep"},
+          "主页上的光效：" + ", ".join(home_effects))
 
 
 def main() -> int:
@@ -429,7 +602,7 @@ def main() -> int:
     guard_contrast(tokens)
     guard_theme_mapping(tokens)
     guard_electron_bg(tokens)
-    guard_skeleton()
+    guard_effects()
 
     return summary()
 

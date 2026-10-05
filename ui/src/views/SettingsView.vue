@@ -13,6 +13,8 @@ import { onBeforeRouteLeave } from "vue-router";
 import { NButton, NInput, NInputNumber, NMenu, NSelect, NSwitch } from "naive-ui";
 import AppIcon from "../components/AppIcon.vue";
 import LogStream from "../components/LogStream.vue";
+import GlowBorder from "../components/inspira/GlowBorder.vue";
+import TextShimmer from "../components/inspira/TextShimmer.vue";
 import {
   backupDb,
   canCheck,
@@ -494,7 +496,7 @@ onUnmounted(() => {
 <template>
   <div class="page" data-page="settings">
     <div class="head">
-      <h1 class="t-h2">设置</h1>
+      <h1 class="t-h2"><TextShimmer>设置</TextShimmer></h1>
       <span class="t-aux t-dim">开关改完立即生效；输入框改动点「保存」才写入配置库</span>
     </div>
 
@@ -507,6 +509,7 @@ onUnmounted(() => {
       </aside>
 
       <section class="panel" :class="{ compact: active !== 'diagnostics' }">
+        <GlowBorder :duration="18" :width="1" :opacity="0.2" />
         <div class="panel-head">
           <span class="t-h3">{{ heading }}</span>
           <div class="head-ops">
@@ -784,6 +787,7 @@ onUnmounted(() => {
   color: var(--brand-text) !important;
 }
 .panel {
+  position: relative;
   flex: 1;
   min-width: 0;
   min-height: 0;

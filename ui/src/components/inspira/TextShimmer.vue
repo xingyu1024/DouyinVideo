@@ -4,19 +4,22 @@
  * 靠 background-clip: text 把渐变"印"到字形上。
  *
  * 和另外几个覆盖层组件不同，这个**必须包住文字** —— 效果长在字上，
- * 做成覆盖层就只能盖住字、改不了字。所以它是个 inline 元素，用在
- * "正在发生但还没结束"的短文案上（识别中、连接中），不拿它去做正文。
+ * 做成覆盖层就只能盖住字、改不了字。所以它是个 inline 元素。
  *
- * 基色默认吃 var(--text-3)：会被它点亮的字本来就该是弱化的一档，
- * 正文用流光等于让一句话抢整屏的注意力。
+ * 用途限定在页头那一个标题上（四页各一处），别拿它做正文或列表项：
+ * 流光是在喊"看我"，一处屏幕喊两次就等于没喊。
+ *
+ * 基色默认吃 var(--text-1)：标题是整屏最亮的一档字，弱化反而把层级做反了
+ * （第一版默认 --text-3，截图里"主页清单"比它旁边的说明文字还淡）。
+ * 真要弱化一档的场景（状态行）在调用处显式传 base。
  */
 import { computed } from "vue";
 
 const props = defineProps({
-  /** 扫一次的秒数。 */
-  duration: { type: Number, default: 2.4 },
+  /** 扫一次的秒数。标题是常驻元素，节奏必须慢，2~3s 会像霓虹灯牌。 */
+  duration: { type: Number, default: 4.2 },
   /** 字面底色（也是高光的起点/终点）。 */
-  base: { type: String, default: "var(--text-3)" },
+  base: { type: String, default: "var(--text-1)" },
   /** 高光那一档的颜色。 */
   highlight: { type: String, default: "var(--brand-text)" },
 });
@@ -34,13 +37,20 @@ const cssVars = computed(() => ({
 
 <style scoped>
 .text-shimmer {
+  /* 高光只占字面 8% 的宽度（46%~54%）：原来 35%~65% 时半个词同时变红，
+     读起来像整条标题在闪，而不是"有一道光扫过去"。 */
   background-image: linear-gradient(
     100deg,
-    var(--ts-base) 35%,
+    var(--ts-base) 46%,
     var(--ts-highlight) 50%,
-    var(--ts-base) 65%
+    var(--ts-base) 54%
   );
-  background-size: 240% 100%;
+  /* 图宽恒为字面的两倍、位置只在 0%~100% 之间走 —— 这两个数字是一对，
+     不能各调各的：background-repeat 是 no-repeat，图一旦整块滑出字面，
+     那一段就没有任何背景可裁，而 color 是 transparent，字直接消失
+     （第一版 size 240% / 120%→-20% 时，标题末尾那个字每轮都会被啃掉一截）。
+     size 200% 时偏移量 = p*(1-2) = -p，p∈[0,1] 让图始终盖满 [0,1] 的字面。 */
+  background-size: 200% 100%;
   background-repeat: no-repeat;
   -webkit-background-clip: text;
   background-clip: text;
@@ -49,11 +59,12 @@ const cssVars = computed(() => ({
 }
 
 @keyframes text-shimmer-sweep {
+  /* 100% → 0%：高光从字面左端走到右端（见上面那条 size 与区间的对应关系） */
   from {
-    background-position: 120% 0;
+    background-position: 100% 0;
   }
   to {
-    background-position: -20% 0;
+    background-position: 0% 0;
   }
 }
 

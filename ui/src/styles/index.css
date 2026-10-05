@@ -184,15 +184,37 @@
 }
 
 /* ------------------------------------------------------------------ 光效覆盖层
-   Inspira 那一族覆盖层组件（GlowBorder）的公共行为。放在全局而不是组件的
-   scoped 块里，因为它要的是"宿主被悬浮时点亮"—— 组件选不到自己的父级。
-   覆盖层恒为宿主的直接子元素，所以 :hover > .glow-border 就够了，
-   不必给每个宿主起类名，也不必写一行 JS 监听。 */
-@layer components {
-  :hover > .glow-border,
-  :focus-within > .glow-border {
-    opacity: var(--gb-hot, 1);
-  }
+   Inspira 那一族覆盖层组件（GlowBorder / SheenSweep）的公共行为。放在全局而不是
+   组件的 scoped 块里，因为它要的是"宿主被悬浮时点亮"—— 组件选不到自己的父级。
+   覆盖层恒为宿主的直接子元素，所以 :hover > .xxx 就够了，
+   不必给每个宿主起类名，也不必写一行 JS 监听。
+
+   这里**故意不套 @layer**，而且两条关键声明带 !important：
+   SFC 的 scoped 样式是独立文件、无分层（见本文件开头那条说明——同 Naive 的情况），
+   分层规则永远抢不过无分层规则，跟选择器谁更具体无关。不加 !important 的话
+   组件自己那句 `opacity: var(--gb-idle)` 会赢，hover 点亮变成死代码。 */
+:hover > .glow-border,
+:focus-within > .glow-border {
+  opacity: var(--gb-hot) !important;
+}
+
+/* 扫光默认不亮、动画默认停住：常驻动画全窗口只留背景那两层
+   （极光带 + 网格），其余一律"指针经过才动"。
+   paused 而不是删动画，是为了指针一进就能接着这一轮走完，不必等下个周期。 */
+.sheen {
+  opacity: 0;
+  transition: opacity var(--mo-normal) var(--ease);
+}
+.sheen > .sheen-band {
+  animation-play-state: paused !important;
+}
+:hover > .sheen,
+:focus-within > .sheen {
+  opacity: 1 !important;
+}
+:hover > .sheen > .sheen-band,
+:focus-within > .sheen > .sheen-band {
+  animation-play-state: running !important;
 }
 
 /* ------------------------------------------------------------------ 页面切换淡入 */
@@ -225,4 +247,14 @@
 .n-data-table .n-data-table-tr:hover > .n-data-table-td--fixed-left,
 .n-data-table .n-data-table-tr:hover > .n-data-table-td--fixed-right {
   --row-tint: var(--bg-hover);
+}
+
+/* 行悬浮时在最左那一格点一道"行首灯"：品牌红从左边淡出。
+   只画第一格，不画整行 —— 每个 td 的渐变是以自己为坐标系的，
+   全行各画一道会变成一列一列的竖条纹。
+   走 background-image 而不是 background-color，理由同上（固定列要不透底）。 */
+.n-data-table .n-data-table-tr:hover > .n-data-table-td:first-child {
+  background-image:
+    linear-gradient(90deg, var(--glow-brand), transparent 72%),
+    linear-gradient(var(--bg-hover), var(--bg-hover));
 }

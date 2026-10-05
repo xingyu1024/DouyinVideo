@@ -10,6 +10,11 @@
  *   ③ 「只加入清单」（2026-09-26 用户点名要）——只在认出是主播主页时出现，
  *      把建档和采集拆开：先攒进主页清单，作品留着以后统一采。
  *
+ * "不允许有任何元素"说的是**内容元素**。光效覆盖层（GlowBorder / SheenSweep）
+ * 是 aria-hidden、pointer-events:none、一个字节文字都没有的装饰层，不算元素：
+ * 输入行原本是一个悬在空场里的裸控件，给它一圈边框光是把它读成"这是操作台"，
+ * 加的不是东西而是归属（2026-10-06，见 docs/界面.md §6）。
+ *
  * 「我的喜欢 / 我的收藏」两个免链接入口已于 2026-09-25 按用户要求撤掉：
  * 这两个功能暂时不做，摆在首屏反而是噪音。模式相关代码（KIND_MODE）没删，
  * 以后要恢复只需把入口加回来。
@@ -21,6 +26,8 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { NButton, NInput } from "naive-ui";
 import AppIcon from "../components/AppIcon.vue";
 import MediaPreview from "../components/MediaPreview.vue";
+import GlowBorder from "../components/inspira/GlowBorder.vue";
+import SheenSweep from "../components/inspira/SheenSweep.vue";
 import { canPreview, mediaLabel } from "../utils/media";
 import {
   KIND_ACTION, KIND_MODE, RECENT_LIMIT, data, diagnose, fmt, loggedIn, openBrowser,
@@ -184,6 +191,10 @@ onBeforeUnmount(() => clearTimeout(timer));
       </div>
 
       <div class="input-row">
+        <!-- 命令条的两层光：边框一圈慢变色，表面在指针经过时斜掠一道高光。
+             都是覆盖层，不进 flex 流，也不接点击。 -->
+        <GlowBorder :duration="11" :width="1" :opacity="0.32" />
+        <SheenSweep :duration="4.2" :band="0.28" />
         <n-input
           v-model:value="url" size="large" clearable class="url-input"
           placeholder="粘贴作品或主播主页链接，也可以直接粘整段分享文案"
@@ -299,9 +310,17 @@ onBeforeUnmount(() => clearTimeout(timer));
   margin-top: -8vh;
 }
 .input-row {
+  position: relative;
   display: flex;
   gap: var(--sp-sm);
   flex-wrap: wrap;
+  /* 原来输入框和按钮是直接摊在空场上的裸控件，四周什么都没有 ——
+     首屏看着像"还没加载完"。收成一条命令条：加边框、加表面、加内边距，
+     元素一个没多，只是把它们归成"这是一处操作台"。 */
+  padding: var(--sp-sm) var(--sp-md);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--bg-surface);
 }
 /*
   输入框吃满剩余宽度，主按钮跟在同一行 —— 注释里那句「像搜索框那样的位置」

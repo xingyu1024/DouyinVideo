@@ -20,6 +20,7 @@ import TaskDetailDrawer from "../components/TaskDetailDrawer.vue";
 import UpdateDialog from "../components/UpdateDialog.vue";
 import AppBackground from "../components/AppBackground.vue";
 import CardSpotlight from "../components/inspira/CardSpotlight.vue";
+import NumberTicker from "../components/inspira/NumberTicker.vue";
 import { answerAsk, browser, data, dialogOpen, downloading, hasDesktop, hasNews, loggedIn, openBrowser, popOverlay, pushOverlay, ready, session, task, taskbarHidden, taskbarTall, update } from "../api";
 import { parkBrowserView } from "../utils/browser-view";
 import { avatarChar as pickAvatarChar } from "../utils/format";
@@ -42,6 +43,19 @@ const NAV = [
 ];
 
 const current = computed(() => route.meta?.view || "home");
+
+/**
+ * 侧栏选中光条的位置下标。
+ *
+ * 光条是 .nav 里**唯一一个**绝对定位元素，靠 translateY 滑到当前项 ——
+ * 不用每一项各画一根 ::before，因为"会滑"才是这条光的信息量：
+ * 指针一进侧栏，眼睛能跟着光知道界面切到了哪一页。
+ * 位移量按 36px 项高 + 2px 间距写死成 38px 一档，改任一个都要跟着改。
+ */
+const navIndex = computed(() => {
+  const i = NAV.findIndex((item) => item.key === current.value);
+  return i < 0 ? 0 : i;
+});
 
 function go(item) {
   if (route.path !== item.path) router.push(item.path);
@@ -176,13 +190,10 @@ onMounted(() => {
       data-test="titlebar"
     >
       <div class="flex min-w-0 items-center gap-3">
-        <div
-          class="grid size-7 shrink-0 place-items-center rounded-md"
-          :style="{ background: 'var(--brand-soft)', color: 'var(--brand)' }"
-        >
+        <div class="brand-mark grid size-7 shrink-0 place-items-center rounded-md">
           <AppIcon name="play" :size="15" />
         </div>
-        <span class="t-body t-strong whitespace-nowrap">抖音作品下载器</span>
+        <span class="t-body t-strong t-glow whitespace-nowrap">抖音作品下载器</span>
 
         <span class="h-4 w-px bg-line" />
 
@@ -266,6 +277,9 @@ onMounted(() => {
     <!-- ---------------------------------------------------------- 主体 -->
     <div class="main-row flex min-h-0 flex-1">
       <nav class="nav" data-test="sidenav">
+        <!-- 选中光条：一整条只有一处，靠 translateY 滑到当前项。
+             放在按钮之前，绝对定位不参与 flex 布局，也不接点击。 -->
+        <span class="nav-rail" :style="{ '--nav-index': navIndex }" aria-hidden="true" />
         <button
           v-for="item in NAV" :key="item.key"
           class="nav-item"
@@ -277,7 +291,11 @@ onMounted(() => {
           <CardSpotlight />
           <AppIcon :name="item.icon" :size="17" />
           <span class="flex-1 text-left nav-label">{{ item.label }}</span>
-          <span v-if="badgeOf(item)" class="nav-badge">{{ badgeOf(item) }}</span>
+          <!-- 计数会随 SSE 刷新跳变，滚动一下是为了让人眼跟得上：
+               从 601 变 602 直接替换是看不出发生过变化的 -->
+          <span v-if="badgeOf(item)" class="nav-badge">
+            <NumberTicker :value="badgeOf(item)" />
+          </span>
         </button>
 
         <div class="mt-auto border-t border-line pt-3 nav-foot">
@@ -365,6 +383,14 @@ onMounted(() => {
 </template>
 
 <style scoped>
+/* 品牌标：底色仍走 --brand-soft，外面加一圈同色描边和一层外扩辉光。
+   原来它是一块扁平的色块，跟标题栏其余文字一样平，标题栏就少了个视觉落点。 */
+.brand-mark {
+  background: var(--brand-soft);
+  color: var(--brand);
+  box-shadow: 0 0 0 1px var(--brand-soft), 0 0 12px var(--glow-brand);
+}
+
 /* 状态胶囊：只有需要被注意的状态才着色，空闲时保持中性 */
 .pill {
   display: flex;
@@ -430,6 +456,15 @@ onMounted(() => {
   background: var(--err);
 }
 
+/* 着色态各配一圈同色辉光。胶囊一着色就是"需要被注意"，
+   但只有边框和浅底时它仍是一块平的标签；让光从胶囊里渗出来才像"亮着"。
+   一律取各自的 *-soft 令牌，不另调第五种颜色。 */
+.tone-brand { box-shadow: 0 0 10px var(--brand-soft); }
+.tone-alt   { box-shadow: 0 0 10px var(--alt-soft); }
+.tone-ok    { box-shadow: 0 0 10px var(--ok-soft); }
+.tone-warn  { box-shadow: 0 0 10px var(--warn-soft); }
+.tone-err   { box-shadow: 0 0 10px var(--err-soft); }
+
 .titlebar-divider {
   width: 1px;
   height: 18px;
@@ -473,6 +508,7 @@ onMounted(() => {
 }
 
 .nav {
+  position: relative;
   width: var(--nav-w);
   flex: none;
   display: flex;
@@ -508,15 +544,29 @@ onMounted(() => {
   background: var(--brand-soft);
   color: var(--brand-text);
 }
-.nav-item.active::before {
-  content: "";
+/* 选中光条：从 ::before 的一小截竖条换成整条唯一的绝对定位元素。
+   只有"会滑"才传递信息 —— 每行各自画一根的话，切换时是两处颜色同时变，
+   看不出界面去了哪。位移只走 transform，不碰 top/height。 */
+.nav-rail {
   position: absolute;
-  left: -8px;
-  top: 8px;
-  bottom: 8px;
+  left: 0;
+  top: calc(var(--sp-md) + 8px);
   width: 3px;
+  height: 20px;
   border-radius: 0 3px 3px 0;
   background: var(--brand);
+  /* 内圈品牌红、外圈点缀青：两层不同半径的辉光叠一起，
+     单色光晕在深空底上看着像没开灯，双色才有"这条边在发光"的感觉 */
+  box-shadow: 0 0 8px var(--glow-brand), 0 0 18px var(--glow-alt);
+  transform: translateY(calc(var(--nav-index) * 38px));
+  transition: transform var(--mo-normal) var(--ease);
+  pointer-events: none;
+  z-index: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .nav-rail {
+    transition: none;
+  }
 }
 .nav-badge {
   /* 弱化：只是个计数，不做成未读消息徽章 */
@@ -658,9 +708,8 @@ onMounted(() => {
     padding: 0;
     justify-content: center;
   }
-  .nav-item.active::before {
-    left: -6px;
-  }
+  /* 光条恒贴在侧栏左缘（left:0 相对的是 .nav 的 padding box），
+     收窄时内边距从 8px 变 6px，它跟着往内挪，不需要另写一套坐标。 */
   .nav-label,
   .nav-badge {
     display: none;

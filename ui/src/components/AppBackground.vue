@@ -24,7 +24,7 @@ import PatternBackground from "./inspira/PatternBackground.vue";
 
 <template>
   <div class="app-bg" aria-hidden="true">
-    <AuroraBand :speed="34" />
+    <AuroraBand :speed="34" :opacity="0.85" />
     <PatternBackground :speed="90000" :cell="44" />
     <div class="app-bg-glow glow-brand" />
     <div class="app-bg-glow glow-alt" />
@@ -41,24 +41,26 @@ import PatternBackground from "./inspira/PatternBackground.vue";
   overflow: hidden;
 }
 
-/* 两团光晕：大、糊、淡。blur 很贵但它是静态的，不进任何动画帧。 */
+/* 两团光晕：大、糊、淡。blur 很贵但它是静态的，不进任何动画帧。
+   位置刻意推到角外一半：整团都在窗口里时，左上那团红会盖住内容区的头一屏，
+   读起来像"这块屏坏了"而不是"有光源"（第一版 46vw / -18vw 就是这样）。 */
 .app-bg-glow {
   position: absolute;
-  width: 46vw;
-  height: 46vw;
+  width: 40vw;
+  height: 40vw;
   border-radius: 50%;
   filter: blur(90px);
 }
 
 .glow-brand {
-  top: -18vw;
-  left: -10vw;
+  top: -24vw;
+  left: -16vw;
   background: var(--glow-brand);
 }
 
 .glow-alt {
-  right: -14vw;
-  bottom: -20vw;
+  right: -20vw;
+  bottom: -26vw;
   background: var(--glow-alt);
 }
 

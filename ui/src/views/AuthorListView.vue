@@ -30,6 +30,9 @@ import {
 import AppIcon from "../components/AppIcon.vue";
 import AuthorAddDialog from "../components/AuthorAddDialog.vue";
 import AuthorEditDialog from "../components/AuthorEditDialog.vue";
+import GlowBorder from "../components/inspira/GlowBorder.vue";
+import NumberTicker from "../components/inspira/NumberTicker.vue";
+import TextShimmer from "../components/inspira/TextShimmer.vue";
 import {
   AUTHOR_SORTS,
   AUTHOR_STATUS,
@@ -333,8 +336,8 @@ const tableScrollX = columns.reduce(
   <div class="page" data-page="authors">
     <div class="head">
       <div class="flex items-baseline gap-3">
-        <h1 class="t-h2">主页清单</h1>
-        <span class="t-aux t-dim">共 {{ data.authors.total }} 个主播</span>
+        <h1 class="t-h2"><TextShimmer>主页清单</TextShimmer></h1>
+        <span class="t-aux t-dim">共 <NumberTicker :value="data.authors.total" /> 个主播</span>
       </div>
 
       <div class="flex items-center gap-2">
@@ -394,6 +397,7 @@ const tableScrollX = columns.reduce(
     </div>
 
     <div class="table-card">
+      <GlowBorder :duration="16" :width="1" :opacity="0.2" />
       <n-data-table
         class="table"
         :columns="columns"
@@ -516,6 +520,7 @@ const tableScrollX = columns.reduce(
   否则窗口一收窄，横向滚动条和长长的行会一起顶破页面边界（2026-09-25）。
 */
 .table-card {
+  position: relative;
   flex: 1;
   /* 窗口极矮时卡到 140px 就不再让，改由整页滚动兜底（见 .page 的 overflow） */
   min-height: 140px;
