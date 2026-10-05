@@ -80,8 +80,8 @@ unset ELECTRON_RUN_AS_NODE          # Git Bash
 
 ## 测试
 
-22 个套件（本机全量实测：内核 14 套 **875** 项，只调 `node` 读源码的 6 套 **408** 项，
-两个真起 Electron 的套件 16 / 103 项）。全部离线可跑（下载 / 服务端测试起本地 HTTP，
+22 个套件（本机全量实测 **1487** 项：内核 12 套 **840** 项，只调 `node` 读源码的 8 套
+**528** 项，两个真起 Electron 的套件 16 / 103 项）。全部离线可跑（下载 / 服务端测试起本地 HTTP，
 e2e 真起 Electron）。一条命令跑全部：
 
 ```bash
@@ -133,7 +133,7 @@ Python 依赖：普通 push / PR 先跑 `--skip-electron` 的 20 套回归；推
 .venv/Scripts/python.exe tools/test_browser.py         #  47   浏览器适配器：三级回退选哪个 + 冻结态缺接管目标怎么报错 + 初始化失败回滚 + 响应缓冲只留 JSON
 .venv/Scripts/python.exe tools/test_packaging.py       #  63   出包契约：builder 配置/脚本顺序/asar 与 resources 的目录名对得上 + 版本单源（要 node）
 .venv/Scripts/python.exe tools/test_protocol_guard.py  #  16   外部协议拦截：douyin:// 之类不弹 Microsoft Store（要 Electron）
-.venv/Scripts/python.exe tools/test_updater.py         # 232   自动更新：形态分档 + 版本比较 + 有无更新源 + 报错分类（要 node）
+.venv/Scripts/python.exe tools/test_updater.py         # 285   自动更新：形态分档 + 版本比较 + 有无更新源 + 报错分类 + 下载进度与取消 + 界面接线（要 node）
 .venv/Scripts/python.exe tools/test_ui_style.py        #  19   样式守卫：禁色值字面量 / 对比度（要 node）
 .venv/Scripts/python.exe tools/test_stores.py          #  20   前端 store：任务队列、SSE 重连与源码守卫（要 node）
 .venv/Scripts/python.exe tools/test_preview.py         #  18   预览类型单源：图集代表行走弹窗，丢失文件不发预览（要 node）
