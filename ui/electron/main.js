@@ -277,9 +277,10 @@ function killKernelChild(child) {
 
 let kernelToken = "";
 
-function stopKernel() {
-  if (!kernel || kernel.killed) return;
+function stopKernel({ wait = false } = {}) {
+  if (!kernel || kernel.killed) return Promise.resolve();
   log("正在停止内核…");
+  const child = kernel;
   try {
     // 先礼貌地请求退出：让内核有机会收尾（关闭浏览器、写日志）
     fetch(`${apiBase}/api/system/shutdown`, {
@@ -289,9 +290,27 @@ function stopKernel() {
   } catch {
     /* 忽略：此时的目标只是尽力而为 */
   }
-  setTimeout(() => {
-    if (kernel && !kernel.killed) kernel.kill();
+  const killTimer = setTimeout(() => {
+    if (child && !child.killed) killKernelChild(child);
   }, 1200);
+  if (!wait) return Promise.resolve();
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(killTimer);
+      clearTimeout(hardTimer);
+      resolve();
+    };
+    const hardTimer = setTimeout(() => {
+      if (child && !child.killed) killKernelChild(child);
+      finish();
+    }, 5000);
+    child.once("exit", finish);
+    child.once("close", finish);
+    if (child.exitCode !== null || child.signalCode !== null) finish();
+  });
 }
 
 // ---------------------------------------------------------------- 外部协议守卫
@@ -771,6 +790,7 @@ function startUpdater() {
     // 手动检查由界面展示结果，避免便携版同时弹出原生提示框。
     shouldDialog: () => !manualUpdateCheck,
     onEvent: recordUpdaterEvent,
+    prepareQuit: () => stopKernel({ wait: true }),
   });
   if (!updater) {
     updaterState = {

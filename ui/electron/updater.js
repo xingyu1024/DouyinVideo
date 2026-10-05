@@ -156,6 +156,7 @@ function attachUpdater({
   autoUpdater = null,
   shouldDialog = () => true,
   onEvent = () => {},
+  prepareQuit = async () => {},
 } = {}) {
   if (mode === "off") {
     log("更新检查：跳过（源码态）");
@@ -267,12 +268,17 @@ function attachUpdater({
         message,
         buttons: ["立即重启", "稍后"],
       })
-      .then(({ response }) => {
+      .then(async ({ response }) => {
         if (response !== 0) return;
-        // 走 app.quit 而不是直接 quitAndInstall：before-quit 里要先把内核停下，
-        // 否则 NSIS 覆盖文件时 douyin-kernel.exe 还被占用着。
-        app.quit();
-        setTimeout(() => updater.quitAndInstall(false, true), 300);
+        // 不能先 app.quit() 再定时 quitAndInstall：Electron 不会等这个定时器，
+        // 进程退出后安装器可能根本不会启动。这里先把内核收干净，再让
+        // electron-updater 自己走退出与安装流程。
+        try {
+          await prepareQuit();
+        } catch (error) {
+          log("重启更新前清理失败（仍继续安装）：", error && error.message ? error.message : error);
+        }
+        updater.quitAndInstall(false, true);
       })
       .catch((error) => log("更新对话框出错：", error.message));
   });

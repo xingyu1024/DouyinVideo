@@ -73,6 +73,7 @@ const notes = [];
 const dialogs = [];
 const quits = [];
 const events = [];
+const order = [];
 
 const dialog = s.noDialog ? null : {
   showMessageBox: (opts) => {
@@ -81,6 +82,11 @@ const dialog = s.noDialog ? null : {
   },
 };
 const app = s.noApp ? null : { quit: () => quits.push("quit") };
+const prepareQuit = async () => {
+  order.push("prepare-start");
+  await new Promise((resolve) => setTimeout(resolve, s.prepareDelay || 10));
+  order.push("prepare-done");
+};
 
 const returned = up.attachUpdater({
   mode: s.mode,
@@ -95,12 +101,20 @@ const returned = up.attachUpdater({
   autoUpdater: fake,
   shouldDialog: () => s.suppressDialog !== true,
   onEvent: (event) => events.push(event),
+  prepareQuit,
 });
 
 for (const e of (s.events || [])) fake.emit(e.name, e.payload);
+const originalQuitAndInstall = fake.quitAndInstall.bind(fake);
+fake.quitAndInstall = (...args) => {
+  order.push("quitAndInstall");
+  return originalQuitAndInstall(...args);
+};
 
-// update-downloaded 走的是 dialog 的 Promise + 300ms 定时器，要等一拍才看得全
-const settle = (s.events || []).some((e) => e.name === "update-downloaded") ? 450 : 0;
+// update-downloaded 走的是 dialog Promise + prepareQuit，等一拍才看得全
+const settle = (s.events || []).some((e) => e.name === "update-downloaded")
+  ? Math.max(450, (s.prepareDelay || 10) + 200)
+  : 0;
 setTimeout(() => {
   process.stdout.write(JSON.stringify({
     returned: returned === fake ? "updater" : (returned === null ? "null" : "other"),
@@ -112,6 +126,7 @@ setTimeout(() => {
     dialogs,
     quits,
     events,
+    order,
   }));
 }, settle);
 """
@@ -338,9 +353,12 @@ def test_attach():
         check("下载完成弹'立即重启 / 稍后'",
               len(dl["dialogs"]) == 1 and dl["dialogs"][0]["buttons"][0] == "立即重启",
               str(dl["dialogs"]))
-        check("选立即重启 → 先 app.quit（让 before-quit 停内核）",
-              dl["quits"] == ["quit"], str(dl["quits"]))
-        check("quit 之后才 quitAndInstall，顺序反了会被占用文件",
+        check("选立即重启 → 不再先 app.quit 抢跑 electron-updater",
+              dl["quits"] == [], str(dl["quits"]))
+        check("先等内核清理完成，再调用 quitAndInstall",
+              dl["order"] == ["prepare-start", "prepare-done", "quitAndInstall"],
+              str(dl["order"]))
+        check("内核清理完成后确实启动了安装器",
               any(c[0] == "quitAndInstall" for c in dl["calls"]), str(dl["calls"]))
         check("重启安装前把消息写进内核日志",
               len(dl["notes"]) == 1, str(dl["notes"]))
@@ -434,6 +452,9 @@ def test_main_wiring():
     check("checkForUpdates 的 promise 失败被吞掉",
           ".catch((error) => log(" in MAIN_JS)
     check("note 走的是内核统一日志", "note: kernelNote" in MAIN_JS)
+    check("安装版更新前等待内核退出，避免定时器被 app.quit 截断",
+          "prepareQuit: () => stopKernel({ wait: true })" in MAIN_JS
+          and 'child.once("close", finish)' in MAIN_JS)
     check("主进程暴露读取状态与手动检查两个 IPC",
           'ipcMain.handle("app:update-info"' in MAIN_JS
           and 'ipcMain.handle("app:update-check"' in MAIN_JS)
