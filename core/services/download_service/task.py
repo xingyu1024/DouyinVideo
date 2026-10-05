@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from core.naming import format_size
 
@@ -52,8 +52,13 @@ class TaskHistoryMixin:
             else {key: value + previous.get(key, 0) for key, value in run.items()}
         )
 
-    def _end_task_run(self) -> None:
-        """收尾任务历史：状态与计数一次写回。"""
+    def _end_task_run(self, *, accumulate: bool = True,
+                      status: Optional[str] = None) -> None:
+        """收尾任务历史：状态与计数一次写回。
+
+        `status` 显式给出（异常中止时用）就不再按计数猜；取消令牌优先级最高，
+        中途按下停止的仍记 cancelled。
+        """
         run_id = self._current_run_id
         if run_id is None:
             return
@@ -64,17 +69,19 @@ class TaskHistoryMixin:
         stats = self._run_stats_delta()
         # 作品级去重跳过不进 pool.stats（它只数文件），这里跟写库口径一起补上
         skipped_works = stats["skipped"] + self._skipped_aweme_count
-        self._accumulate_run_stats({**stats, "skipped": skipped_works})
+        if accumulate:
+            self._accumulate_run_stats({**stats, "skipped": skipped_works})
         if self.token is not None and self.token.is_cancelled():
             status = "cancelled"
-        elif stats["total"] and not stats["success"] and stats["failed"] == stats["total"]:
-            status = "failed"        # 一个文件都没下来
-        elif self.last_error and not stats["success"]:
-            # 采集/解析阶段就出错了（此时可能连一个任务都没产生）
-            status = "failed"
-        else:
-            # 有成功、或全部是"已存在跳过"，都算正常完成；部分失败不改变整体状态
-            status = "completed"
+        elif status is None:
+            if stats["total"] and not stats["success"] and stats["failed"] == stats["total"]:
+                status = "failed"    # 一个文件都没下来
+            elif self.last_error and not stats["success"]:
+                # 采集/解析阶段就出错了（此时可能连一个任务都没产生）
+                status = "failed"
+            else:
+                # 有成功、或全部是"已存在跳过"，都算正常完成；部分失败不改变整体状态
+                status = "completed"
         try:
             self.db.finish_task_run(
                 run_id, status=status,
@@ -85,6 +92,20 @@ class TaskHistoryMixin:
             )
         except Exception as exc:  # noqa: BLE001
             self.ctx.log(f"写入任务历史失败：{exc}", "warn")
+
+    def _abort_task_run(self, message: str) -> None:
+        """异常路径的收尾：把当前 task_run 落成 failed，别让它永远停在 running。
+
+        不调 `_commit_author_stats`：半途而废的采集里 video/image 计数不完整，
+        而 `update_stats` 是覆盖语义 —— 回填只会把主页清单里已经采到的数字
+        抹成 0。也不把这一段并进 `_task_summary`：它不是一次完整任务，不该
+        混进后续（批量任务的）汇总。
+
+        调用方随后应原样把异常抛出去，让 TaskRunner 也把 ok=false 发到界面。
+        """
+        self.last_error = self.last_error or message
+        self.last_author_record = None
+        self._end_task_run(accumulate=False, status="failed")
 
     def _finish(self, summarize: bool, title: str = "") -> None:
         self._end_task_run()          # 先落任务历史（顺带把这段的量并进汇总）

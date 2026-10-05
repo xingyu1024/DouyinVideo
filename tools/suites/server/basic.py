@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import urllib.parse
 from pathlib import Path
 
 from app.api import app as api_app_module
@@ -189,13 +190,50 @@ def scenario_path_guard(client: Client, app: ApiApp, tmp: Path) -> None:
     old_handler_data_root = api_handler_module.DATA_ROOT
     api_app_module.DATA_ROOT = root
     api_handler_module.DATA_ROOT = root
+    old_save_dir = app.db.get_download_settings().get("save_dir")
+    record_id = None
     try:
         status, data = client.request("GET", "/api/media?path=ok/fine.txt")
         check("媒体接口能读数据根内的文件", status == 200, f"{status} {data}")
         status, data = client.request(
             "GET", "/api/media?path=..%2Froot_evil%2Fsecret.txt")
         check("媒体接口拒绝兄弟目录（403）", status == 403, f"{status} {data}")
+
+        # save_dir 可以落在 DATA_ROOT 之外；预览接口和 file_exists 必须用同一套
+        # 根目录，否则记录显示“文件在”，点开却被 403 拒绝。
+        allowed = guard / "allowed"
+        allowed_evil = guard / "allowed_evil"
+        allowed.mkdir(parents=True)
+        allowed_evil.mkdir(parents=True)
+        allowed_file = allowed / "preview.mp4"
+        allowed_file.write_bytes(b"preview")
+        evil_file = allowed_evil / "secret.txt"
+        evil_file.write_text("top secret", encoding="utf-8")
+
+        app.db.save_download_settings(save_dir=str(allowed))
+        record_id = app.db.add_download_record(
+            aweme_id="PG-MEDIA-1",
+            file_path=str(allowed_file),
+            title="save_dir 预览",
+        )
+        _, records = client.request("GET", "/api/records")
+        row = next((r for r in records.get("rows", [])
+                    if r.get("aweme_id") == "PG-MEDIA-1"), {})
+        check("save_dir 内的记录标记为文件存在", row.get("file_exists") is True,
+              str(row)[:200])
+
+        media_path = urllib.parse.urlencode({"path": str(allowed_file)})
+        status, data = client.request("GET", f"/api/media?{media_path}")
+        check("媒体接口能读 save_dir 内的文件", status == 200, f"{status} {data}")
+
+        media_path = urllib.parse.urlencode({"path": str(evil_file)})
+        status, data = client.request("GET", f"/api/media?{media_path}")
+        check("媒体接口仍拒绝 save_dir 的兄弟目录（403）",
+              status == 403, f"{status} {data}")
     finally:
+        app.db.save_download_settings(save_dir=old_save_dir)
+        if record_id is not None:
+            app.db.delete_download_record(record_id)
         api_app_module.DATA_ROOT = old_data_root
         api_handler_module.DATA_ROOT = old_handler_data_root
 

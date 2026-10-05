@@ -46,6 +46,30 @@ def test_share_text():
     check("Markdown 目标地址不带尾部括号",
           links[0].url == "https://v.douyin.com/DjIdgmhyQDM/", links[0].url)
 
+    section("[4b] 混排时按出现顺序返回（Markdown 与纯 URL 各自排位）")
+    md_first = ("[作品甲](https://www.douyin.com/video/111) "
+                "https://www.douyin.com/video/222")
+    check("Markdown 在前，纯 URL 在后",
+          extract_urls(md_first)
+          == ["https://www.douyin.com/video/111", "https://www.douyin.com/video/222"],
+          extract_urls(md_first))
+    plain_first = ("https://www.douyin.com/video/222 "
+                   "[作品甲](https://www.douyin.com/video/111)")
+    check("纯 URL 在前，Markdown 在后",
+          extract_urls(plain_first)
+          == ["https://www.douyin.com/video/222", "https://www.douyin.com/video/111"],
+          extract_urls(plain_first))
+
+    section("[4c] 混排里三种形式一起按位置排序")
+    mixed = ("[甲](https://www.douyin.com/video/111) "
+             "v.douyin.com/BBB/ "
+             "https://www.douyin.com/video/222")
+    check("Markdown / 裸域名 / scheme 保持正文顺序",
+          extract_urls(mixed) == ["https://www.douyin.com/video/111",
+                                  "https://v.douyin.com/BBB/",
+                                  "https://www.douyin.com/video/222"],
+          extract_urls(mixed))
+
 
 def test_kinds():
     section("[5] 各类型识别")

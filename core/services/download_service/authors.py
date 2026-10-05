@@ -318,19 +318,25 @@ class AuthorTasksMixin:
         self.author_display_name = display
         self.ctx.log(f"作者：{display}", "info")
         self._begin_task_run(mode, url, display)
-        directory = self._directory(mode, display)
-        self._download_avatar(author, directory)
+        try:
+            directory = self._directory(mode, display)
+            self._download_avatar(author, directory)
 
-        if mode == "like":
-            target = with_query_param(self.browser.current_url() or url, showTab="like")
-            self.ctx.log("跳转到喜欢页", "info")
-            self.browser.goto(target)
-            sleep(SETTLE_AFTER_TAB_SWITCH)
-        elif mode == "favorite":
-            self.browser.goto(FAVORITE_URL)
-            sleep(SETTLE_AFTER_TAB_SWITCH)
+            if mode == "like":
+                target = with_query_param(self.browser.current_url() or url, showTab="like")
+                self.ctx.log("跳转到喜欢页", "info")
+                self.browser.goto(target)
+                sleep(SETTLE_AFTER_TAB_SWITCH)
+            elif mode == "favorite":
+                self.browser.goto(FAVORITE_URL)
+                sleep(SETTLE_AFTER_TAB_SWITCH)
 
-        self._collect_loop(LISTEN_PATHS[mode])
+            self._collect_loop(LISTEN_PATHS[mode])
+        except Exception as exc:  # noqa: BLE001 - 建目录/采集都可能抛（权限、无数据）
+            # 采集半途出错时把这条 task_run 落成 failed，别让它在历史里永远显示
+            # "运行中"。原样抛出，批量入口仍按「单个主播失败」继续下一位。
+            self._abort_task_run(f"{MODE_LABELS[mode]}失败：{exc}")
+            raise
         self._commit_author_stats()
         self._finish(summarize, MODE_LABELS[mode])
         return self.stats

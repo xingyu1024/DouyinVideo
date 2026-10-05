@@ -77,26 +77,54 @@ def extract_urls(text: str, *, allow_bare_domain: bool = True) -> List[str]:
     从任意文本中提取所有网址，按出现顺序去重返回。
 
     allow_bare_domain=True 时，也识别 "v.douyin.com/xxx" 这种没有 https:// 前缀的写法。
+
+    三种形式（scheme / Markdown 目标 / 无 scheme 域名）各扫一遍，最后按命中位置
+    排序再收尾 —— 早先是「先收全部 scheme、再收 Markdown、最后收裸域名」，
+    混排时顺序会漂：`[甲](https://…/111) https://…/222` 会把后面的纯链接
+    排到前面的 Markdown 链接之前，界面就认错了要下载的那条。
     """
     if not text:
         return []
-    working_text = _MD_LINK_RE.sub(" ", text)
-    found: List[str] = [_SCHEME_RE.findall(working_text),
-                        [match.group(1) for match in _MD_LINK_RE.finditer(text)]]
+    # Markdown 整段遮掉再找 scheme/bare，避免 `](https://…)` 被当成 URL 正文。
+    # 遮罩用等长空格，索引与原文一致，位置才能跨三种形式一起排序。
+    md_matches = list(_MD_LINK_RE.finditer(text))
+    masked = _mask_spans(text, [m.span() for m in md_matches])
+
+    hits: List[tuple] = []
+    for match in _SCHEME_RE.finditer(masked):
+        hits.append((match.start(), match.group(0)))
+    for match in md_matches:
+        hits.append((match.start(1), match.group(1)))
     if allow_bare_domain:
         # 去掉已被 scheme 形式覆盖的部分，避免重复
-        stripped = _SCHEME_RE.sub(" ", working_text)
-        found.append(_BARE_RE.findall(stripped))
+        stripped = _mask_spans(masked, [m.span() for m in _SCHEME_RE.finditer(masked)])
+        for match in _BARE_RE.finditer(stripped):
+            hits.append((match.start(), match.group(0)))
 
+    hits.sort(key=lambda pair: pair[0])  # 稳定排序：同位置时保留原有先后
     result, seen = [], set()
-    for group in found:
-        for raw in group:
-            url = clean_url(raw)
-            if not url or url in seen:
-                continue
-            seen.add(url)
-            result.append(url)
+    for _, raw in hits:
+        url = clean_url(raw)
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        result.append(url)
     return result
+
+
+def _mask_spans(text: str, spans: List[tuple]) -> str:
+    """把若干 (start, end) 区间替换成等长空格，其余字符原地不动。
+
+    等长是为了让遮罩后的字符索引与原文一一对应 —— 三种形式的命中位置要能
+    放在同一个坐标系里排序。
+    """
+    if not spans:
+        return text
+    chars = list(text)
+    for start, end in spans:
+        for index in range(start, end):
+            chars[index] = " "
+    return "".join(chars)
 
 
 def _query(url: str) -> dict:

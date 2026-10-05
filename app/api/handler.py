@@ -155,8 +155,9 @@ class ApiHandler(BaseHTTPRequestHandler):
         if not target.is_absolute():
             target = DATA_ROOT / rel
         target = target.resolve()
-        # 与 _static 同一套护栏：只允许读数据根以内的文件
-        if not _within(target, DATA_ROOT):
+        # 与 /api/records 的 file_exists 同一套根（数据根 + save_dir 覆写），
+        # 否则记录标着有文件、这里却因越界 403。
+        if not any(_within(target, root) for root in self.app._save_roots()):
             return self._fail("非法路径", 403)
         if not target.is_file():
             return self._fail("文件已不在磁盘上（可能被移动或删除）", 404)

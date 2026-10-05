@@ -18,7 +18,14 @@ from core.naming import check_template, preview_template
 from core.paths import DATA_ROOT
 from core.services.author_service import effective_dir, find_record_by_url, records_as_rows
 from core.storage import LIST_TYPES, SETTING_GROUPS, SETTING_LABELS, SETTING_SPECS
-from core.url_parser import canonical_url, extract_sec_uid
+from core.url_parser import (
+    LinkKind,
+    canonical_url,
+    classify_url,
+    extract_sec_uid,
+    parse_share_text,
+    resolve_short,
+)
 from core.version import APP_VERSION
 
 from app.api_context import (
@@ -142,7 +149,8 @@ def _as_row(row: Any) -> Dict[str, Any]:
         return dict(row)
 
 
-def _record_file_exists(row: Dict[str, Any]) -> bool:
+def _record_file_exists(row: Dict[str, Any],
+                        roots: Optional[List[Path]] = None) -> bool:
     """这条记录的文件还在不在磁盘上（按 /api/media 同一个基准还原）。
 
     为什么要在内核里算一遍而不是等 <img>/<video> 报错：浏览器的失败只会落到
@@ -151,6 +159,10 @@ def _record_file_exists(row: Dict[str, Any]) -> bool:
     —— 出包把整份 data\\ 搬进便携目录、开发库则是把产物留在了上一次的数据根。
 
     只标状态不删记录：记录是「下过什么」的去重依据，文件不在不等于没下过。
+
+    `roots` 是允许预览的根目录（见 ApiApp._save_roots）。绝对路径只有落在其中
+    某个根里才算「在」—— 否则 /api/media 会因为越界直接 403，两边口径必须一致，
+    不然记录标着有文件、点开却报非法路径。
     """
     rel = str(row.get("file_path") or "").strip()
     if not rel:
@@ -158,6 +170,14 @@ def _record_file_exists(row: Dict[str, Any]) -> bool:
     path = Path(rel)
     if not path.is_absolute():
         path = DATA_ROOT / path
+    try:
+        path = path.resolve()
+    except OSError:  # 路径形状异常（Windows 上的保留名等）按"不在"处理
+        return False
+    if roots is None:
+        roots = [DATA_ROOT]
+    if not any(_within(path, root) for root in roots):
+        return False
     try:
         return path.is_file()
     except OSError:  # 路径形状异常（Windows 上的保留名等）按"不在"处理
@@ -341,6 +361,36 @@ class ApiApp:
             "counts": result["counts"],
         }
 
+    def _save_roots(self) -> List[Path]:
+        """下载产物可能落在的本机根目录（与 /api/media 的授权同一份口径）。
+
+        数据根以内的相对路径以 DATA_ROOT 还原；但 save_dir 可以被写成绝对路径
+        （全局设置、或主页清单里每个主播的覆写），那种文件本来就落在数据根之外。
+        把这些根一并收齐，`file_exists` 与 /api/media 的放行范围就是同一份，不会
+        再出现「记录说文件在、点开却是 403」的错位。停用的档案也算：它们的历史
+        产物同样要能预览。
+        """
+        roots: List[Path] = [DATA_ROOT]
+
+        def add(value: Any) -> None:
+            text = str(value or "").strip()
+            if not text:
+                return
+            candidate = Path(text)
+            roots.append(candidate if candidate.is_absolute() else DATA_ROOT / candidate)
+
+        if self.db:
+            try:
+                add(self.db.get_download_settings().get("save_dir"))
+            except Exception:  # noqa: BLE001 - 读不到设置就只留数据根
+                pass
+            try:
+                for author in self.db.get_authors(only_enabled=False):
+                    add(author.get("save_dir"))
+            except Exception:  # noqa: BLE001 - 查不到档案就只留已收集的根
+                pass
+        return roots
+
     def records_payload(self, limit: int = 200,
                         task_run_id: Optional[int] = None,
                         page: int = 1, page_size: int = 0,
@@ -355,9 +405,12 @@ class ApiApp:
         每行额外给出 `file_exists`：文件还在不在磁盘上。界面据此决定要不要发
         `/api/media` 请求——文件不在了还照发，只会在控制台留一句 404。
         """
+        # 一页只解析一次允许预览的根目录：逐行重算会把整张 author 表扫 N 遍。
+        roots = self._save_roots()
+
         def rows_of(chunk: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             for item in chunk:
-                item["file_exists"] = _record_file_exists(item)
+                item["file_exists"] = _record_file_exists(item, roots)
             return chunk
 
         if not page_size:
@@ -572,6 +625,32 @@ class ApiApp:
         fallback = canonical_url(target).strip().rstrip("/")
         return f"author:{key or fallback}"
 
+    def _expand_home_short_url(self, url: str) -> str:
+        """主页模式：提交前把短链展开成长链，让短链/长链共用一个去重键。
+
+        抖音的分享短链（`v.douyin.com/xxx`）与展开后的 `/user/<sec_uid>` 指向
+        同一位主播；若各按各的串算键，同一位会被排两遍队、跑两次。展开要联网跳
+        一次 302，失败/超时就原样返回 —— 旧行为本就是让后续任务自己在浏览器里
+        跳，这条退路保留。非短链一律原样放行，不改变已有行为。
+        """
+        target = (url or "").strip()
+        if not target:
+            return target
+        candidate = target
+        if classify_url(candidate) == LinkKind.UNKNOWN:
+            links = parse_share_text(candidate)
+            if links:
+                candidate = links[0].url
+        if classify_url(candidate) != LinkKind.SHORT:
+            return target
+        try:
+            expanded = resolve_short(candidate, timeout=8)
+        except Exception:  # noqa: BLE001 - 展开失败不阻断任务提交
+            return target
+        if expanded and expanded != candidate:
+            return canonical_url(expanded)
+        return target
+
     def start_task(self, mode: str, url: str = "", label: str = "") -> Dict[str, Any]:
         if not self.ready:
             return {"ok": False, "error": "内核尚未就绪"}
@@ -584,9 +663,13 @@ class ApiApp:
         except Exception:  # noqa: BLE001
             pass
 
+        # 短链先展开成长链再进闭包与去重键：同一位主播不管你粘的是短链还是长链，
+        # 队列里只留长链那一份，不会重复排队跑两次。
+        target = self._expand_home_short_url(url) if mode == "home" else url
+
         def runner() -> Any:
             if mode == "home":
-                return service.download_home(url or None)
+                return service.download_home(target or None)
             if mode == "like":
                 return service.download_like(url or None)
             if mode == "my_like":
@@ -607,7 +690,7 @@ class ApiApp:
                 return service.check_authors()
             return service.download_batch()
 
-        queue_key = self._home_queue_key(url) if mode == "home" else ""
+        queue_key = self._home_queue_key(target) if mode == "home" else ""
         return self.runner.submit(
             mode, (label or "").strip() or MODE_LABELS[mode], runner,
             queue=mode in QUEUEABLE_MODES,
@@ -640,16 +723,14 @@ class ApiApp:
         不把它们算进来，自己的护栏反而会让「打开目录」按钮失效。
         最多三处，且都来自本机配置，不构成新的越界面。
         """
-        roots: List[Path] = [DATA_ROOT]
+        roots = self._save_roots()
         if self.runtime:
             try:
                 settings = self.db.get_download_settings()
             except Exception:  # noqa: BLE001 - 读不到设置就只留数据根
                 settings = {}
-            for key in ("save_dir", "log_dir"):
-                value = str(settings.get(key) or "").strip()
-                if not value:
-                    continue
+            value = str(settings.get("log_dir") or "").strip()
+            if value:
                 candidate = Path(value)
                 roots.append(
                     candidate if candidate.is_absolute() else DATA_ROOT / candidate

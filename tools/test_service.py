@@ -264,7 +264,7 @@ def make_service(tmp: Path, browser: FakeBrowser, fetcher: FakeFetcher,
                  ask_text: str = "", progress: Optional[List] = None,
                  steps: Optional[List] = None) -> DownloadService:
     db = ConfigDB(tmp / "test.db")
-    db.init_schema(auto_migrate=False)
+    db.init_schema()
     db.save_download_settings(save_dir=str(tmp / "video"), thread_count=3)
     logs: List[str] = []
     ctx = CallbackContext(
@@ -1072,6 +1072,38 @@ def test_single() -> None:
         service.db.close()
 
 
+def test_single_failure_closes_run() -> None:
+    section("[20b] 单条作品异常：任务历史落 failed，不留在运行中")
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+        browser = FakeBrowser(front_data={"app": {"user": {"isLogin": True}}},
+                              payloads=[single_detail_payload(
+                                  video_aweme("7005", "建目录失败作品"))])
+        service = make_service(tmp, browser, FakeFetcher())
+
+        def fail_directory(*_args: Any, **_kwargs: Any) -> str:
+            raise OSError("模拟建目录失败")
+
+        service._directory = fail_directory  # type: ignore[method-assign]
+        try:
+            service.download_single("https://www.douyin.com/video/7005")
+        except OSError as exc:
+            failed = str(exc)
+        else:
+            failed = ""
+
+        runs = service.db.get_task_runs(1)
+        check("异常仍然向调用方抛出", "模拟建目录失败" in failed, failed)
+        check("任务历史收尾为 failed",
+              bool(runs) and runs[0].get("status") == "failed",
+              str(runs)[:200])
+        check("任务历史带上了结束时间",
+              bool(runs) and bool(runs[0].get("finished_at")),
+              str(runs)[:200])
+        service.close()
+        service.db.close()
+
+
 def test_single_no_data() -> None:
     section("[21] 单条作品：详情接口没返回作品数据时报错，不静默结束")
     with tempfile.TemporaryDirectory() as raw:
@@ -1140,6 +1172,7 @@ def main() -> int:
     test_short_link_entry()
     test_bulk_write_fallback()
     test_single()
+    test_single_failure_closes_run()
     test_single_no_data()
     test_single_ssr_legacy()
     return summary()

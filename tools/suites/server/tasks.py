@@ -9,6 +9,7 @@ import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
+from app.api import app as api_app_module
 from app.api.app import QUEUEABLE_MODES
 from app.api_context import ApiObserver, EventBroadcaster, TaskRunner
 from app.server import ApiApp
@@ -104,6 +105,36 @@ def scenario_task_and_events(client: Client, app: ApiApp) -> None:
         time.sleep(0.1)
     _, status_data = client.request("GET", "/api/tasks/current")
     check("任务结束后回到空闲", status_data.get("running") is False, str(status_data))
+
+    # 短链展开后与长链共用一个主播键：同一位主播先短链、再长链时，第二次必须
+    # 命中去重，而且真正执行的是展开后的长链。
+    short_url = "https://v.douyin.com/abc/"
+    long_url = "https://www.douyin.com/user/MS4wLjABAAAATaskTest"
+    original_resolve_short = api_app_module.resolve_short
+    api_app_module.resolve_short = lambda url, timeout=10: long_url
+    try:
+        app.service.calls.clear()
+        status, short_data = client.request(
+            "POST", "/api/tasks", {"mode": "home", "url": short_url}
+        )
+        check("短链主页任务被受理", status == 200 and short_data.get("ok") is True,
+              str(short_data)[:160])
+        status, long_data = client.request(
+            "POST", "/api/tasks", {"mode": "home", "url": long_url}
+        )
+        check("短链与长链指向同一主播时第二次去重",
+              status == 200 and long_data.get("ok") is True
+              and long_data.get("duplicate") is True,
+              str(long_data)[:160])
+        deadline = time.time() + 5
+        while time.time() < deadline and app.runner.busy:
+            time.sleep(0.1)
+        check("同主播只跑一次且使用长链",
+              app.service.calls.count(("home", long_url)) == 1
+              and ("home", short_url) not in app.service.calls,
+              str(app.service.calls)[:200])
+    finally:
+        api_app_module.resolve_short = original_resolve_short
 
     status, data = client.request("POST", "/api/tasks", {"mode": "authors"})
     check("主页批量模式被受理", status == 200 and data.get("ok") is True, str(data)[:160])

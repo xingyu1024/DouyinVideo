@@ -314,15 +314,19 @@ class DownloadService(
         )
         self.ctx.log(f"作品：{label}（作者：{display}）", "info")
         self._begin_task_run("single", target, label)
-        directory = self._directory("single", display)
         try:
+            directory = self._directory("single", display)
             if author is not None:
                 self._download_avatar(author, directory)
             self._download_items([detail], directory)
-        finally:
-            # 下载记录已经写好；无论下载过程是否抛异常，都不能让下一段任务
-            # 或异常收尾误更新这位主播的主页统计。
-            self.last_author_record = None
+        except Exception as exc:  # noqa: BLE001 - 建目录/下载任何一步都可能抛
+            # 任务历史已经开了头，异常时不能就这么往上抛，否则这条 task_run
+            # 永远停在 running。先落 failed 再原样抛出，TaskRunner 也会带 ok=false。
+            self._abort_task_run(f"单条作品下载失败：{exc}")
+            raise
+        # 单条作品不是主页采集：清掉临时档案引用后再提交统计（此时 record 为
+        # None，_commit_author_stats 是空操作，不会用单条的数字覆盖主页统计）。
+        self.last_author_record = None
         self._commit_author_stats()
         self._finish(summarize, MODE_LABELS["single"])
         return self.stats
@@ -368,8 +372,12 @@ class DownloadService(
         self.author_display_name = display
         directory = self._directory("collection", display, album)
         self._begin_task_run("collection", target, f"{display} · {album}")
-        self._download_avatar(author, directory)
-        self._download_from_api(mix_id, directory)
+        try:
+            self._download_avatar(author, directory)
+            self._download_from_api(mix_id, directory)
+        except Exception as exc:  # noqa: BLE001 - 建目录以外的下载步骤抛异常
+            self._abort_task_run(f"合集下载失败：{exc}")
+            raise
         self._commit_author_stats()
         self._finish(summarize, f"合集 {album}")
         return self.stats

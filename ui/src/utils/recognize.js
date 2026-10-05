@@ -41,6 +41,9 @@ const BARE_RE = new RegExp(
   `(?:^|[^A-Za-z0-9.\\-])((?:www\\.)?(?:v\\.)?douyin\\.com/[${URL_BODY}]*)`,
   "g"
 );
+// Markdown 链接 `[标题](https://...)`：只取括号里的目标地址，整段从普通正文里
+// 遮掉。否则 `]`、`(`、`)` 都在 URL 合法字符集里，会把 `](https://...` 吞进来。
+const MD_LINK_RE = /\[[^\]]*\]\((https?:\/\/[^)\s]+)\)/g;
 const TAIL_PUNCT = ".,;:!?'\"、。，；：！？）)】]}";
 
 export function cleanUrl(raw) {
@@ -50,18 +53,50 @@ export function cleanUrl(raw) {
   return url;
 }
 
+/** 把若干 [start, end) 区间替换成等长空格：遮罩后索引与原文一一对应。 */
+function maskSpans(source, spans) {
+  if (!spans.length) return source;
+  const chars = source.split("");
+  for (const [start, end] of spans) {
+    for (let i = start; i < end; i += 1) chars[i] = " ";
+  }
+  return chars.join("");
+}
+
 export function extractUrls(text) {
   const source = String(text || "");
   if (!source) return [];
-  const found = source.match(SCHEME_RE) || [];
-  const stripped = source.replace(SCHEME_RE, " ");
-  for (const match of stripped.matchAll(BARE_RE)) {
-    if (match[1]) found.push(match[1]);
+
+  // 三种形式各扫一遍，但按命中位置统一排序后再去重 —— 先收 scheme 会把后面的
+  // 纯链接排到前面的 Markdown 链接之前，与内核 extract_urls 的顺序对不上。
+  const mdMatches = [...source.matchAll(MD_LINK_RE)];
+  const masked = maskSpans(
+    source,
+    mdMatches.map((m) => [m.index, m.index + m[0].length])
+  );
+
+  const hits = [];
+  for (const match of masked.matchAll(SCHEME_RE)) {
+    hits.push({ at: match.index, raw: match[0] });
   }
+  for (const match of mdMatches) {
+    // 标题里不允许出现 `]`，所以 `](` 只会出现在标题与目标地址的交界处
+    hits.push({ at: match.index + match[0].indexOf("](") + 2, raw: match[1] });
+  }
+  const schemeSpans = [...masked.matchAll(SCHEME_RE)]
+    .map((m) => [m.index, m.index + m[0].length]);
+  const stripped = maskSpans(masked, schemeSpans);
+  for (const match of stripped.matchAll(BARE_RE)) {
+    if (!match[1]) continue;
+    // BARE_RE 的 group 0 多带一个边界字符，位置要按长度差回推
+    hits.push({ at: match.index + (match[0].length - match[1].length), raw: match[1] });
+  }
+  hits.sort((a, b) => a.at - b.at);
+
   const result = [];
   const seen = new Set();
-  for (const raw of found) {
-    const url = cleanUrl(raw);
+  for (const hit of hits) {
+    const url = cleanUrl(hit.raw);
     if (!url || seen.has(url)) continue;
     seen.add(url);
     result.push(url);
