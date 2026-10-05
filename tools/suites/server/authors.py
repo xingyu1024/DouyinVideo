@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from urllib.parse import quote
 
 from app.server import ApiApp
 from tools.suites.server.harness import Client
@@ -289,7 +290,7 @@ def scenario_author_paging(client: Client, app: ApiApp, tmp: Path) -> None:
 
 
 def scenario_records_runs(client: Client, app: ApiApp) -> None:
-    """【9】下载记录 / 任务历史：服务端分页、单条删除、清空、Cookie 清空。"""
+    """【9】下载记录 / 任务历史：服务端分页、排序档位、主播筛选、单条删除、清空、Cookie 清空。"""
     section("【9】下载记录与任务历史的分页与删除")
     db = app.db
 
@@ -357,6 +358,56 @@ def scenario_records_runs(client: Client, app: ApiApp) -> None:
     _, unfiltered = client.request("GET", "/api/records?page=1&page_size=3&run_id=0")
     check("run_id=0 等于不过滤", unfiltered["count"] == baseline_records,
           f'接口 {unfiltered["count"]} / 库 {baseline_records}')
+
+    # ---- 排序方向：dir 参数（界面「发布时间/下载时间 × 正序/逆序」四档）
+    _, asc = client.request(
+        "GET", "/api/records?page=1&page_size=3&order=published&dir=asc")
+    check("dir=asc 把发布时间倒过来",
+          [r["aweme_id"] for r in asc.get("rows", [])]
+          == ["PG-REC-6", "PG-REC-5", "PG-REC-4"], str(asc)[:160])
+    check("档位回显给界面（store 是整份替换 data.records 的，不回显就丢选中态）",
+          asc.get("order") == "published" and asc.get("dir") == "asc", str(asc)[:160])
+    _, dirty_dir = client.request(
+        "GET", "/api/records?page=1&page_size=3&order=published&dir="
+               + quote("asc; DROP TABLE download_record"))
+    check("脏方向回落倒序，回显的也是回落后的值",
+          [r["aweme_id"] for r in dirty_dir.get("rows", [])]
+          == [r["aweme_id"] for r in by_pub["rows"]] and dirty_dir.get("dir") == "desc",
+          str(dirty_dir)[:160])
+    check("脏方向没把表搞没", db.download_record_count() == baseline_records,
+          str(db.download_record_count()))
+
+    # ---- 按主播筛选。这批记录的 author_sec_uid 全是空串，走的正是「退化按昵称」
+    #      那条分支 —— 早期建档失败的老数据只有这条路筛得动。
+    named_total = db.download_record_count(author_name="分页测试甲")
+    _, by_author = client.request(
+        "GET", "/api/records?page=1&page_size=10&author_name=" + quote("分页测试甲"))
+    check("按昵称筛出的条数与库一致", by_author["count"] == named_total,
+          f'接口 {by_author["count"]} / 库 {named_total}')
+    check("筛出的行确实都是这位主播",
+          bool(by_author["rows"])
+          and all(r.get("author_name") == "分页测试甲" for r in by_author["rows"]),
+          str(by_author["rows"])[:160])
+    check("筛选条件回显", by_author.get("author_name") == "分页测试甲",
+          str(by_author)[:160])
+    _, no_author = client.request(
+        "GET", "/api/records?page=1&page_size=3&author_name=nobody")
+    check("筛一个不存在的主播得到空表而不是报错",
+          no_author["count"] == 0 and no_author["rows"] == [] and no_author["pages"] == 1,
+          str(no_author)[:160])
+
+    # ---- 两个维度叠加：从任务历史跳进来之后再按主播收窄
+    _, both = client.request(
+        "GET", f"/api/records?page=1&page_size=10&run_id={run_a}&author_name="
+               + quote("分页测试甲"))
+    check("任务 + 主播叠加生效", both["count"] == 5, str(both)[:160])
+
+    # ---- 下拉选项接口
+    _, filters = client.request("GET", "/api/records/filters")
+    options = {o["name"]: o["count"] for o in filters.get("authors", [])}
+    check("选项接口给出主播与条数", options.get("分页测试甲") == named_total,
+          str(options)[:160])
+    check("选项里没有空昵称项", bool(options) and all(options), str(options)[:160])
 
     # ---- 服务端分页：runs
     _, runs_page = client.request("GET", "/api/runs?page=1&page_size=2")

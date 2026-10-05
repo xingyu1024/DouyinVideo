@@ -394,13 +394,18 @@ class ApiApp:
     def records_payload(self, limit: int = 200,
                         task_run_id: Optional[int] = None,
                         page: int = 1, page_size: int = 0,
-                        order: str = "downloaded") -> Dict[str, Any]:
+                        order: str = "downloaded", direction: str = "desc",
+                        author_uid: str = "", author_name: str = "") -> Dict[str, Any]:
         """下载记录：哪个作品、下到了哪、多大。
 
         分页在 SQL 里做（`download_record` 是全局去重表，只会越来越长）；
         `page_size` 为 0 时退回原来的「取最近 limit 条」旧行为，老调用点不受影响。
-        `order` 是排序档位（见 `ConfigDB.RECORD_SORTS`）：作品记录页按发布时间倒序，
-        主页「最近下载」按下载时间倒序，脏值一律回落到下载时间。
+        `order` / `direction` 是排序档位（白名单见 `ConfigDB.RECORD_SORT_FIELDS`）：
+        作品记录页按发布时间倒序，主页「最近下载」按下载时间倒序，脏值一律回落。
+        `author_uid` / `author_name` 是「按主播筛选」，与 task_run_id 可以同时生效。
+
+        分页时把生效中的筛选与排序**回显**出去：界面 store 是整份替换
+        `data.records = result` 的，不回显就等于每翻一次页把用户选的档位清掉。
 
         每行额外给出 `file_exists`：文件还在不在磁盘上。界面据此决定要不要发
         `/api/media` 请求——文件不在了还照发，只会在控制台留一句 404。
@@ -413,26 +418,43 @@ class ApiApp:
                 item["file_exists"] = _record_file_exists(item, roots)
             return chunk
 
+        filters = {"task_run_id": task_run_id, "author_uid": author_uid,
+                   "author_name": author_name}
+        echo = {
+            "run_id": task_run_id or 0,
+            "author_uid": author_uid or "",
+            "author_name": author_name or "",
+            "order": order if order in self.db.RECORD_SORT_FIELDS else "downloaded",
+            "dir": direction if (direction or "").lower() in self.db.RECORD_SORT_DIRS else "desc",
+        }
+
         if not page_size:
             rows = [_as_row(r) for r in
-                    self.db.get_download_records(limit=limit, task_run_id=task_run_id,
-                                                 order=order)]
+                    self.db.get_download_records(limit=limit, order=order,
+                                                 direction=direction, **filters)]
             return {"rows": rows_of(rows),
-                    "count": self.db.download_record_count(task_run_id)}
+                    "count": self.db.download_record_count(**filters), **echo}
 
         page = max(1, int(page or 1))
         page_size = max(1, min(int(page_size), 500))
-        total = self.db.download_record_count(task_run_id)
+        total = self.db.download_record_count(**filters)
         pages = max(1, (total + page_size - 1) // page_size)
         page = min(page, pages)
         rows = rows_of([_as_row(r) for r in self.db.get_download_records(
-            limit=page_size, task_run_id=task_run_id, offset=(page - 1) * page_size,
-            order=order)])
+            limit=page_size, offset=(page - 1) * page_size,
+            order=order, direction=direction, **filters)])
         return {
             "rows": rows, "count": total, "total": total,
-            "page": page, "pages": pages, "page_size": page_size,
-            "run_id": task_run_id or 0,
+            "page": page, "pages": pages, "page_size": page_size, **echo,
         }
+
+    def record_filters_payload(self) -> Dict[str, Any]:
+        """作品记录页「按主播筛选」下拉的选项。
+
+        单独一条接口，不并进 records_payload：选项只在进页面和记录变动后才需要，
+        跟着每次翻页重算等于白扫一遍 GROUP BY。
+        """
+        return {"authors": self.db.list_record_authors()}
 
     def runs_payload(self, limit: int = 50, page: int = 1,
                      page_size: int = 0) -> Dict[str, Any]:

@@ -268,7 +268,13 @@ class ApiHandler(BaseHTTPRequestHandler):
                     page=self._query_int("page", 1),
                     page_size=self._query_int("page_size", 0),
                     order=self._query_text("order", "downloaded"),
+                    direction=self._query_text("dir", "desc"),
+                    author_uid=self._query_text("author_uid", ""),
+                    author_name=self._query_text("author_name", ""),
                 ))
+            # 「按主播筛选」下拉的选项。放在 /api/records 旁边免得被当成子资源找不着
+            if path == "/api/records/filters":
+                return self._json(self.app.record_filters_payload())
             if path == "/api/runs":
                 return self._json(self.app.runs_payload(
                     self._query_int("limit", 50),

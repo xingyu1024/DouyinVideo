@@ -19,7 +19,13 @@ export const data = reactive({
     status: "all", keyword: "", sort: "default", counts: {},
   },
   /** 下载记录 / 任务历史：都是服务端分页（page 从 1 起），默认每页 10 条 */
-  records: { rows: [], count: 0, page: 1, pages: 1, page_size: 10, run_id: 0 },
+  records: {
+    rows: [], count: 0, page: 1, pages: 1, page_size: 10, run_id: 0,
+    // 筛选与排序档位。后端会原样回显，翻页后选中态不会丢
+    author_uid: "", author_name: "", order: "published", dir: "desc",
+  },
+  /** 「按主播筛选」下拉的选项（含每人条数）。单独取数，不跟着翻页重算 */
+  recordAuthors: [],
   /** 主页「最近下载」预览：独立取数，不许污染 records 的分页状态
    *（曾经共用一个 store，主页拿 3 条把下载记录页的每页条数也改成了 3）。 */
   recent: { rows: [], count: 0 },
@@ -45,6 +51,20 @@ export const AUTHOR_SORTS = [
   { value: "nickname", label: "昵称" },
 ];
 
+/**
+ * 作品记录页的排序档位：字段 × 方向摊平成一个下拉（四项），
+ * 比「字段下拉 + 方向切换」两个控件省地方，表头本来就挤。
+ *
+ * value 用 `字段:方向` 复合串，与后端 RECORD_SORT_FIELDS / RECORD_SORT_DIRS
+ * 两份白名单一一对应；拆开在 refreshRecords 里做，脏值后端会回落。
+ */
+export const RECORD_SORTS = [
+  { value: "published:desc", label: "发布时间 · 新到旧" },
+  { value: "published:asc", label: "发布时间 · 旧到新" },
+  { value: "downloaded:desc", label: "下载时间 · 新到旧" },
+  { value: "downloaded:asc", label: "下载时间 · 旧到新" },
+];
+
 // ---------------------------------------------------------------- 读取
 
 /**
@@ -54,7 +74,7 @@ export const AUTHOR_SORTS = [
  * 覆盖回旧关键词的；快速翻页同理（页码连点时尤其明显）。每个资源一个自增号，
  * 响应回来时对不上就丢弃 —— 只丢状态写入，返回值照旧给调用方。
  */
-const requestSeq = { authors: 0, records: 0, runs: 0, recent: 0 };
+const requestSeq = { authors: 0, records: 0, runs: 0, recent: 0, recordFilters: 0 };
 
 function nextSeq(name) {
   requestSeq[name] += 1;
@@ -108,28 +128,60 @@ export async function refreshAuthors(patch = {}) {
 
 /**
  * 下载记录：服务端分页。
- * patch 里传 page/page_size/run_id，不传就沿用当前值（翻页时不用每次都带全参数）。
+ * patch 里传 page/page_size/run_id/author_uid/author_name，不传就沿用当前值
+ * （翻页时不用每次都带全参数）。
+ *
+ * 排序走 patch.sort 这个**复合值**（`字段:方向`，取自 RECORD_SORTS）：
+ * 拆开是 store 的事，视图只管把下拉框的 value 原样递进来，不必知道
+ * 后端是 order + dir 两个参数。
  */
 export async function refreshRecords(patch = {}) {
+  const { sort, ...rest } = patch;
   const query = Object.assign(
     {
       page: data.records.page,
       page_size: data.records.page_size,
       run_id: data.records.run_id,
+      author_uid: data.records.author_uid,
+      author_name: data.records.author_name,
+      order: data.records.order,
+      dir: data.records.dir,
     },
-    patch
+    rest
   );
+  if (sort) {
+    const [field, way] = String(sort).split(":");
+    query.order = field;
+    query.dir = way;
+  }
   const params = new URLSearchParams({
     page: String(query.page),
     page_size: String(query.page_size),
     run_id: String(query.run_id || 0),
-    // 作品记录页按发布时间倒序（这一列是表的默认排序依据，翻页要保持稳定）
-    order: "published",
+    author_uid: query.author_uid || "",
+    author_name: query.author_name || "",
+    // 作品记录页默认按发布时间倒序；脏值由后端白名单回落
+    order: query.order || "published",
+    dir: query.dir || "desc",
   });
   const seq = nextSeq("records");
   const result = await get(`/api/records?${params.toString()}`);
   if (isStale("records", seq)) return result;
   if (result.rows) data.records = result;
+  return result;
+}
+
+/**
+ * 「按主播筛选」下拉的选项（每位主播 + 条数）。
+ *
+ * 独立于 refreshRecords：选项只在进页面、以及删/清空记录之后才需要重算，
+ * 跟着每次翻页拉一遍等于白跑一次 GROUP BY。
+ */
+export async function refreshRecordFilters() {
+  const seq = nextSeq("recordFilters");
+  const result = await get("/api/records/filters");
+  if (isStale("recordFilters", seq)) return result;
+  if (Array.isArray(result.authors)) data.recordAuthors = result.authors;
   return result;
 }
 
@@ -257,7 +309,9 @@ export async function clearRecords() {
   const result = await post("/api/records/clear");
   if (result.ok) {
     notify(true, `已清空 ${result.removed} 条下载记录`, "下次任务会重新下载这些作品");
-    await refreshRecords({ page: 1, run_id: 0 });
+    // 主播筛选一并清掉：记录全没了，还留着选中项只会让下次进来对着一张空表
+    await refreshRecords({ page: 1, run_id: 0, author_uid: "", author_name: "" });
+    await refreshRecordFilters();
   } else {
     notify(false, "清空失败", result.error || "");
   }
@@ -270,8 +324,11 @@ export async function clearRecords() {
  */
 export async function deleteRecord(id) {
   const result = await del(`/api/records/${id}`);
-  if (result.ok) await refreshRecords();
-  else notify(false, "删除失败", result.error || "");
+  if (result.ok) {
+    await Promise.all([refreshRecords(), refreshRecordFilters()]);
+  } else {
+    notify(false, "删除失败", result.error || "");
+  }
   return result;
 }
 

@@ -26,6 +26,8 @@ import {
   fmt,
   notify,
   openPath,
+  RECORD_SORTS,
+  refreshRecordFilters,
   refreshRecords,
   refreshRuns,
 } from "../api";
@@ -132,6 +134,56 @@ function clearRunFilter() {
 }
 
 const filtered = computed(() => Boolean(data.records.run_id));
+
+/* —— 按主播筛选 ——
+   下拉的 value 要同时扛住两种主播：有 sec_uid 的（稳定键，改过名也认得出）
+   和早期建档失败那批只有昵称的。两者用前缀区分，免得一个真 sec_uid 恰好
+   等于某个昵称时选错人。解析结果直接对上后端 _record_filters 的两条分支。 */
+function encodeAuthor(item) {
+  return item.sec_uid ? `u:${item.sec_uid}` : `n:${item.name}`;
+}
+
+function decodeAuthor(value) {
+  if (!value) return { author_uid: "", author_name: "" };
+  const body = String(value).slice(2);
+  return String(value).startsWith("u:")
+    ? { author_uid: body, author_name: "" }
+    : { author_uid: "", author_name: body };
+}
+
+const authorOptions = computed(() => [
+  { label: "全部主播", value: "" },
+  ...data.recordAuthors.map((item) => ({
+    label: `${item.name}（${item.count}）`,
+    value: encodeAuthor(item),
+  })),
+]);
+
+/* 选中态从 store 里回显的那两个字段推回来 —— refreshRecords 是整份替换
+   data.records 的，本地另存一份选中值会在翻页后被冲掉。 */
+const authorValue = computed(() => {
+  if (data.records.author_uid) return `u:${data.records.author_uid}`;
+  if (data.records.author_name) return `n:${data.records.author_name}`;
+  return "";
+});
+
+const authorFiltered = computed(() => Boolean(authorValue.value));
+
+const sortValue = computed(
+  () => `${data.records.order || "published"}:${data.records.dir || "desc"}`
+);
+
+async function onAuthorFilter(value) {
+  await refreshRecords({ page: 1, ...decodeAuthor(value) });
+}
+
+async function onSortChange(value) {
+  await refreshRecords({ page: 1, sort: value });
+}
+
+function clearAuthorFilter() {
+  refreshRecords({ page: 1, author_uid: "", author_name: "" });
+}
 
 async function onRecordsPage(page) {
   await refreshRecords({ page });
@@ -299,6 +351,8 @@ const RECORD_TABLE_X = minTableWidth(recordColumns);
 onMounted(() => {
   refreshRuns({ page: 1 });
   refreshRecords({ page: 1 });
+  // 主播下拉的选项跟翻页无关，进页面取一次就够（删/清空后 store 会自己再取）
+  refreshRecordFilters();
 });
 </script>
 
@@ -361,10 +415,29 @@ onMounted(() => {
       </n-tab-pane>
 
       <n-tab-pane name="records" :tab="`作品记录（${data.records.count}）`">
-        <div v-if="filtered" class="filter-bar" data-test="run-filter">
-          <AppIcon name="filter" :size="14" />
-          <span class="clip">只看任务 #{{ data.records.run_id }} 下的作品</span>
-          <n-button quaternary size="tiny" @click="clearRunFilter">显示全部</n-button>
+        <!-- 筛选条与两个下拉同一行：任务筛选是「从历史跳进来」留下的，
+             主播/排序是常驻控件。竖着堆两行会把本就吃紧的表格高度再削掉一截。 -->
+        <div class="record-ops">
+          <div v-if="filtered" class="filter-bar" data-test="run-filter">
+            <AppIcon name="filter" :size="14" />
+            <span class="clip">只看任务 #{{ data.records.run_id }} 下的作品</span>
+            <n-button quaternary size="tiny" @click="clearRunFilter">显示全部</n-button>
+          </div>
+          <span v-else></span>
+
+          <div class="ops-selects">
+            <n-select
+              :value="authorValue" size="small" filterable clearable
+              style="width: 176px" :options="authorOptions"
+              placeholder="按主播筛选" data-test="record-author"
+              @update:value="onAuthorFilter"
+            />
+            <n-select
+              :value="sortValue" size="small" style="width: 152px"
+              :options="RECORD_SORTS" data-test="record-sort"
+              @update:value="onSortChange"
+            />
+          </div>
         </div>
 
         <div class="table-card">
@@ -456,6 +529,22 @@ onMounted(() => {
   min-height: 0;
   gap: var(--sp-sm);
 }
+/* 作品记录页的控件行：左边是「从任务历史跳进来」的筛选条，右边是常驻的两个下拉 */
+.record-ops {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-sm);
+  flex: none;
+}
+.ops-selects {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-sm);
+  /* 没有筛选条时左边那个占位 span 是空的，靠这个把下拉顶到右侧 */
+  margin-left: auto;
+}
 .filter-bar {
   display: flex;
   flex-wrap: wrap;
@@ -514,12 +603,14 @@ onMounted(() => {
     padding: var(--sp-md) var(--sp-md) var(--sp-lg);
   }
   .head,
-  .table-foot {
+  .table-foot,
+  .record-ops {
     align-items: flex-start;
     flex-direction: column;
   }
   /* 堆叠后不再往右顶，否则一组按钮会孤零零贴着右边缘 */
-  .foot-ops {
+  .foot-ops,
+  .ops-selects {
     margin-left: 0;
     flex-wrap: wrap;
   }

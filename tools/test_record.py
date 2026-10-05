@@ -16,6 +16,9 @@
 4. **类型白名单**。下载任务的 kind（`core.domain.DOWNLOAD_KINDS`）与记录的
    media_type（`core.storage.RECORD_MEDIA_TYPES`）是两张相关的表，写库时
    不在白名单里要报错，不能静默改写成 video（见 [9]）。
+5. **筛选与排序**。作品记录页要能按主播筛、按「发布时间/下载时间 × 正序/倒序」
+   四档排。两个维度都得走白名单（界面传来的键绝不进 SQL 拼接），且主播筛选
+   要能与任务维度叠加（见 [10]）。
 
 写操作都在临时库与临时目录里，不碰真实数据。
 """
@@ -411,6 +414,121 @@ def scenario_kind_whitelist() -> None:
             db.close()
 
 
+def scenario_record_filters() -> None:
+    """[10] 作品记录页的排序四档与「按主播筛选」。
+
+    三件事要守住：
+
+    1. 排序是「字段 × 方向」共四档，方向也走白名单 —— 脏值回落，不进 SQL。
+    2. 主播筛选能与任务维度**叠加**：界面从任务历史跳进来之后再按主播收窄，
+       是这次特意支持的路径，不能被写成互斥分支。
+    3. 主播键优先 sec_uid，但早期建档失败那批老数据它是空串，只能退化按昵称。
+       两条路必须分开走：uid 为空时若还写成 `author_sec_uid = '' OR …`，
+       这一项会把库里**所有**老数据一锅端，而不是只挑出这位主播的。
+    """
+    section("[10] 作品记录：排序四档 + 按主播筛选")
+    with tempfile.TemporaryDirectory() as raw:
+        db = ConfigDB(Path(raw) / "c.db")
+        db.init_schema()
+        try:
+            run_a = db.start_task_run("home", URL, "任务A")
+            run_b = db.start_task_run("home", URL, "任务B")
+
+            # 甲/乙 有 sec_uid；丙/丁 是「建档失败」那批老数据，uid 为空串。
+            # 丙丁必须同时在场：只测一个人的话，"空 uid 一锅端" 这个 bug 看不出来。
+            rows = [
+                ("F-1", run_a, "UID_X", "甲", "2024-03-01 10:00:00"),
+                ("F-2", run_a, "UID_X", "甲", "2024-01-01 10:00:00"),
+                ("F-3", run_a, "UID_Y", "乙", "2024-05-01 10:00:00"),
+                ("F-4", run_b, "", "丙", "2024-02-01 10:00:00"),
+                ("F-5", run_b, "", "丁", "2024-04-01 10:00:00"),
+                # 没有作者信息的记录（单条作品下载没带作者）：不进下拉选项，
+                # 但仍然算在总数里，也仍然参与排序。
+                ("F-6", run_b, "", "", ""),
+            ]
+            for aweme_id, run, uid, name, published in rows:
+                db.add_download_record(aweme_id=aweme_id, task_run_id=run,
+                                       author_sec_uid=uid, author_name=name,
+                                       published_at=published,
+                                       file_path=f"video/x/{aweme_id}.mp4")
+
+            ids = lambda **kw: [r["aweme_id"] for r in db.get_download_records(**kw)]  # noqa: E731
+
+            # 插入顺序即 id 顺序，downloaded_at 同秒时靠 id 兜底 —— 两个方向都可预期
+            check("发布时间 · 新到旧",
+                  ids(order="published", direction="desc")
+                  == ["F-3", "F-5", "F-1", "F-4", "F-2", "F-6"],
+                  str(ids(order="published", direction="desc")))
+            check("发布时间 · 旧到新（空值沉到最前）",
+                  ids(order="published", direction="asc")
+                  == ["F-6", "F-2", "F-4", "F-1", "F-5", "F-3"],
+                  str(ids(order="published", direction="asc")))
+            check("下载时间 · 新到旧",
+                  ids(order="downloaded", direction="desc")
+                  == ["F-6", "F-5", "F-4", "F-3", "F-2", "F-1"],
+                  str(ids(order="downloaded", direction="desc")))
+            check("下载时间 · 旧到新",
+                  ids(order="downloaded", direction="asc")
+                  == ["F-1", "F-2", "F-3", "F-4", "F-5", "F-6"],
+                  str(ids(order="downloaded", direction="asc")))
+
+            check("脏方向回落到倒序（不进 SQL）",
+                  ids(order="published", direction="asc; DROP TABLE download_record")
+                  == ids(order="published", direction="desc"))
+            check("脏字段回落到下载时间",
+                  ids(order="1=1; --", direction="asc") == ids(order="downloaded", direction="asc"))
+            check("表还在", db.download_record_count() == 6, str(db.download_record_count()))
+
+            # —— 按主播筛选 ——
+            # 显式带上排序档位：默认档是「下载时间倒序」，不写清楚的话这条断言
+            # 读起来像在测顺序，其实要测的是筛没筛对。
+            by_uid = ids(author_uid="UID_X", order="published", direction="desc")
+            check("按 sec_uid 筛", by_uid == ["F-1", "F-2"], str(by_uid))
+            only_bing = ids(author_name="丙")
+            check("sec_uid 为空时退化按昵称筛", only_bing == ["F-4"], str(only_bing))
+            check("空 uid 不会把别的老数据一锅端", "F-5" not in only_bing and "F-6" not in only_bing,
+                  str(only_bing))
+
+            # —— 两个维度叠加 ——
+            check("任务 + 主播同时生效",
+                  ids(task_run_id=run_a, author_uid="UID_Y") == ["F-3"],
+                  str(ids(task_run_id=run_a, author_uid="UID_Y")))
+            check("叠加后没交集就是空",
+                  ids(task_run_id=run_b, author_uid="UID_X") == [],
+                  str(ids(task_run_id=run_b, author_uid="UID_X")))
+
+            # —— 计数必须和行数同一套条件，否则界面算出来的页数是错的 ——
+            for label, kw in [("全表", {}), ("按主播", {"author_uid": "UID_X"}),
+                              ("按昵称", {"author_name": "丙"}),
+                              ("按任务", {"task_run_id": run_b}),
+                              ("任务+主播", {"task_run_id": run_a, "author_uid": "UID_X"})]:
+                count = db.download_record_count(**kw)
+                got = db.get_download_records(limit=100, **kw)
+                check(f"计数与行数一致（{label}）", count == len(got), f"{count} vs {len(got)}")
+
+            # —— 筛选下翻页 ——
+            page1 = db.get_download_records(limit=1, offset=0, author_uid="UID_X",
+                                            order="published", direction="desc")
+            page2 = db.get_download_records(limit=1, offset=1, author_uid="UID_X",
+                                            order="published", direction="desc")
+            check("筛选后翻页不串行",
+                  [r["aweme_id"] for r in page1 + page2] == ["F-1", "F-2"],
+                  str([r["aweme_id"] for r in page1 + page2]))
+
+            # —— 下拉选项 ——
+            options = db.list_record_authors()
+            got = {(o["sec_uid"], o["name"]): o["count"] for o in options}
+            check("下拉选项按 (uid, 昵称) 归并且带条数",
+                  got == {("UID_X", "甲"): 2, ("UID_Y", "乙"): 1,
+                          ("", "丙"): 1, ("", "丁"): 1},
+                  str(got))
+            check("没有昵称的记录不进选项",
+                  all(o["name"] for o in options), str(options))
+            check("条数多的排前面", options[0]["name"] == "甲", str(options))
+        finally:
+            db.close()
+
+
 if __name__ == "__main__":
     print("=" * 62)
     print("下载记录与任务历史测试（P2 数据层，写操作都在临时库）")
@@ -424,5 +542,6 @@ if __name__ == "__main__":
     scenario_record_reads()
     scenario_publish_time()
     scenario_kind_whitelist()
+    scenario_record_filters()
 
     finish()

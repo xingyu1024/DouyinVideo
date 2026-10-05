@@ -178,52 +178,111 @@ class RecordsMixin:
             found.update(r["aweme_id"] for r in rows)
         return found
 
-    # 排序档位，规则同 AUTHOR_SORTS：值直接是 ORDER BY 片段，只认这张表里的键。
-    # published 给作品记录页（按发布时间倒序，还没补上发布时间的老记录自然沉底）；
+    # 排序的字段与方向各走一份白名单，能进 SQL 的只有这里列出的值 ——
+    # 界面传来的键绝不参与拼接，脏值一律回落默认档（tools/test_record.py [8]
+    # 有一条就是拿 "id; DROP TABLE download_record" 试的）。
+    # published 给作品记录页（还没补上发布时间的老记录自然沉底）；
     # downloaded 给主页「最近下载」——那一栏说的就是刚下下来的东西。
-    RECORD_SORTS: Dict[str, str] = {
-        "published": "published_at DESC, id DESC",
-        "downloaded": "downloaded_at DESC, id DESC",
+    RECORD_SORT_FIELDS: Dict[str, str] = {
+        "published": "published_at",
+        "downloaded": "downloaded_at",
     }
+    RECORD_SORT_DIRS: Dict[str, str] = {"asc": "ASC", "desc": "DESC"}
+
+    @classmethod
+    def _record_order_by(cls, order: str = "downloaded",
+                         direction: str = "desc") -> str:
+        """拼 ORDER BY 片段。id 跟着同方向兜底，同一秒的两条才有稳定次序。"""
+        field = cls.RECORD_SORT_FIELDS.get(order or "") or cls.RECORD_SORT_FIELDS["downloaded"]
+        way = cls.RECORD_SORT_DIRS.get((direction or "").lower()) or "DESC"
+        return f"{field} {way}, id {way}"
+
+    @staticmethod
+    def _record_filters(task_run_id: Optional[int] = None,
+                        author_uid: str = "",
+                        author_name: str = "") -> tuple:
+        """拼 WHERE 片段与绑定参数：这里只出列名，值全走 ? 绑定。
+
+        主播维度以 sec_uid 为准（昵称改过也算同一个人）。但早期建档失败那批
+        老数据的 author_sec_uid 是空串，只能退化成按昵称认 —— 两条路必须**分开**
+        写：uid 为空时若还写成 `author_sec_uid = '' OR …`，这一项会把库里所有
+        老数据一锅端，而不是只挑出这位主播的。
+        """
+        clauses: List[str] = []
+        args: List[Any] = []
+        if task_run_id:
+            clauses.append("task_run_id = ?")
+            args.append(int(task_run_id))
+        if author_uid:
+            clauses.append("author_sec_uid = ?")
+            args.append(author_uid)
+        elif author_name:
+            clauses.append("(author_sec_uid = '' AND author_name = ?)")
+            args.append(author_name)
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        return where, tuple(args)
 
     def get_download_records(self, limit: int = 200,
                              aweme_id: str = "",
                              task_run_id: Optional[int] = None,
                              offset: int = 0,
-                             order: str = "downloaded") -> List[Dict[str, Any]]:
-        """下载记录。task_run_id 是给界面「从任务历史跳到该次明细」用的。
+                             order: str = "downloaded",
+                             direction: str = "desc",
+                             author_uid: str = "",
+                             author_name: str = "") -> List[Dict[str, Any]]:
+        """下载记录。task_run_id 是给界面「从任务历史跳到该次明细」用的，
+        author_uid / author_name 是作品记录页「按主播筛选」用的 —— 两者可以同时
+        生效（跳进某次任务后再按主播收窄）。
 
         offset 是界面分页翻页用的：只取当页那几行，别把几百上千条一次拉进内存。
         """
         tail = " LIMIT ? OFFSET ?" if offset else " LIMIT ?"
-        sort_sql = self.RECORD_SORTS.get(order) or self.RECORD_SORTS["downloaded"]
+        # 按作品 ID 查是内部去重/回查的口径，只认「刚下下来的」序，不跟界面档位走。
         if aweme_id:
             args: tuple = (aweme_id, limit, offset) if offset else (aweme_id, limit)
             rows = self.conn.execute(
                 "SELECT * FROM download_record WHERE aweme_id = ? "
                 "ORDER BY downloaded_at DESC" + tail, args
             ).fetchall()
-        elif task_run_id:
-            args = (int(task_run_id), limit, offset) if offset else (int(task_run_id), limit)
-            rows = self.conn.execute(
-                f"SELECT * FROM download_record WHERE task_run_id = ? "
-                f"ORDER BY {sort_sql}" + tail, args
-            ).fetchall()
-        else:
-            args = (limit, offset) if offset else (limit,)
-            rows = self.conn.execute(
-                f"SELECT * FROM download_record ORDER BY {sort_sql}" + tail, args
-            ).fetchall()
+            return [dict(r) for r in rows]
+
+        where, bound = self._record_filters(task_run_id, author_uid, author_name)
+        order_by = self._record_order_by(order, direction)
+        args = bound + ((limit, offset) if offset else (limit,))
+        rows = self.conn.execute(
+            f"SELECT * FROM download_record{where} ORDER BY {order_by}" + tail, args
+        ).fetchall()
         return [dict(r) for r in rows]
 
-    def download_record_count(self, task_run_id: Optional[int] = None) -> int:
-        """记录总数。传 task_run_id 时只数该次任务下的作品，分页才算得准。"""
-        if task_run_id:
-            return self.conn.execute(
-                "SELECT COUNT(*) FROM download_record WHERE task_run_id = ?",
-                (int(task_run_id),)
-            ).fetchone()[0]
-        return self.conn.execute("SELECT COUNT(*) FROM download_record").fetchone()[0]
+    def download_record_count(self, task_run_id: Optional[int] = None,
+                              author_uid: str = "", author_name: str = "") -> int:
+        """记录总数。过滤条件必须和 get_download_records 是同一套，
+        否则界面按它算出来的页数跟实际能翻到的行数对不上。"""
+        where, args = self._record_filters(task_run_id, author_uid, author_name)
+        return self.conn.execute(
+            f"SELECT COUNT(*) FROM download_record{where}", args
+        ).fetchone()[0]
+
+    def list_record_authors(self) -> List[Dict[str, Any]]:
+        """作品记录里出现过的主播，给界面「按主播筛选」下拉当选项。
+
+        按 (sec_uid, 昵称) 一起归并，**不**只按 sec_uid：同一个人改过名会分成两行，
+        这是故意的 —— 筛选项得跟表里显示的那个名字对得上，否则选了「新昵称」
+        却筛出一批显示旧昵称的行，看着像筛错了。sec_uid 为空的老数据各自按昵称成组，
+        与 _record_filters 的两条分支一一对应，所以下拉里的条数就是筛出来的行数。
+
+        条数多的排前面，同条数按昵称排，免得每次打开顺序都在跳。
+        没有昵称的记录（单条作品下载没带作者信息）不进选项：空白项没法选。
+        """
+        rows = self.conn.execute(
+            "SELECT author_sec_uid, author_name, COUNT(*) AS n FROM download_record "
+            "WHERE author_name <> '' "
+            "GROUP BY author_sec_uid, author_name "
+            "ORDER BY n DESC, author_name COLLATE NOCASE"
+        ).fetchall()
+        return [{"sec_uid": r["author_sec_uid"] or "",
+                 "name": r["author_name"] or "",
+                 "count": int(r["n"])} for r in rows]
 
     def delete_download_record(self, record_id: int) -> bool:
         """删一条下载记录。只删记录，磁盘文件一律不动（界面提示也是这么写的）。"""
