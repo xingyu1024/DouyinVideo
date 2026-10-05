@@ -50,7 +50,7 @@ const {
   resolveDataRoot,
 } = require("./data-root");
 const { buildPlan } = require("./kernel-launch");
-const { decideMode, updateSourcePresent, attachUpdater, FEED_ENV } = require("./updater");
+const { decideMode, updateSourcePresent, attachUpdater, describeUpdateError, FEED_ENV } = require("./updater");
 const { isolateWindowsCwd } = require("./runtime-cwd");
 
 // 必须在创建任何 BrowserWindow 之前改；Chromium 按 CWD 决定拼写目录位置。
@@ -663,9 +663,13 @@ function registerIpc(win) {
     } catch (error) {
       // checkForUpdates() 自身 reject 时通常不会再有 error 事件；
       // 正常 resolve 不能当作成功，终态只认事件或 30 秒超时。
+      // 原文只进日志，界面上给分类后的那句（electron-updater 会喷整段响应头）。
+      const raw = error?.message ? String(error.message) : String(error);
+      log("更新检查失败：", raw);
+      kernelNote(`更新检查失败：${raw}`, "warn");
       recordUpdaterEvent({
         state: "error",
-        message: error?.message ? String(error.message) : String(error),
+        message: describeUpdateError(raw),
       });
     }
     return pending;

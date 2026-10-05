@@ -19,7 +19,8 @@
  * 源码态与没配 publish 的产物都不会产生任何网络请求。
  *
  * `decideMode()` / `compareVersions()` / `updateSourcePresent()` / `planFor()`
- * 都是纯函数（探测结果当参数注入），分支在 tools/test_updater.py 里逐条可测；
+ * / `describeUpdateError()` 都是纯函数（探测结果当参数注入），分支在
+ * tools/test_updater.py 里逐条可测；
  * 带副作用的只有 attachUpdater()，而它接的是注入进来的 updater / dialog / app，
  * 所以真机上要用的那条事件链路也能拿假对象验。
  */
@@ -132,6 +133,43 @@ function planFor({ mode, currentVersion, latestVersion, hasFeed = false, hint = 
     autoDownload: true,
     why: "安装版自我更新",
   };
+}
+
+/**
+ * 把 electron-updater 的报错归成一句人话。
+ *
+ * 只回固定文案，一个字都不从原文里搬：builder-util-runtime 对**任何** 404 都会
+ * 喷一整段请求行加响应头，还硬编码一句"请检查你的 authentication token"——本
+ * 项目压根不发 token，那句话会把人往错方向带。原文由 say("warn", …) 进统一日志，
+ * 界面上只留这一句。顺序即优先级，从最具体到最兜底。
+ */
+const UPDATE_ERROR_RULES = [
+  // 私有仓库对匿名请求也是 404，跟"仓库公开但没发过 Release"长得一样，两句都提。
+  [/but 404\.|statuscode.{0,4}404|^404\b/i,
+    "未找到更新源（404）：版本仓库可能未公开，或还没有已发布的 Release。"],
+  [/no published versions/i, "更新源还没有已发布的版本。"],
+  [/unable to verify|self[- ]signed|certificate|cert_|ssl_/i,
+    "更新源证书校验失败，请检查系统时间与安全软件。"],
+  [/etimedout|econnreset|enotfound|eai_again|econnrefused|epipe|aborted|timed out|timeout|network|getaddrinfo|offline|proxy/i,
+    "连不上更新源，请检查网络后重试。"],
+  [/parse|missing close tag|unexpected end|invalid or corrupted|yaml|xml/i,
+    "更新源返回的内容无法解析。"],
+  [/max ?redirect/i, "更新源重定向次数过多，检查已中止。"],
+  [/download|sha512|size mismatch|checksum|local file error/i,
+    "更新包下载失败，请稍后重试。"],
+  [/cancel/i, "已取消本次下载。"],
+  [/invalid provider configuration|publishconfiguration/i, "更新源配置无效。"],
+];
+
+function describeUpdateError(raw) {
+  const text = raw === null || raw === undefined ? "" : String(raw);
+  for (const [pattern, message] of UPDATE_ERROR_RULES) {
+    if (pattern.test(text)) return message;
+  }
+  // 其它 HTTP 状态（403 限流、5xx）只留状态码这个数字，不留 URL 和响应头。
+  const status = /statuscode:\s*(\d{3})|^\s*(\d{3})\s/i.exec(text);
+  if (status) return `更新源返回错误（HTTP ${status[1] || status[2]}）。`;
+  return "检查更新失败，详情见日志。";
 }
 
 /**
@@ -288,7 +326,7 @@ function attachUpdater({
     // 但必须在日志里留痕，否则"没提示"这件事连排查的人都看不到。
     const message = error && error.message ? error.message : String(error);
     say("warn", "更新检查失败（忽略）：", message);
-    emit({ state: "error", message });
+    emit({ state: "error", message: describeUpdateError(message) });
   });
 
   return updater;
@@ -301,5 +339,6 @@ module.exports = {
   compareVersions,
   updateSourcePresent,
   planFor,
+  describeUpdateError,
   attachUpdater,
 };

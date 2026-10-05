@@ -156,6 +156,66 @@ def _export(name: str):
 
 # ============================================================ 形态判定
 
+# builder-util-runtime 对任何 404 都喷这一大段（实测 1.0.3 安装版检查更新的报错）：
+# 硬编码一句"请检查你的 authentication token"，后面还拖整个响应头。本项目根本没发 token。
+NOT_FOUND_SAMPLE = (
+    '404 Not Found\nmethod: GET url: https://github.com/xingyu1024/DouyinVideo/releases.atom\n\n'
+    'Please double check that your authentication token is correct. Due to security reasons, '
+    'actual status maybe not reported, but 404.\n\n'
+    'Headers: {"cache-control": "no-cache", "content-type": "text/plain; charset=utf-8", '
+    '"server": "github.com", "x-frame-options": "deny"}'
+)
+ETIMEDOUT_SAMPLE = "connect ETIMEDOUT 20.205.243.166:443"
+
+
+def test_describe_update_error():
+    section("【7】describeUpdateError()：报错只给人话，原文留给日志")
+
+    def clean(raw):
+        """分类结果：不许带原文片段，且必须是中文短句。"""
+        text = call("describeUpdateError", raw)
+        for leak in ("Headers", "authentication", "releases.atom", "https://",
+                     "cache-control", "url:", "method:"):
+            check(f"结果不含原文片段 {leak}", leak not in text, text)
+        check("结果是中文", any("\u4e00" <= c <= "\u9fff" for c in text), text)
+        check("结果短到能塞进设置页一行", len(text) <= 60, f"{len(text)}：{text}")
+        return text
+
+    not_found = clean(NOT_FOUND_SAMPLE)
+    check("404 说清是'找不到更新源'，并保留 404 这个数字",
+          "404" in not_found and ("未找到" in not_found or "未公开" in not_found), not_found)
+    check("404 归因指向'仓库未公开或没有 Release'，不是照抄那句 authentication token",
+          "公开" in not_found or "Release" in not_found, not_found)
+
+    no_ver = clean("No published versions on GitHub")
+    check("仓库公开但没发过版本，说的是'还没有已发布的版本'",
+          "发布" in no_ver and "404" not in no_ver, no_ver)
+
+    for raw in (ETIMEDOUT_SAMPLE, "read ECONNRESET", "getaddrinfo ENOTFOUND github.com",
+                "request timed out", "Client request aborted"):
+        net = clean(raw)
+        check(f"网络类（{raw[:20]}）归到'连不上更新源'", "网络" in net or "连不上" in net, net)
+
+    cert = clean("unable to verify the first certificate")
+    check("证书类单独归，别混进网络（话术完全不同）", "证书" in cert, cert)
+
+    parse = clean("Cannot parse latest.yml: missing close tag")
+    check("解析类归到'内容无法解析'", "无法解析" in parse, parse)
+
+    other = clean("HTTP request failed, statusCode: 403, https://github.com/x/y/releases.atom")
+    check("其它 HTTP 状态保留状态码但不带 URL", "403" in other and "https://" not in other, other)
+
+    dl = clean("New version 1.0.4 has 'download_url' but no file")
+    check("下载类归到'下载失败'", "下载" in dl, dl)
+
+    empty = clean("")
+    check("空消息也有兜底话术", "更新" in empty and "日志" in empty, empty)
+    weird = clean("SOMETHING_WEIRD_XYZ 0x80070005 at foo.bar.js:1:1")
+    check("认不出的一律兜底，绝不回显原文",
+          "XYZ" not in weird and "0x80070005" not in weird and "foo.bar" not in weird, weird)
+    check("兜底话术指路日志", "日志" in weird, weird)
+    check("非字符串输入不炸", call("describeUpdateError", None) == empty)
+
 
 def test_decide_mode():
     section("【1】decideMode()：三种形态")
@@ -385,18 +445,34 @@ def test_attach():
               nokv["returned"] == "updater", str(nokv))
 
         err = run({"mode": "installed", "currentVersion": "1.0.0", "resourcesPath": res,
-                   "events": [{"name": "error", "payload": {"message": "ETIMEDOUT"}}]})
-        check("更新报错只写日志、标成忽略",
-              any("忽略" in m and "ETIMEDOUT" in m for m in err["logs"]), str(err["logs"]))
+                   "events": [{"name": "error", "payload": {"message": ETIMEDOUT_SAMPLE}}]})
+        check("更新报错原文照旧写日志、标成忽略",
+              any("忽略" in m and ETIMEDOUT_SAMPLE in m for m in err["logs"]), str(err["logs"]))
         check("更新报错不弹框", err["dialogs"] == [], str(err["dialogs"]))
         check("更新报错要进统一日志且是 warn（静默失败最难查）",
               len(err["notes"]) == 1 and err["notes"][0][1] == "warn", str(err["notes"]))
-        check("更新报错上报 error 状态与错误消息",
-              any(e.get("state") == "error" and "ETIMEDOUT" in e.get("message", "")
+        check("统一日志里留的是原文，不是分类后的话（分类完就查不到现场了）",
+              ETIMEDOUT_SAMPLE in err["notes"][0][0], str(err["notes"]))
+        check("更新报错上报 error 状态",
+              any(e.get("state") == "error" for e in err["events"]),
+              str(err["events"]))
+        check("上报给界面的只有分类后的中文，没有原文",
+              any(e.get("state") == "error" and "网络" in e.get("message", "")
+                  and ETIMEDOUT_SAMPLE not in e.get("message", "")
                   for e in err["events"]),
               str(err["events"]))
         check("报错不算程序故障：updater 还在、没抛出去",
               err["returned"] == "updater", str(err["returned"]))
+
+        dump = run({"mode": "installed", "currentVersion": "1.0.0", "resourcesPath": res,
+                    "events": [{"name": "error", "payload": {"message": NOT_FOUND_SAMPLE}}]})
+        check("404 那一大段只变成一句人话（不带响应头与 URL）",
+              any(e.get("state") == "error" and "Headers" not in e.get("message", "")
+                  and "authentication" not in e.get("message", "")
+                  and "releases.atom" not in e.get("message", "")
+                  and "404" in e.get("message", "")
+                  for e in dump["events"]),
+              str(dump["events"]))
 
         checking = run({"mode": "installed", "currentVersion": "1.0.0", "resourcesPath": res,
                         "events": [{"name": "checking-for-update", "payload": None}]})
@@ -451,6 +527,9 @@ def test_main_wiring():
           "UPDATE_CHECK_DELAY" in MAIN_JS and "setTimeout(" in MAIN_JS)
     check("checkForUpdates 的 promise 失败被吞掉",
           ".catch((error) => log(" in MAIN_JS)
+    check("手动检查的 catch 不再把原文发给界面（原文只进日志，界面收分类后的话）",
+          "message: describeUpdateError(raw)" in MAIN_JS
+          and "message: error?.message ? String(error.message) : String(error)," not in MAIN_JS)
     check("note 走的是内核统一日志", "note: kernelNote" in MAIN_JS)
     check("安装版更新前等待内核退出，避免定时器被 app.quit 截断",
           "prepareQuit: () => stopKernel({ wait: true })" in MAIN_JS
@@ -499,6 +578,7 @@ def main() -> int:
         test_plan_for()
         test_attach()
         test_main_wiring()
+        test_describe_update_error()
     return summary()
 
 
