@@ -51,6 +51,34 @@ export const chrome = {
 };
 
 /**
+ * 科技感光效（Inspira/Aceternity 那一族效果的落地色）。
+ *
+ * 只服务三处：全局背景网格、"正在干活"的元素外圈流光（BorderBeam）、
+ * 光标掠过卡片时的那一点追光（CardSpotlight）。不做满屏霓虹 ——
+ * 光效一旦铺满就等于没有重点。
+ *
+ * 深色是主战场；浅色只留网格、光晕压到几乎看不见：白底上发光只会显得脏，
+ * 而且浅色主题的承诺本来就只有"对比度达标"（决策记录 D96）。
+ */
+export const glow = {
+  dark: {
+    glowBrand: "rgba(254, 44, 85, 0.16)",
+    glowAlt: "rgba(37, 244, 238, 0.10)",
+    // 背景网格线：比 line 再弱两档，只够让眼睛知道"这里有坐标系"
+    gridLine: "rgba(255, 255, 255, 0.035)",
+    beamFrom: "#FE2C55",
+    beamTo: "#25F4EE",
+  },
+  light: {
+    glowBrand: "rgba(254, 44, 85, 0.05)",
+    glowAlt: "rgba(0, 124, 121, 0.04)",
+    gridLine: "rgba(0, 0, 0, 0.045)",
+    beamFrom: "#D81E44",
+    beamTo: "#007C79",
+  },
+};
+
+/**
  * 不随主题变的固定色。和 chrome 同理 —— 它们表达的不是"主题色"，
  * 而是物理/习惯语义，浅色主题下反着来反而错：
  *   scrim  浮层遮罩：语义是"后面被压住了"，浅色下改成浅灰就失去层级
@@ -92,6 +120,7 @@ export const dark = {
   ...semantic.dark,
   ...chrome,
   ...fixed,
+  ...glow.dark,
   successSoft: "rgba(50, 215, 75, 0.12)",
   warningSoft: "rgba(255, 214, 10, 0.12)",
   errorSoft: "rgba(255, 69, 58, 0.12)",
@@ -127,6 +156,7 @@ export const light = {
   ...semantic.light,
   ...chrome,
   ...fixed,
+  ...glow.light,
   successSoft: "rgba(27, 138, 50, 0.14)",
   warningSoft: "rgba(138, 97, 0, 0.14)",
   errorSoft: "rgba(199, 54, 44, 0.12)",

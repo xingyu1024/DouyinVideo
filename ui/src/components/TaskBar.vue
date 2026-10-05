@@ -17,6 +17,7 @@
 import { computed } from "vue";
 import { NButton, NProgress } from "naive-ui";
 import AppIcon from "./AppIcon.vue";
+import BorderBeam from "./inspira/BorderBeam.vue";
 import {
   batchRow, cancelTask, fmt, progressOnly, task, taskbarTall,
 } from "../api";
@@ -70,6 +71,9 @@ const showStep = computed(() => !progressOnly.value);
 
 <template>
   <div class="taskbar" :class="{ tall: taskbarTall }" data-test="taskbar">
+    <!-- 边框流光：任务条是"这台机器正在干活"的唯一常驻证据，一圈慢慢跑的
+         光比任何文案都先被眼睛接到。组件改自 Inspira UI 的 border-beam。 -->
+    <BorderBeam :duration="6" :size="120" :border-width="1" />
     <div class="bars">
       <template v-if="showBatch">
         <AppIcon name="list" :size="13" class="t-mute" />
@@ -119,6 +123,7 @@ const showStep = computed(() => !progressOnly.value);
 
 <style scoped>
 .taskbar {
+  position: relative;
   flex: none;
   height: var(--taskbar-h);
   display: flex;

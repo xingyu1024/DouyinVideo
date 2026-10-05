@@ -18,6 +18,8 @@ import BrowserDock from "../components/BrowserDock.vue";
 import TaskBar from "../components/TaskBar.vue";
 import TaskDetailDrawer from "../components/TaskDetailDrawer.vue";
 import UpdateDialog from "../components/UpdateDialog.vue";
+import AppBackground from "../components/AppBackground.vue";
+import CardSpotlight from "../components/inspira/CardSpotlight.vue";
 import { answerAsk, browser, data, dialogOpen, downloading, hasDesktop, hasNews, loggedIn, openBrowser, popOverlay, pushOverlay, ready, session, task, taskbarHidden, taskbarTall, update } from "../api";
 import { parkBrowserView } from "../utils/browser-view";
 import { avatarChar as pickAvatarChar } from "../utils/format";
@@ -161,9 +163,13 @@ onMounted(() => {
 
 <template>
   <div
-    class="flex h-full flex-col overflow-hidden bg-base text-t1"
+    class="isolate flex h-full flex-col overflow-hidden bg-base text-t1"
     :style="{ '--dock-top': dockTop }"
   >
+    <!-- 全局背景层：网格 + 两团极淡的光。负 z-index 落在外壳底色之上、
+         面板底色之下；isolate 是为了让它别钻到外壳底色下面去。 -->
+    <AppBackground />
+
     <!-- ---------------------------------------------------------- 标题栏 -->
     <header
       class="app-drag flex h-[var(--titlebar-h)] shrink-0 items-center justify-between border-b border-line bg-surface pl-3"
@@ -267,6 +273,8 @@ onMounted(() => {
           :data-view="item.key"
           @click="go(item)"
         >
+          <!-- 光标追光：只在掠过时亮一点，选中态仍走品牌浅底，不抢语义 -->
+          <CardSpotlight />
           <AppIcon :name="item.icon" :size="17" />
           <span class="flex-1 text-left nav-label">{{ item.label }}</span>
           <span v-if="badgeOf(item)" class="nav-badge">{{ badgeOf(item) }}</span>
@@ -291,6 +299,7 @@ onMounted(() => {
                 class="account" :class="{ on: loggedIn }"
                 data-test="account-card" @click="openAccount"
               >
+                <CardSpotlight />
                 <span class="account-avatar">{{ avatarChar }}</span>
                 <span class="account-text">
                   <b class="account-name clip">
@@ -576,6 +585,7 @@ onMounted(() => {
 /* 账号卡：把原来两行「配置库 / 任务历史」的调试式信息换成"我是谁、登没登录"。
    版本号降级进 tooltip —— 它是排查时才看的东西，不该占导航区最显眼的一行。 */
 .account {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 9px;

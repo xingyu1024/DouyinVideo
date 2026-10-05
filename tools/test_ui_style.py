@@ -392,6 +392,32 @@ def guard_electron_bg(tokens: Dict[str, Any]) -> None:
     check("没有绕过 WINDOW_BG 直接写底色的地方", not loose, f"发现 {loose}")
 
 
+def guard_skeleton() -> None:
+    section("【6】科技感骨架（背景层 / 流光 / 追光的接线与护栏）")
+    shell = (SRC / "layouts" / "AppShell.vue").read_text(encoding="utf-8")
+    bg = (SRC / "components" / "AppBackground.vue").read_text(encoding="utf-8")
+    beam = (SRC / "components" / "inspira" / "BorderBeam.vue").read_text(encoding="utf-8")
+    spot = (SRC / "components" / "inspira" / "CardSpotlight.vue").read_text(encoding="utf-8")
+    pat = (SRC / "components" / "inspira" / "PatternBackground.vue").read_text(encoding="utf-8")
+    check("背景层挂在外壳根上，且根节点建了 stacking context（否则负 z-index 会钻到外壳底色下面）",
+          "<AppBackground />" in shell and "isolate" in shell)
+    check("背景层不接点击、落在面板底色之下（z-index 为负）",
+          "pointer-events: none" in bg and "z-index: -1" in bg)
+    check("背景层只吃令牌变量，不自己调色",
+          "var(--glow-brand)" in bg and "var(--glow-alt)" in bg
+          and "var(--grid-line)" in pat)
+
+    for name, text in (("BorderBeam", beam), ("CardSpotlight", spot), ("PatternBackground", pat)):
+        check(f"{name} 是纯 JS 组件（项目没有 tsconfig，Inspira 原件的 TS 必须剥掉）",
+              'lang="ts"' not in text and "<script setup>" in text)
+    check("会自己动的组件都遵守 prefers-reduced-motion",
+          all("prefers-reduced-motion" in text for text in (beam, pat)))
+    check("流光只挂在任务条上（正在干活才亮，不做满屏霓虹）",
+          "<BorderBeam" in (SRC / "components" / "TaskBar.vue").read_text(encoding="utf-8"))
+    check("追光挂在侧栏导航与账号卡上，而不是铺满四页",
+          shell.count("<CardSpotlight />") >= 2)
+
+
 def main() -> int:
     print("=" * 62)
     print("界面样式守卫（设计系统唯一来源）")
@@ -403,6 +429,7 @@ def main() -> int:
     guard_contrast(tokens)
     guard_theme_mapping(tokens)
     guard_electron_bg(tokens)
+    guard_skeleton()
 
     return summary()
 

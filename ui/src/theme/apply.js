@@ -47,6 +47,13 @@ export function themeVars(mode = "dark") {
     "--err-soft": t.errorSoft,
     "--info-soft": t.infoSoft,
 
+    // 科技感光效：背景网格、追光、流光都只认这几个变量
+    "--glow-brand": t.glowBrand,
+    "--glow-alt": t.glowAlt,
+    "--grid-line": t.gridLine,
+    "--beam-from": t.beamFrom,
+    "--beam-to": t.beamTo,
+
     "--font-family": font.family,
     "--font-mono": font.mono,
     "--fw-regular": font.weight.regular,
