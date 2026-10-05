@@ -8,6 +8,7 @@ import threading
 import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
 
 from app.api import app as api_app_module
 from app.api.app import QUEUEABLE_MODES
@@ -414,20 +415,22 @@ def scenario_observer_throttle() -> None:
     section("【11】下载进度节流（降频不丢字节）")
     job = DownloadJob(url="https://x/1.mp4", dest="1.mp4", title="节流样本")
 
-    # ① 大间隔：整段只广播一次
-    bus = EventBroadcaster()
-    published = _spy_progress(bus, [])
-    slow = ApiObserver(bus, flush_seconds=600.0)
-    slow.on_start(0, job, total=1000)
-    for _ in range(50):
-        slow.on_progress(0, 10)
-    progress = [e for e in published if e.get("phase") == "progress"]
-    check("一个间隔内只广播一次进度", len(progress) == 1, str(len(progress)))
-    check("on_start 后第一次回调立刻放行（进度条不先卡住）",
-          progress and progress[0].get("delta") == 10, str(progress))
-    check("start / progress 都发出去了",
-          len([e for e in published if e.get("phase") == "start"]) == 1,
-          str([e.get("phase") for e in published]))
+    # ① 大间隔：整段只广播一次。把 monotonic 固定在一个很小的基准上，
+    # 专门覆盖 CI runner 系统 uptime 小于节流间隔时的边界。
+    with patch("app.api_context.time.monotonic", return_value=0.1):
+        bus = EventBroadcaster()
+        published = _spy_progress(bus, [])
+        slow = ApiObserver(bus, flush_seconds=600.0)
+        slow.on_start(0, job, total=1000)
+        for _ in range(50):
+            slow.on_progress(0, 10)
+        progress = [e for e in published if e.get("phase") == "progress"]
+        check("一个间隔内只广播一次进度", len(progress) == 1, str(len(progress)))
+        check("on_start 后第一次回调立刻放行（进度条不先卡住）",
+              progress and progress[0].get("delta") == 10, str(progress))
+        check("start / progress 都发出去了",
+              len([e for e in published if e.get("phase") == "start"]) == 1,
+              str([e.get("phase") for e in published]))
 
     # ③ 被合并掉的 490 字节由 finish 的权威体积兜住：界面按 size 对齐，不会少
     slow.on_finish(0, DownloadResult(job=job, ok=True, size=500))

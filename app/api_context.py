@@ -190,7 +190,10 @@ class ApiObserver(DownloadObserver):
     def on_start(self, slot: int, job: DownloadJob, total: int) -> None:
         with self._lock:
             self._pending[slot] = 0
-            self._flushed_at[slot] = 0.0
+            # 用“没有记录”表示从未刷新；不能拿 0.0 当哨兵——time.monotonic()
+            # 的基准不保证大于节流间隔，刚启动的机器（CI runner）会把首次进度
+            # 当成仍在节流窗口内而吞掉。
+            self._flushed_at.pop(slot, None)
         self.bus.publish(
             "download", phase="start", slot=slot, title=job.title,
             media_kind=job.kind, size=total,
@@ -200,7 +203,8 @@ class ApiObserver(DownloadObserver):
         with self._lock:
             self._pending[slot] = self._pending.get(slot, 0) + delta
             now = time.monotonic()
-            if now - self._flushed_at.get(slot, 0.0) < self._flush_seconds:
+            last = self._flushed_at.get(slot)
+            if last is not None and now - last < self._flush_seconds:
                 return
             self._flushed_at[slot] = now
             flushed = self._pending[slot]
