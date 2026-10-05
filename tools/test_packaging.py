@@ -191,6 +191,9 @@ def main() -> int:
           proc.returncode == 0, (proc.stdout + proc.stderr).strip()[:200])
     check("出包脚本第一步就同步版本，且排在 builder 之前",
           "sync_version.py" in PS1 and PS1.find("sync_version.py") < PS1.find("yarn dist"))
+    check("出包脚本让 Python 使用 UTF-8，Windows runner 的 cp1252 不能打断中文输出",
+          "PYTHONUTF8" in PS1 and "PYTHONIOENCODING" in PS1
+          and 0 < PS1.find("PYTHONUTF8") < PS1.find(r"& $Python packaging\sync_version.py"))
     check("出包脚本的版本号取自版本源，不是 package.json（后者可能是旧的）",
           "tomllib" in PS1 or "pyproject" in PS1)
 

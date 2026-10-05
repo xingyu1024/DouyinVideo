@@ -13,6 +13,12 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+# GitHub Windows runner 的 Python 默认按 cp1252 编码 stdout，sync_version.py
+# 的中文输出会在出包第一步直接抛 UnicodeEncodeError。统一让子进程走 UTF-8，
+# 本机与 CI 的输出行为也保持一致。
+$env:PYTHONUTF8 = "1"
+$env:PYTHONIOENCODING = "utf-8"
+
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
 
