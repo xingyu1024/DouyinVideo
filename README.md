@@ -121,9 +121,9 @@ Python 依赖：普通 push / PR 先跑 `--skip-electron` 的 20 套回归；推
 .venv/Scripts/python.exe tools/test_naming.py          #  52   文件名模板
 .venv/Scripts/python.exe tools/test_downloader.py      #  50   多线程下载（起本地 HTTP 服务）
 .venv/Scripts/python.exe tools/test_service.py         # 112   采集模式编排（假浏览器，含主页批量 / 只加入清单 / 短链入口 / 单条走详情接口）
-.venv/Scripts/python.exe tools/test_record.py          #  61   数据层去重、任务历史与发布时间、类型白名单单源
+.venv/Scripts/python.exe tools/test_record.py          #  82   数据层去重、任务历史与发布时间、类型白名单单源、排序四档与按主播筛选
 .venv/Scripts/python.exe tools/test_author.py          #  95   主页档案与改名
-.venv/Scripts/python.exe tools/test_server.py          # 229   内核 REST 接口（含静态/媒体/日志/打开目录的路径护栏 + 进度节流）
+.venv/Scripts/python.exe tools/test_server.py          # 240   内核 REST 接口（含静态/媒体/日志/打开目录的路径护栏 + 进度节流 + 记录筛选排序）
 .venv/Scripts/python.exe tools/test_cli.py             #  11   命令行参数拼装
 .venv/Scripts/python.exe tools/test_logging.py         #  32   日志系统与日志清理
 .venv/Scripts/python.exe tools/test_paths.py           #  15   路径锚点：APP_ROOT / DATA_ROOT 各形态
