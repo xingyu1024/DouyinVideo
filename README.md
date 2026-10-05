@@ -80,7 +80,7 @@ unset ELECTRON_RUN_AS_NODE          # Git Bash
 
 ## 测试
 
-22 个套件（本机全量实测：内核 14 套 **873** 项，只调 `node` 读源码的 6 套 **269** 项，
+22 个套件（本机全量实测：内核 14 套 **875** 项，只调 `node` 读源码的 6 套 **408** 项，
 两个真起 Electron 的套件 16 / 103 项）。全部离线可跑（下载 / 服务端测试起本地 HTTP，
 e2e 真起 Electron）。一条命令跑全部：
 
@@ -123,7 +123,7 @@ Python 依赖：普通 push / PR 先跑 `--skip-electron` 的 20 套回归；推
 .venv/Scripts/python.exe tools/test_service.py         # 112   采集模式编排（假浏览器，含主页批量 / 只加入清单 / 短链入口 / 单条走详情接口）
 .venv/Scripts/python.exe tools/test_record.py          #  61   数据层去重、任务历史与发布时间、类型白名单单源
 .venv/Scripts/python.exe tools/test_author.py          #  95   主页档案与改名
-.venv/Scripts/python.exe tools/test_server.py          # 227   内核 REST 接口（含静态/媒体/日志/打开目录的路径护栏 + 进度节流）
+.venv/Scripts/python.exe tools/test_server.py          # 229   内核 REST 接口（含静态/媒体/日志/打开目录的路径护栏 + 进度节流）
 .venv/Scripts/python.exe tools/test_cli.py             #  11   命令行参数拼装
 .venv/Scripts/python.exe tools/test_logging.py         #  32   日志系统与日志清理
 .venv/Scripts/python.exe tools/test_paths.py           #  15   路径锚点：APP_ROOT / DATA_ROOT 各形态
@@ -133,7 +133,7 @@ Python 依赖：普通 push / PR 先跑 `--skip-electron` 的 20 套回归；推
 .venv/Scripts/python.exe tools/test_browser.py         #  47   浏览器适配器：三级回退选哪个 + 冻结态缺接管目标怎么报错 + 初始化失败回滚 + 响应缓冲只留 JSON
 .venv/Scripts/python.exe tools/test_packaging.py       #  63   出包契约：builder 配置/脚本顺序/asar 与 resources 的目录名对得上 + 版本单源（要 node）
 .venv/Scripts/python.exe tools/test_protocol_guard.py  #  16   外部协议拦截：douyin:// 之类不弹 Microsoft Store（要 Electron）
-.venv/Scripts/python.exe tools/test_updater.py         #  93   自动更新：形态分档 + 版本比较 + 有无更新源（要 node）
+.venv/Scripts/python.exe tools/test_updater.py         # 232   自动更新：形态分档 + 版本比较 + 有无更新源 + 报错分类（要 node）
 .venv/Scripts/python.exe tools/test_ui_style.py        #  19   样式守卫：禁色值字面量 / 对比度（要 node）
 .venv/Scripts/python.exe tools/test_stores.py          #  20   前端 store：任务队列、SSE 重连与源码守卫（要 node）
 .venv/Scripts/python.exe tools/test_preview.py         #  18   预览类型单源：图集代表行走弹窗，丢失文件不发预览（要 node）
