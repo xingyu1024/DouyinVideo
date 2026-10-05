@@ -7,6 +7,46 @@
 
 export const inDesktop = Boolean(window.desktopAPI);
 
+const NO_UPDATE_API = {
+  ok: false,
+  mode: "off",
+  source: "browser",
+  version: "",
+  latestVersion: "",
+  state: "unavailable",
+  message: "浏览器调试模式没有桌面更新能力，请使用安装版或 portable 版。",
+  hint: "",
+};
+
+/** 读取桌面更新状态。纯浏览器调试时返回稳定的空快照。 */
+export async function updateInfo() {
+  const api = window.desktopAPI;
+  if (!api?.updateInfo) return { ...NO_UPDATE_API };
+  try {
+    return (await api.updateInfo()) || { ...NO_UPDATE_API };
+  } catch {
+    return {
+      ...NO_UPDATE_API,
+      message: "读取更新状态失败，请查看日志。",
+    };
+  }
+}
+
+/** 手动检查更新。错误只返回状态，不把异常抛给视图。 */
+export async function checkUpdate() {
+  const api = window.desktopAPI;
+  if (!api?.checkUpdate) return { ...NO_UPDATE_API };
+  try {
+    return (await api.checkUpdate()) || { ...NO_UPDATE_API };
+  } catch {
+    return {
+      ...NO_UPDATE_API,
+      state: "error",
+      message: "检查更新失败，请稍后重试或查看日志。",
+    };
+  }
+}
+
 /** 挑目录。返回空串表示用户取消了。 */
 export async function pickDirectory() {
   const api = window.desktopAPI;

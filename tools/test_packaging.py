@@ -26,8 +26,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 YML = (ROOT / "ui" / "electron-builder.yml").read_text(encoding="utf-8")
 PS1 = (ROOT / "packaging" / "build_release.ps1").read_text(encoding="utf-8")
-REL_PATH = ROOT / ".github" / "workflows" / "release.yml"
-REL = REL_PATH.read_text(encoding="utf-8") if REL_PATH.exists() else ""
+WORKFLOW_PATH = ROOT / ".github" / "workflows" / "tests.yml"
+WORKFLOW = WORKFLOW_PATH.read_text(encoding="utf-8") if WORKFLOW_PATH.exists() else ""
+RELEASE_PATH = ROOT / ".github" / "workflows" / "release.yml"
 NODE = shutil.which("node") or ""
 
 sys.path.insert(0, str(ROOT))
@@ -226,28 +227,53 @@ def main() -> int:
           "app-update.yml" in (ROOT / "ui" / "electron" / "updater.js").read_text(encoding="utf-8"))
 
     section("【7】GitHub Release 发布接线")
-    check("tag 与手动触发入口存在",
-          "tags:" in REL and '"v*"' in REL and "workflow_dispatch:" in REL)
-    check("发布 workflow 有 contents: write 权限", "contents: write" in REL)
-    check("发布前在可用 runner 上跑回归", "run_tests.py --skip-electron" in REL)
-    check("发布构建走一键出包脚本", "build_release.ps1" in REL)
+    check("测试和发布只剩一个 workflow",
+          WORKFLOW_PATH.exists() and not RELEASE_PATH.exists(),
+          f"tests={WORKFLOW_PATH.exists()} release={RELEASE_PATH.exists()}")
+    check("这个 workflow 同时响应普通 push / PR、tag 与手动触发",
+          "push:" in WORKFLOW and "pull_request:" in WORKFLOW
+          and "workflow_dispatch:" in WORKFLOW)
+    check("测试与构建默认只读，写权限只给发布 job",
+          "permissions:\n  contents: read" in WORKFLOW
+          and "permissions:\n      actions: read\n      contents: write" in WORKFLOW)
+    release_block = WORKFLOW[WORKFLOW.index("  release:"):]
+    check("发布 job 只下载产物并上传 Release，不重复安装依赖",
+          "download-artifact" in release_block
+          and "setup-uv" not in release_block
+          and "setup-node" not in release_block
+          and "yarn install" not in release_block
+          and "build_release.ps1" not in release_block)
+    check("发布前在可用 runner 上跑回归",
+          "run_tests.py --skip-electron" in WORKFLOW)
+    check("回归之后才安装前端依赖并出包",
+          WORKFLOW.index("run_tests.py --skip-electron")
+          < WORKFLOW.index("yarn install --frozen-lockfile")
+          < WORKFLOW.index("build_release.ps1"))
+    check("安装前端依赖和出包只在 tag / 手动触发时执行",
+          WORKFLOW.count(
+              "if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'"
+          ) >= 3)
     check("tag 经环境变量进入脚本，版本单源逐字校验",
-          "RELEASE_TAG" in REL and "RELEASE_TAG.TrimStart('v')" in REL
-          and "${{ github.ref_name }}" in REL)
+          "RELEASE_TAG" in WORKFLOW and "RELEASE_TAG.TrimStart('v')" in WORKFLOW
+          and "${{ github.ref_name }}" in WORKFLOW)
     check("artifact 收齐安装包、blockmap、便携包与 latest.yml",
-          all(s in REL for s in (
+          all(s in WORKFLOW for s in (
               "DouyinVideo-Setup-*.exe",
               "DouyinVideo-Setup-*.exe.blockmap",
               "DouyinVideo-*-portable.zip",
               "latest.yml",
           )))
     check("Release 首次创建失败后可重跑覆盖资产",
-          "gh release view" in REL and "gh release upload" in REL
-          and "--clobber" in REL and "gh release create" in REL)
+          "gh release view" in WORKFLOW and "gh release upload" in WORKFLOW
+          and "--clobber" in WORKFLOW and "gh release create" in WORKFLOW)
     check("Release 资产名与构建产物逐字对应",
-          "DouyinVideo-Setup-$v.exe" in REL
-          and "DouyinVideo-$v-portable.zip" in REL
-          and "dist/app/latest.yml" in REL)
+          "DouyinVideo-Setup-$v.exe" in WORKFLOW
+          and "DouyinVideo-$v-portable.zip" in WORKFLOW
+          and "dist/app/latest.yml" in WORKFLOW)
+    check("只有 tag 创建 / 更新 GitHub Release",
+          "if: startsWith(github.ref, 'refs/tags/')" in WORKFLOW
+          and WORKFLOW.index("gh release view")
+          > WORKFLOW.rindex("if: startsWith(github.ref, 'refs/tags/')"))
 
     return summary()
 

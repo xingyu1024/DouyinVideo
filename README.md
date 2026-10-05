@@ -80,7 +80,7 @@ unset ELECTRON_RUN_AS_NODE          # Git Bash
 
 ## 测试
 
-22 个套件（本机全量实测：内核 14 套 **866** 项，只调 `node` 读源码的 6 套 **233** 项，
+22 个套件（本机全量实测：内核 14 套 **873** 项，只调 `node` 读源码的 6 套 **269** 项，
 两个真起 Electron 的套件 16 / 103 项）。全部离线可跑（下载 / 服务端测试起本地 HTTP，
 e2e 真起 Electron）。一条命令跑全部：
 
@@ -101,19 +101,15 @@ playwright / requests，14 个内核套件会在 import 阶段一起退出。聚
 不会静默显示成全绿（子进程按 UTF-8 输出，收尾行才解析得到）。每行还会带上该套件
 耗时，收尾汇总给出最慢的三个与总耗时，想知道"从哪儿省时间"不必自己掐表。
 
-推上 GitHub 后，`.github/workflows/tests.yml` 跑两个 job：`kernel` 用 `--skip-node`
-跑内核侧 14 套；`contracts` 跑另外 6 个**只调 `node`** 的套件（出包契约、版本单源、
-PS1 的 BOM、数据根判定、内核启动计划、更新器分档、预览口径、样式守卫）——它们不碰
-`ui/node_modules`、不开窗口，runner 自带 node 就够。**这条命令在干净检出上必须能跑绿**：
-不依赖 `config/config.db`（它被 gitignore，CI 上没有）与 `ui/node_modules`。
+推上 GitHub 后，`.github/workflows/tests.yml` 的 Windows job 会一次装齐 Node、uv 与
+Python 依赖：普通 push / PR 先跑 `--skip-electron` 的 20 套回归；推一个与
+`pyproject.toml` 版本一致的 `v<版本>` tag（例 `v1.0.0`）或手动触发时，测试通过后继续
+跑 PyInstaller + electron-builder。tag 构建完再由一个不装依赖的发布 job 把
+`DouyinVideo-Setup-<版本>.exe`、对应 `.blockmap`、`DouyinVideo-<版本>-portable.zip`
+与 `latest.yml` 传进对应的 GitHub Release；手动触发只出包传 artifact，不动 Release。
+
 `test_protocol_guard.py` 与 `test_ui_e2e.py` 要真起 Electron 与图形环境，不进 CI，
 按下面「改界面后四步验证」在本机跑。
-
-发布走另一个 workflow `.github/workflows/release.yml`：推一个与 `pyproject.toml`
-版本一致的 `v<版本>` tag（例 `v1.0.0`）会先跑 `--skip-electron` 回归，再跑一遍
-PyInstaller + electron-builder，把 `DouyinVideo-Setup-<版本>.exe`、对应 `.blockmap`、
-`DouyinVideo-<版本>-portable.zip` 与 `latest.yml` 传进对应的 GitHub Release；手动触发
-只出包传 artifact，不动 Release。
 
 `test_ui_e2e.py` 有一批用例读 `config/config.db` 里的真实数据（行内采集按钮、修改弹窗、最近下载、
 记录路径能不能还原），空库时它们跳过而不是失败，库里有主播和下载记录时会多出一批
@@ -127,17 +123,17 @@ PyInstaller + electron-builder，把 `DouyinVideo-Setup-<版本>.exe`、对应 `
 .venv/Scripts/python.exe tools/test_service.py         # 112   采集模式编排（假浏览器，含主页批量 / 只加入清单 / 短链入口 / 单条走详情接口）
 .venv/Scripts/python.exe tools/test_record.py          #  61   数据层去重、任务历史与发布时间、类型白名单单源
 .venv/Scripts/python.exe tools/test_author.py          #  95   主页档案与改名
-.venv/Scripts/python.exe tools/test_server.py          # 224   内核 REST 接口（含静态/媒体/日志/打开目录的路径护栏 + 进度节流）
+.venv/Scripts/python.exe tools/test_server.py          # 227   内核 REST 接口（含静态/媒体/日志/打开目录的路径护栏 + 进度节流）
 .venv/Scripts/python.exe tools/test_cli.py             #  11   命令行参数拼装
 .venv/Scripts/python.exe tools/test_logging.py         #  32   日志系统与日志清理
 .venv/Scripts/python.exe tools/test_paths.py           #  15   路径锚点：APP_ROOT / DATA_ROOT 各形态
 .venv/Scripts/python.exe tools/test_save_root.py       #  29   保存根锚定：产物进数据根而不是 CWD，落库仍是相对串
-.venv/Scripts/python.exe tools/test_data_root.py       #  37   外壳数据根判定：PORTABLE 标记决定四种走法（要 node）
+.venv/Scripts/python.exe tools/test_data_root.py       #  44   外壳数据根判定：PORTABLE 标记决定四种走法（要 node）
 .venv/Scripts/python.exe tools/test_kernel_launch.py   #  32   内核启动计划：源码态/打包态分叉怎么拼 argv（要 node）
 .venv/Scripts/python.exe tools/test_browser.py         #  47   浏览器适配器：三级回退选哪个 + 冻结态缺接管目标怎么报错 + 初始化失败回滚 + 响应缓冲只留 JSON
-.venv/Scripts/python.exe tools/test_packaging.py       #  47   出包契约：builder 配置/脚本顺序/asar 与 resources 的目录名对得上 + 版本单源（要 node）
+.venv/Scripts/python.exe tools/test_packaging.py       #  63   出包契约：builder 配置/脚本顺序/asar 与 resources 的目录名对得上 + 版本单源（要 node）
 .venv/Scripts/python.exe tools/test_protocol_guard.py  #  16   外部协议拦截：douyin:// 之类不弹 Microsoft Store（要 Electron）
-.venv/Scripts/python.exe tools/test_updater.py         #  80   自动更新：形态分档 + 版本比较 + 有无更新源（要 node）
+.venv/Scripts/python.exe tools/test_updater.py         #  93   自动更新：形态分档 + 版本比较 + 有无更新源（要 node）
 .venv/Scripts/python.exe tools/test_ui_style.py        #  19   样式守卫：禁色值字面量 / 对比度（要 node）
 .venv/Scripts/python.exe tools/test_stores.py          #  20   前端 store：任务队列、SSE 重连与源码守卫（要 node）
 .venv/Scripts/python.exe tools/test_preview.py         #  18   预览类型单源：图集代表行走弹窗，丢失文件不发预览（要 node）

@@ -126,7 +126,7 @@ DouyinVideo/                     ← 共用载荷（`dir` 产物）
 | `latest.yml` | electron-builder 一并产出 | electron-updater 的清单 | — |
 
 > **M4 首版没有 `latest.yml`**，因为当时 `publish` 还处于注释状态。M5 已把
-> `publish` 指向真实的 `xingyu1024/DouyinVideo`；`release.yml` 在 tag 构建后
+> `publish` 指向真实的 `xingyu1024/DouyinVideo`；`tests.yml` 在 tag 构建后
 > 把上面四个文件统一上传，安装版会据此查 GitHub Releases。
 
 运行时写入位置（**都不在安装/解压目录内，除非可写**）：
@@ -571,7 +571,7 @@ M2c（外壳算根）判定侧也已落地——数据根由 `PORTABLE` 标记�
 D35（标记定数据根）与 D36（前端解在 asar 外）两条决定在**装出来的东西**上成立。
 **M5 发布接线已落地（2026-10-05）**：更新检查按产物形态分档、版本三处单源，
 真 portable 包 21 项全绿；`publish` 已指向 `xingyu1024/DouyinVideo`，新增的
-`release.yml` 会在 tag 上重新出包并上传安装包、`blockmap`、portable zip 与
+`tests.yml` 会在 tag 上重新出包并上传安装包、`blockmap`、portable zip 与
 `latest.yml`。还差的是**实发动作**：推 `v1.0.0` tag 并核对 Release 四个资产。
 另有两格**不阻塞发布但未做**：Setup.exe 真装复测、干净 Windows VM 的双产物清单（§8）。
 

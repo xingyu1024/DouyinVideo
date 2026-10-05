@@ -10,6 +10,10 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("desktopAPI", {
   /** API 地址与令牌。界面所有 HTTP 请求都基于它。 */
   info: () => ipcRenderer.invoke("app:info"),
+  /** 当前安装形态、版本与更新状态。 */
+  updateInfo: () => ipcRenderer.invoke("app:update-info"),
+  /** 手动检查更新；安装版会继续下载，portable 只返回可下载版本信息。 */
+  checkUpdate: () => ipcRenderer.invoke("app:update-check"),
   /** 把内嵌浏览器视图摆到指定矩形（坐标相对窗口左上角，CSS 像素）。 */
   setBrowserBounds: (bounds) => ipcRenderer.invoke("browser:set-bounds", bounds),
   /** 显示 / 隐藏内嵌浏览器视图。 */

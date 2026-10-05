@@ -1,9 +1,17 @@
 name: tests
 
+# 测试与构建共用一个 Windows job：Node、uv 与 Python 依赖只装一次。
+# 普通 push / PR 只跑回归；tag 与手动触发在回归之后再出包；最后的小 job
+# 只在 tag 上拿产物发布 Release，不重复安装依赖。
 on:
   push:
   pull_request:
   workflow_dispatch:
+
+# 普通分支 / PR 上的工作流只读。真正发布 Release 的写权限只给最后的轻量 job，
+# 不把写 token 交给会执行仓库代码的测试与构建步骤。
+permissions:
+  contents: read
 
 # 同一分支的新提交取消上一轮，避免排队堆积
 concurrency:
@@ -11,35 +19,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  kernel:
-    # 项目只发 Windows 包，路径/编码相关的行为都以 Windows 为准，因此这里也用 windows
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: 安装 uv
-        uses: astral-sh/setup-uv@v6
-        with:
-          enable-cache: true
-
-      - name: 同步依赖（用锁文件）
-        run: uv sync --frozen
-
-      # 跑内核侧套件（不依赖 node）。这条命令在干净检出上必须能跑绿：
-      # 不依赖 config/config.db（它被 gitignore）与 ui/node_modules。
-      - name: 内核套件
-        run: uv run python tools/run_tests.py --skip-node
-
-  contracts:
-    # 另外 6 个只调 `node` 读源码文件的套件：出包契约、版本单源、PS1 的 BOM、
-    # 数据根判定、内核启动计划、更新器分档、预览口径、样式守卫。
-    #
-    # 它们过去跟真起 Electron 的两个套件混在 run_tests.py 的同一档里，被
-    # `--skip-node` 一起跳过，于是**根本没进过 CI** —— 手工把版本号改漂、
-    # .gitignore 放跑 config.db、PS1 存成无 BOM，CI 都是绿的。
-    # 这里按关键词点名：不碰 ui/node_modules（runner 自带 node 就够），
-    # 不需要图形环境。真起 Electron 的 test_protocol_guard / test_ui_e2e
-    # 仍留在本机按 README 的四步验证跑。
+  windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -54,12 +34,90 @@ jobs:
         with:
           enable-cache: true
 
-      - name: 同步依赖（用锁文件）
+      - name: 同步 Python 依赖（含 PyInstaller）
         run: uv sync --frozen
 
-      # 套件名单与 ELECTRON_SUITES 相对：NODE_SUITES 里除去这两个就是它们。
-      # 逐个点名而不是加开关，是为了让"到底跑了哪几个"一眼可见。
-      - name: 前端与出包契约套件
-        run: >
-          uv run python tools/run_tests.py
-          data_root kernel_launch packaging preview updater ui_style
+      # 当前 runner 上可跑的 20 套：跳过真起 Electron 的协议守卫与 UI e2e。
+      # 其余 6 个“只调 node 读源码”的契约套件也在这一档里，不会再漏跑。
+      - name: 全量回归（跳过必须真起 Electron 的两套）
+        run: uv run python tools/run_tests.py --skip-electron
+
+      # 版本号唯一真源是 pyproject.toml，tag 必须与它一致；
+      # 对不上时宁可在这里红掉，也别发一个 exe 名与 tag 不符的 Release。
+      - name: 校验 tag 与版本单源一致
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          $src = (uv run python -c "import tomllib;print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])").Trim()
+          $tag = $env:RELEASE_TAG.TrimStart('v')
+          if ($src -ne $tag) {
+            throw "tag $tag 与 pyproject.toml 的 $src 不一致：先改版本再打 tag"
+          }
+
+      # D37：electron-builder 钉在 26.12.0，装依赖必须带 --ignore-engines。
+      - name: 安装前端依赖（锁文件 + 忽略 engines）
+        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+        working-directory: ui
+        run: yarn install --frozen-lockfile --ignore-engines
+
+      # package.json 的 dist 固定带 --publish never：electron-builder 在 tag 上
+      # 默认会尝试自己发布 GitHub Release；上传统一交给最后一步的 gh release。
+      - name: 出包（PyInstaller + electron-builder + portable zip）
+        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+        shell: powershell
+        run: powershell -ExecutionPolicy Bypass -File packaging\build_release.ps1
+
+      - name: 上传构建产物
+        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: DouyinVideo-windows-${{ github.run_number }}
+          path: |
+            dist/app/DouyinVideo-Setup-*.exe
+            dist/app/DouyinVideo-Setup-*.exe.blockmap
+            dist/app/DouyinVideo-*-portable.zip
+            dist/app/latest.yml
+          if-no-files-found: error
+
+  release:
+    needs: windows
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: 下载构建产物
+        uses: actions/download-artifact@v4
+        with:
+          name: DouyinVideo-windows-${{ github.run_number }}
+          path: release-assets
+
+      - name: 发布到 GitHub Releases
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          $v = $env:RELEASE_TAG.TrimStart('v')
+          $tag = "v$v"
+          $assets = @(
+            "release-assets/DouyinVideo-Setup-$v.exe"
+            "release-assets/DouyinVideo-Setup-$v.exe.blockmap"
+            "release-assets/DouyinVideo-$v-portable.zip"
+            "release-assets/latest.yml"
+          )
+          gh release view $tag --repo $env:GH_REPO *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag @assets --clobber --repo $env:GH_REPO
+          } else {
+            gh release create $tag `
+              --repo $env:GH_REPO `
+              --title "DouyinVideo $v" `
+              --generate-notes `
+              @assets
+          }
+          if ($LASTEXITCODE -ne 0) { throw "GitHub Release 发布失败：$tag" }

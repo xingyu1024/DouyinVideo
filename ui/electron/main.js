@@ -43,7 +43,12 @@ const path = require("node:path");
 const fs = require("node:fs");
 
 const { guardWebContents } = require("./security");
-const { resolveDataRoot } = require("./data-root");
+const {
+  APP_NAME,
+  LEGACY_APP_NAME,
+  migrateLegacyUserData,
+  resolveDataRoot,
+} = require("./data-root");
 const { buildPlan } = require("./kernel-launch");
 const { decideMode, updateSourcePresent, attachUpdater, FEED_ENV } = require("./updater");
 const { isolateWindowsCwd } = require("./runtime-cwd");
@@ -56,6 +61,14 @@ isolateWindowsCwd();
 const here = __dirname;                                   // ui/electron
 const uiRoot = path.resolve(here, "..");                  // ui/
 const projectRoot = path.resolve(uiRoot, "..");           // 项目根
+
+// 必须在第一次读取 userData 之前定名。打包后的 package.json 只有包名
+// `douyin-downloader-ui`，Electron 默认会把用户数据落到
+// `%APPDATA%\douyin-downloader-ui`，与产品名和文档不一致。
+app.setName(APP_NAME);
+// userData 一旦被 Electron 读取就会缓存，不能用 setName 前的 getPath 反推旧目录。
+// 旧版本目录名来自 package.json 的包名，这里显式拼出来即可。
+const legacyUserDataDir = path.join(app.getPath("appData"), LEGACY_APP_NAME);
 
 const DIST_DIR = path.join(uiRoot, "dist");
 const DEV_URL = process.env.VITE_DEV_URL || "http://127.0.0.1:5173";
@@ -619,6 +632,26 @@ function registerIpc(win) {
     version: app.getVersion(),
   }));
 
+  ipcMain.handle("app:update-info", () => updateSnapshot());
+
+  ipcMain.handle("app:update-check", async () => {
+    if (!updaterInstance) return updateSnapshot();
+    if (manualUpdatePromise) return manualUpdatePromise;
+
+    const pending = beginManualUpdate();
+    try {
+      await updaterInstance.checkForUpdates();
+    } catch (error) {
+      // checkForUpdates() 自身 reject 时通常不会再有 error 事件；
+      // 正常 resolve 不能当作成功，终态只认事件或 30 秒超时。
+      recordUpdaterEvent({
+        state: "error",
+        message: error?.message ? String(error.message) : String(error),
+      });
+    }
+    return pending;
+  });
+
   ipcMain.handle("dialog:directory", async () => {
     const result = await dialog.showOpenDialog({ properties: ["openDirectory"] });
     return result.canceled ? "" : result.filePaths[0] || "";
@@ -637,6 +670,68 @@ function registerIpc(win) {
 const UPDATE_CHECK_DELAY = 8000;
 
 let updaterInstance = null;
+let updaterMode = "off";
+let updaterHint = "";
+let updaterState = { state: "off", message: "源码运行，请通过 Git 更新。" };
+let manualUpdateCheck = false;
+let manualUpdatePromise = null;
+let manualUpdateResolve = null;
+let manualUpdateTimer = 0;
+
+function updateSnapshot(extra = {}) {
+  const state = extra.state || updaterState.state || "idle";
+  return {
+    ok: state !== "error",
+    mode: updaterMode,
+    source: dataRootInfo ? dataRootInfo.source : "dev",
+    version: app.getVersion(),
+    latestVersion: extra.latestVersion || updaterState.version || "",
+    state,
+    message: extra.message || updaterState.message || "",
+    hint: updaterHint,
+  };
+}
+
+function finishManualUpdate(event = {}) {
+  updaterState = {
+    state: event.state || "error",
+    message: event.message || "",
+    version: event.version || "",
+  };
+  manualUpdateCheck = false;
+  if (manualUpdateTimer) {
+    clearTimeout(manualUpdateTimer);
+    manualUpdateTimer = 0;
+  }
+  const resolve = manualUpdateResolve;
+  manualUpdateResolve = null;
+  manualUpdatePromise = null;
+  if (resolve) resolve(updateSnapshot());
+}
+
+function recordUpdaterEvent(event = {}) {
+  updaterState = {
+    state: event.state || "idle",
+    message: event.message || "",
+    version: event.version || "",
+  };
+  if (manualUpdateCheck && ["latest", "available", "downloaded", "error"].includes(updaterState.state)) {
+    finishManualUpdate(event);
+  }
+}
+
+function beginManualUpdate() {
+  if (manualUpdatePromise) return manualUpdatePromise;
+  manualUpdateCheck = true;
+  updaterState = { state: "checking", message: "正在检查更新…" };
+  manualUpdatePromise = new Promise((resolve) => {
+    manualUpdateResolve = resolve;
+    manualUpdateTimer = setTimeout(() => {
+      finishManualUpdate({ state: "error", message: "更新检查超时，请稍后重试。" });
+    }, 30000);
+  });
+  return manualUpdatePromise;
+}
 
 function startUpdater() {
   const { mode, why, hint } = decideMode({
@@ -644,6 +739,12 @@ function startUpdater() {
     devMode: DEV_MODE,
     dataRootSource: dataRootInfo ? dataRootInfo.source : "dev",
   });
+  updaterMode = mode;
+  updaterHint = hint;
+  updaterState = {
+    state: mode === "off" ? "off" : "idle",
+    message: mode === "off" ? why : (hint || why),
+  };
   const feed = process.env[FEED_ENV] || "";
   if (mode === "off") {
     log(`更新检查：跳过（${why}）`);   // 源码态不写内核笔记：那时内核还没起
@@ -653,11 +754,12 @@ function startUpdater() {
     // 源码态或没配 publish 的产物里没有 app-update.yml，更新这条路本来就是断的 ——
     // 这里让它安静地不动作，而不是每次启动喷一条错误。
     const message = `更新检查：没有更新源，跳过（${why}）`;
+    updaterState = { state: "unavailable", message: "没有配置更新源，无法检查更新。", version: "" };
     log(message);
     kernelNote(message);
     return;
   }
-  updaterInstance = attachUpdater({
+  const updater = attachUpdater({
     mode,
     hint,
     currentVersion: app.getVersion(),
@@ -666,9 +768,21 @@ function startUpdater() {
     note: kernelNote,
     dialog,
     app,
+    // 手动检查由界面展示结果，避免便携版同时弹出原生提示框。
+    shouldDialog: () => !manualUpdateCheck,
+    onEvent: recordUpdaterEvent,
   });
-  if (!updaterInstance) return;
+  if (!updater) {
+    updaterState = {
+      state: "unavailable",
+      message: "更新器不可用，无法检查更新。",
+      version: "",
+    };
+    return;
+  }
+  updaterInstance = updater;
   setTimeout(() => {
+    if (manualUpdateCheck) return;
     updaterInstance
       .checkForUpdates()
       .catch((error) => log("更新检查没跑成（忽略）：", error?.message || error));
@@ -737,6 +851,33 @@ async function bootstrap() {
     exeDir: path.dirname(app.getPath("exe")),
     userDataDir: app.getPath("userData"),
   });
+  if (app.isPackaged && ["installed", "fallback"].includes(dataRootInfo.source)) {
+    // appId 变成 DouyinVideo 后，老版本留下的 douyin-downloader-ui 目录
+    // 不能静默变成"数据丢了"；能整体改名就改名，失败则继续读旧目录。
+    const migrated = migrateLegacyUserData({
+      legacyDir: legacyUserDataDir,
+      targetDir: dataRootInfo.root,
+    });
+    if (migrated.migrated) {
+      dataRootInfo = { ...dataRootInfo, why: `${dataRootInfo.why}；已迁移旧用户数据` };
+      log("旧用户数据已迁移：", legacyUserDataDir, "->", dataRootInfo.root);
+    } else if (migrated.reason === "target-exists") {
+      dataRootInfo = {
+        ...dataRootInfo,
+        root: migrated.root,
+        warn: true,
+        why: `${dataRootInfo.why}；新用户目录已存在，继续使用旧目录以避免数据被空壳覆盖`,
+      };
+      log("目标用户目录已存在，继续使用旧用户目录：", migrated.root);
+    } else if (migrated.reason === "failed") {
+      dataRootInfo = {
+        ...dataRootInfo,
+        root: migrated.root,
+        why: `${dataRootInfo.why}；旧用户数据迁移失败，继续使用旧目录：${migrated.error}`,
+      };
+      log("旧用户数据迁移失败，继续使用旧目录：", migrated.error);
+    }
+  }
   if (dataRootInfo.root) {
     fs.mkdirSync(dataRootInfo.root, { recursive: true });
     app.setPath("userData", dataRootInfo.root);

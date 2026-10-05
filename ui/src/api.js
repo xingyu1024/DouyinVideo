@@ -78,7 +78,7 @@ export {
   hasDesktop,
 } from "./stores/session";
 export { diagnose } from "./utils/errors";
-export { copyText, pickDirectory, inDesktop } from "./utils/desktop";
+export { checkUpdate, copyText, inDesktop, pickDirectory, updateInfo } from "./utils/desktop";
 export * as fmt from "./utils/format";
 export {
   recognize,

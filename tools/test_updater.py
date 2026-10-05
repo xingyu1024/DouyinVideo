@@ -26,6 +26,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 MODULE = ROOT / "ui" / "electron" / "updater.js"
 MAIN_JS = (ROOT / "ui" / "electron" / "main.js").read_text(encoding="utf-8")
+PRELOAD_JS = (ROOT / "ui" / "electron" / "preload.js").read_text(encoding="utf-8")
+DESKTOP_JS = (ROOT / "ui" / "src" / "utils" / "desktop.js").read_text(encoding="utf-8")
+SETTINGS_VUE = (ROOT / "ui" / "src" / "views" / "SettingsView.vue").read_text(encoding="utf-8")
 
 NODE = shutil.which("node") or ""
 
@@ -69,6 +72,7 @@ const logs = [];
 const notes = [];
 const dialogs = [];
 const quits = [];
+const events = [];
 
 const dialog = s.noDialog ? null : {
   showMessageBox: (opts) => {
@@ -89,6 +93,8 @@ const returned = up.attachUpdater({
   dialog,
   app,
   autoUpdater: fake,
+  shouldDialog: () => s.suppressDialog !== true,
+  onEvent: (event) => events.push(event),
 });
 
 for (const e of (s.events || [])) fake.emit(e.name, e.payload);
@@ -105,6 +111,7 @@ setTimeout(() => {
     notes,
     dialogs,
     quits,
+    events,
   }));
 }, settle);
 """
@@ -288,8 +295,20 @@ def test_attach():
               str(got["dialogs"]))
         check("同时写进内核日志（排查时只看一处）",
               len(got["notes"]) == 1 and got["notes"][0][1] == "info", str(got["notes"]))
+        check("notify 事件上报 available 与新版版本号",
+              any(e.get("state") == "available" and e.get("version") == "1.0.1"
+                  for e in got["events"]),
+              str(got["events"]))
         check("notify 就算弹了框也不会顺手装",
               all(c[0] != "quitAndInstall" for c in got["calls"]), str(got["calls"]))
+
+        quiet = run({"mode": "notify", "currentVersion": "1.0.0", "hint": "换整份目录。",
+                     "resourcesPath": res, "suppressDialog": True,
+                     "events": [{"name": "update-available", "payload": {"version": "1.0.1"}}]})
+        check("手动检查时抑制便携版原生弹框，但仍上报 available 事件",
+              quiet["dialogs"] == []
+              and any(e.get("state") == "available" for e in quiet["events"]),
+              str(quiet))
 
         older = run({"mode": "notify", "currentVersion": "1.0.5", "resourcesPath": res,
                      "events": [{"name": "update-available", "payload": {"version": "1.0.1"}}]})
@@ -354,6 +373,10 @@ def test_attach():
         check("更新报错不弹框", err["dialogs"] == [], str(err["dialogs"]))
         check("更新报错要进统一日志且是 warn（静默失败最难查）",
               len(err["notes"]) == 1 and err["notes"][0][1] == "warn", str(err["notes"]))
+        check("更新报错上报 error 状态与错误消息",
+              any(e.get("state") == "error" and "ETIMEDOUT" in e.get("message", "")
+                  for e in err["events"]),
+              str(err["events"]))
         check("报错不算程序故障：updater 还在、没抛出去",
               err["returned"] == "updater", str(err["returned"]))
 
@@ -363,6 +386,27 @@ def test_attach():
               any("检查更新中" in m for m in checking["logs"]), str(checking["logs"]))
         check("中间态不占统一日志（每次启动只留结局那一行）",
               checking["notes"] == [], str(checking["notes"]))
+        check("检查开始上报 checking 状态",
+              any(e.get("state") == "checking" for e in checking["events"]),
+              str(checking["events"]))
+
+        nochange = run({"mode": "installed", "currentVersion": "1.0.0",
+                        "resourcesPath": res,
+                        "events": [{"name": "update-not-available",
+                                     "payload": {"version": "1.0.0"}}]})
+        check("已最新上报 latest 状态与版本",
+              any(e.get("state") == "latest" and e.get("version") == "1.0.0"
+                  for e in nochange["events"]),
+              str(nochange["events"]))
+
+        ready = run({"mode": "installed", "currentVersion": "1.0.0",
+                     "resourcesPath": res, "noDialog": True,
+                     "events": [{"name": "update-downloaded",
+                                  "payload": {"version": "1.0.1"}}]})
+        check("下载完成上报 downloaded 状态",
+              any(e.get("state") == "downloaded" and e.get("version") == "1.0.1"
+                  for e in ready["events"]),
+              str(ready["events"]))
 
 
 def test_main_wiring():
@@ -381,13 +425,36 @@ def test_main_wiring():
     check("窗口建好之后才起更新检查",
           MAIN_JS.index("createBrowserView(win, cdpPort);")
           < MAIN_JS.index("startUpdater();"))
-    check("判定与注入都排在 checkForUpdates 之前",
-          MAIN_JS.index("startUpdater() {") < MAIN_JS.index(".checkForUpdates()"))
+    start_body = MAIN_JS.index("function startUpdater() {")
+    check("判定与注入都排在 startUpdater 的 checkForUpdates 之前",
+          MAIN_JS.index("attachUpdater({", start_body)
+          < MAIN_JS.index(".checkForUpdates()", start_body))
     check("检查是延迟跑的（不跟内核启动抢同一段时间）",
           "UPDATE_CHECK_DELAY" in MAIN_JS and "setTimeout(" in MAIN_JS)
     check("checkForUpdates 的 promise 失败被吞掉",
           ".catch((error) => log(" in MAIN_JS)
     check("note 走的是内核统一日志", "note: kernelNote" in MAIN_JS)
+    check("主进程暴露读取状态与手动检查两个 IPC",
+          'ipcMain.handle("app:update-info"' in MAIN_JS
+          and 'ipcMain.handle("app:update-check"' in MAIN_JS)
+    check("源码态 / 无源态的手动检查保留原状态，不误报不可用",
+          "if (!updaterInstance) return updateSnapshot();" in MAIN_JS)
+    check("更新器模块加载失败才标 unavailable",
+          'state: "unavailable"' in MAIN_JS and "if (!updater) {" in MAIN_JS)
+    check("手动检查超时、重复点击复用同一个 Promise",
+          "manualUpdatePromise" in MAIN_JS and "30000" in MAIN_JS
+          and "if (manualUpdatePromise) return manualUpdatePromise;" in MAIN_JS)
+    check("preload 只暴露两个更新方法",
+          'updateInfo: () => ipcRenderer.invoke("app:update-info")' in PRELOAD_JS
+          and 'checkUpdate: () => ipcRenderer.invoke("app:update-check")' in PRELOAD_JS)
+    check("纯浏览器调试时更新接口安全降级",
+          "NO_UPDATE_API" in DESKTOP_JS and "export async function updateInfo()" in DESKTOP_JS
+          and "export async function checkUpdate()" in DESKTOP_JS)
+    check("设置页有检查按钮、状态锚点与安装形态说明",
+          'data-test="update-check"' in SETTINGS_VUE
+          and 'data-test="update-status"' in SETTINGS_VUE
+          and "安装版自动下载" in SETTINGS_VUE
+          and "便携版下载整份新包替换" in SETTINGS_VUE)
 
 
 def main() -> int:

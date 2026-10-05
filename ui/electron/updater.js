@@ -154,6 +154,8 @@ function attachUpdater({
   dialog = null,
   app = null,
   autoUpdater = null,
+  shouldDialog = () => true,
+  onEvent = () => {},
 } = {}) {
   if (mode === "off") {
     log("更新检查：跳过（源码态）");
@@ -180,6 +182,13 @@ function attachUpdater({
     log(...args);
     note(message, level);
   };
+  const emit = (payload) => {
+    try {
+      onEvent({ mode, currentVersion, ...payload });
+    } catch (error) {
+      log("更新事件回调出错（忽略）：", error && error.message ? error.message : error);
+    }
+  };
 
   // 离线/自建源：指向放着 latest.yml 的地方，绕开 GitHub
   const feed = env[FEED_ENV] || "";
@@ -201,29 +210,55 @@ function attachUpdater({
     hint,
   });
 
-  updater.on("checking-for-update", () => log("检查更新中…"));
+  updater.on("checking-for-update", () => {
+    log("检查更新中…");
+    emit({ state: "checking" });
+  });
 
   updater.on("update-available", (info) => {
     const p = planOf(info);
     if (p.action === "none") {
       say("info", "更新检查：", p.why);
+      emit({
+        state: "latest",
+        version: (info && info.version) || currentVersion,
+        message: p.why,
+      });
       return;
     }
     say("info", `${p.title}：${p.message}`);
     // notify 形态必须把话说到人面前：他不点这个对话框就会一直用旧版，
     // 而旧版拉不到新格式的接口时，看起来就像程序坏了。
-    if (dialog && p.action === "notify") {
+    if (dialog && p.action === "notify" && shouldDialog()) {
       dialog.showMessageBox({ type: "info", title: p.title, message: p.message, buttons: ["知道了"] });
     }
+    emit({
+      state: "available",
+      version: (info && info.version) || "",
+      action: p.action,
+      title: p.title,
+      message: p.message,
+    });
   });
 
   updater.on("update-not-available", (info) => {
-    say("info", "已是最新版本：", (info && info.version) || currentVersion);
+    const version = (info && info.version) || currentVersion;
+    say("info", "已是最新版本：", version);
+    emit({
+      state: "latest",
+      version,
+      message: `已是最新版本 ${version}`,
+    });
   });
 
   updater.on("update-downloaded", (info) => {
     const message = `新版本 ${(info && info.version) || ""} 已下载，重启后生效。`;
     say("info", "更新就绪：", message);
+    emit({
+      state: "downloaded",
+      version: (info && info.version) || "",
+      message,
+    });
     if (!dialog || !app) return;
     dialog
       .showMessageBox({
@@ -245,7 +280,9 @@ function attachUpdater({
   updater.on("error", (error) => {
     // 更新出任何问题都只是"这次没升上"，不打扰用户、不影响使用 ——
     // 但必须在日志里留痕，否则"没提示"这件事连排查的人都看不到。
-    say("warn", "更新检查失败（忽略）：", error && error.message ? error.message : error);
+    const message = error && error.message ? error.message : String(error);
+    say("warn", "更新检查失败（忽略）：", message);
+    emit({ state: "error", message });
   });
 
   return updater;

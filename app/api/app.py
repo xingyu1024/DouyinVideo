@@ -609,8 +609,12 @@ class ApiApp:
 
     # ---------- 任务 ----------
 
-    def _home_queue_key(self, url: str) -> str:
-        """单个主播的队列去重键：优先 sec_uid，拿不到时退回规范 URL。"""
+    def _author_queue_key(self, url: str, mode: str) -> str:
+        """单个主播的队列去重键：优先 sec_uid，拿不到时退回规范 URL。
+
+        键按任务类型分命名空间。`home` 与 `author` 可能指向同一位主播，但一个是
+        采集、一个是建档，不能互相吞并。
+        """
         target = (url or "").strip()
         if not target:
             return ""
@@ -623,10 +627,10 @@ class ApiApp:
             if record:
                 key = str(record.get("sec_uid") or "")
         fallback = canonical_url(target).strip().rstrip("/")
-        return f"author:{key or fallback}"
+        return f"{mode}:{key or fallback}"
 
-    def _expand_home_short_url(self, url: str) -> str:
-        """主页模式：提交前把短链展开成长链，让短链/长链共用一个去重键。
+    def _expand_author_short_url(self, url: str) -> str:
+        """主页与建档模式：提交前把短链展开成长链，让短链/长链共用一个去重键。
 
         抖音的分享短链（`v.douyin.com/xxx`）与展开后的 `/user/<sec_uid>` 指向
         同一位主播；若各按各的串算键，同一位会被排两遍队、跑两次。展开要联网跳
@@ -665,7 +669,8 @@ class ApiApp:
 
         # 短链先展开成长链再进闭包与去重键：同一位主播不管你粘的是短链还是长链，
         # 队列里只留长链那一份，不会重复排队跑两次。
-        target = self._expand_home_short_url(url) if mode == "home" else url
+        author_mode = mode in ("author", "home")
+        target = self._expand_author_short_url(url) if author_mode else url
 
         def runner() -> Any:
             if mode == "home":
@@ -684,13 +689,13 @@ class ApiApp:
                 # 主页批量没有"当前链接"的概念，整批自己从 author 表取地址
                 return service.download_authors()
             if mode == "author":
-                return service.register_author(url or None)
+                return service.register_author(target or None)
             if mode == "refresh":
                 # 检测更新同样没有"当前链接"：它对着清单里的每一位各开一次主页
                 return service.check_authors()
             return service.download_batch()
 
-        queue_key = self._home_queue_key(target) if mode == "home" else ""
+        queue_key = self._author_queue_key(target, mode) if author_mode else ""
         return self.runner.submit(
             mode, (label or "").strip() or MODE_LABELS[mode], runner,
             queue=mode in QUEUEABLE_MODES,

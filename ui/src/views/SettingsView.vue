@@ -15,6 +15,7 @@ import AppIcon from "../components/AppIcon.vue";
 import LogStream from "../components/LogStream.vue";
 import {
   backupDb,
+  checkUpdate,
   clearCookies,
   clearRecords,
   confirmAction,
@@ -31,12 +32,25 @@ import {
   setSettings,
   setNameRules,
   setTheme,
+  updateInfo,
 } from "../api";
 import { pickDirectory, copyText } from "../utils/desktop";
 
 const active = ref("");
 const logLines = ref([]);
 const currentLog = ref("");
+const updater = ref({
+  ok: true,
+  mode: "off",
+  source: "dev",
+  version: "",
+  latestVersion: "",
+  state: "off",
+  message: "",
+  hint: "",
+});
+const checkingUpdate = ref(false);
+let updatePollTimer = 0;
 
 /**
  * 菜单项额外挂一个 data-test。n-menu 不会把任意属性透传到 DOM 上，
@@ -267,6 +281,106 @@ const PATHS = computed(() => [
   { label: "日志目录", value: info.value.log_dir || "—", open: true },
 ]);
 
+const UPDATE_MODE_LABEL = {
+  installed: "安装版",
+  notify: "便携版 / 回落版",
+  off: "源码运行",
+  browser: "浏览器调试",
+};
+
+const DATA_SOURCE_LABEL = {
+  installed: "用户数据目录（%APPDATA%）",
+  portable: "程序目录下的 data",
+  fallback: "用户目录（程序目录不可写）",
+  dev: "项目目录",
+  browser: "浏览器调试",
+};
+
+const updateModeLabel = computed(
+  () => UPDATE_MODE_LABEL[updater.value.mode] || updater.value.mode || "未知"
+);
+
+const dataSourceLabel = computed(
+  () => DATA_SOURCE_LABEL[updater.value.source] || updater.value.source || "未知"
+);
+
+const updateStateLabel = computed(() => {
+  const state = updater.value.state;
+  if (checkingUpdate.value || state === "checking") return "检查中";
+  return {
+    off: "不检查",
+    idle: "待检查",
+    latest: "已是最新",
+    available: updater.value.mode === "installed" ? "发现新版，下载中" : "发现新版",
+    downloaded: "等待重启安装",
+    unavailable: "不可用",
+    error: "检查失败",
+  }[state] || state || "未知";
+});
+
+const canCheckUpdate = computed(() => (
+  !checkingUpdate.value
+  && ["installed", "notify"].includes(updater.value.mode)
+  && !["off", "unavailable"].includes(updater.value.state)
+));
+
+const updateDetail = computed(
+  () => updater.value.message || updater.value.hint || "暂无更新状态。"
+);
+
+function normalizeUpdater(snapshot = {}) {
+  return {
+    ok: snapshot.ok !== false,
+    mode: String(snapshot.mode || "off"),
+    source: String(snapshot.source || "dev"),
+    version: String(snapshot.version || ""),
+    latestVersion: String(snapshot.latestVersion || ""),
+    state: String(snapshot.state || "idle"),
+    message: String(snapshot.message || ""),
+    hint: String(snapshot.hint || ""),
+  };
+}
+
+function stopUpdatePoll() {
+  if (!updatePollTimer) return;
+  clearTimeout(updatePollTimer);
+  updatePollTimer = 0;
+}
+
+function scheduleUpdatePoll() {
+  stopUpdatePoll();
+  if (active.value !== "diagnostics") return;
+  if (updater.value.mode !== "installed") return;
+  if (!["checking", "available"].includes(updater.value.state)) return;
+  updatePollTimer = setTimeout(async () => {
+    await loadUpdateInfo();
+  }, 2000);
+}
+
+async function loadUpdateInfo() {
+  const snapshot = normalizeUpdater(await updateInfo());
+  if (active.value !== "diagnostics") return;
+  updater.value = snapshot;
+  scheduleUpdatePoll();
+}
+
+async function doCheckUpdate() {
+  if (!canCheckUpdate.value) return;
+  stopUpdatePoll();
+  checkingUpdate.value = true;
+  updater.value = normalizeUpdater({
+    ...updater.value,
+    state: "checking",
+    message: "正在检查更新…",
+  });
+  try {
+    updater.value = normalizeUpdater(await checkUpdate());
+  } finally {
+    checkingUpdate.value = false;
+    scheduleUpdatePoll();
+  }
+}
+
 async function copyPath(value) {
   const ok = await copyText(value);
   notify(ok, ok ? "已复制" : "复制失败", value);
@@ -395,11 +509,13 @@ watch(active, async (value, prev) => {
   if (value === "diagnostics") {
     refreshLogs();
     refreshSystemInfo();
+    loadUpdateInfo();
     autoLoadLatestLog();
     stopUptimeTimer();
     uptimeTimer = setInterval(refreshSystemInfo, 5000);
   } else {
     stopUptimeTimer();
+    stopUpdatePoll();
   }
 });
 
@@ -433,6 +549,7 @@ onBeforeRouteLeave(async () => {
 
 onUnmounted(() => {
   stopUptimeTimer();
+  stopUpdatePoll();
   clearTimeout(flashTimer);
 });
 </script>
@@ -598,6 +715,33 @@ onUnmounted(() => {
                 打开
               </n-button>
             </div>
+          </div>
+
+          <div class="update-box" data-test="update-section">
+            <div class="update-head">
+              <div>
+                <div class="update-title">软件更新</div>
+                <div class="update-sub">安装版自动下载，便携版下载整份新包替换</div>
+              </div>
+              <n-button
+                size="small" type="primary" secondary
+                :loading="checkingUpdate" :disabled="!canCheckUpdate"
+                data-test="update-check" @click="doCheckUpdate"
+              >
+                <template #icon><AppIcon name="refresh" :size="14" /></template>
+                检查更新
+              </n-button>
+            </div>
+            <div class="update-meta">
+              <span class="kv"><i>当前版本</i><b>{{ updater.version || "—" }}</b></span>
+              <span class="kv"><i>安装形态</i><b>{{ updateModeLabel }}</b></span>
+              <span class="kv"><i>数据位置</i><b>{{ dataSourceLabel }}</b></span>
+              <span class="kv"><i>更新状态</i><b data-test="update-status" :data-state="updater.state">{{ updateStateLabel }}</b></span>
+            </div>
+            <div class="update-message" :class="{ error: updater.state === 'error' }">
+              {{ updateDetail }}
+            </div>
+            <div v-if="updater.hint" class="update-hint">{{ updater.hint }}</div>
           </div>
 
           <div class="ops">
@@ -908,6 +1052,43 @@ onUnmounted(() => {
   border: 1px solid var(--line);
   border-radius: var(--r-md);
   overflow: hidden;
+}
+.update-box {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-sm);
+  padding: var(--sp-sm) var(--sp-md);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--bg-hover);
+}
+.update-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-md);
+}
+.update-title {
+  color: var(--text-1);
+  font-size: var(--fs-body);
+}
+.update-sub,
+.update-hint {
+  color: var(--text-3);
+  font-size: var(--fs-note);
+}
+.update-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px var(--sp-lg);
+}
+.update-message {
+  color: var(--text-2);
+  font-size: var(--fs-aux);
+}
+.update-message.error {
+  color: var(--err);
 }
 .path-row {
   display: flex;

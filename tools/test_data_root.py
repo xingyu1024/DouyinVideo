@@ -61,6 +61,32 @@ def read_export(name: str):
     return json.loads(proc.stdout)
 
 
+def call_migrate(arg):
+    """调 migrateLegacyUserData，注入假 exists/rename，避免把测试写到真实 APPDATA。"""
+    script = """
+const m = require(process.argv[1]);
+const a = JSON.parse(process.argv[2]);
+const exists = new Set(a.exists || []);
+const calls = [];
+const result = m.migrateLegacyUserData({
+  legacyDir: a.legacyDir,
+  targetDir: a.targetDir,
+  existsSync: (p) => exists.has(p),
+  renameSync: (from, to) => {
+    if (a.fail) throw new Error("directory busy");
+    calls.push([from, to]);
+  },
+});
+process.stdout.write(JSON.stringify({ result, calls }));
+"""
+    proc = subprocess.run(
+        [NODE, "-e", script, str(MODULE), json.dumps(arg)],
+        capture_output=True, text=True, encoding="utf-8")
+    if proc.returncode != 0:
+        raise RuntimeError(f"node 报错：{proc.stderr.strip()[:300]}")
+    return json.loads(proc.stdout)
+
+
 def touch_marker(exe_dir: Path) -> Path:
     marker = exe_dir / "PORTABLE"
     marker.write_text("", encoding="utf-8")
@@ -181,6 +207,10 @@ def test_main_wiring():
     check("exe 目录取的是 exe 所在位置", 'app.getPath("exe")' in MAIN_JS)
     check("结论喂给 userData", 'app.setPath("userData", dataRootInfo.root)' in MAIN_JS)
     check("结论喂给内核", "spawnEnv.DY_DATA_ROOT = dataRootInfo.root" in MAIN_JS)
+    check("打包名固定在读 userData 之前，旧目录名显式拼出",
+          "app.setName(APP_NAME);" in MAIN_JS
+          and 'path.join(app.getPath("appData"), LEGACY_APP_NAME)' in MAIN_JS
+          and MAIN_JS.index("app.setName(APP_NAME)") < MAIN_JS.index('app.getPath("userData")'))
     check("开发态不注入（root 空串时跳过）",
           "if (dataRootInfo && dataRootInfo.root) spawnEnv.DY_DATA_ROOT" in MAIN_JS)
     check("判定排在 whenReady 之前（setPath 过了这点就失效）",
@@ -190,6 +220,42 @@ def test_main_wiring():
           MAIN_JS.index("spawnEnv.DY_DATA_ROOT") < MAIN_JS.index("const child = spawn("))
     check("判定结果进了统一日志", "dataRootInfo.why" in MAIN_JS and "kernelNote(" in MAIN_JS)
     check("回落那一档报成 warn", 'dataRootInfo.warn ? "warn" : "info"' in MAIN_JS)
+    check("旧目录迁移撞到已存在目标时改用旧目录并告警",
+          'migrated.reason === "target-exists"' in MAIN_JS
+          and "root: migrated.root" in MAIN_JS
+          and "warn: true" in MAIN_JS)
+
+
+def test_legacy_user_data():
+    section("【5】旧包名用户目录迁移")
+    legacy = r"C:\Users\x\AppData\Roaming\douyin-downloader-ui"
+    target = r"C:\Users\x\AppData\Roaming\DouyinVideo"
+
+    same = call_migrate({"legacyDir": target, "targetDir": target, "exists": [legacy]})
+    check("目标与旧目录相同 → 不迁移", same["calls"] == [] and same["result"]["reason"] == "same",
+          str(same))
+
+    none = call_migrate({"legacyDir": legacy, "targetDir": target, "exists": []})
+    check("没有旧目录 → 直接用新目录",
+          none["calls"] == [] and none["result"]["root"] == target
+          and none["result"]["reason"] == "no-legacy", str(none))
+
+    existing = call_migrate({"legacyDir": legacy, "targetDir": target, "exists": [legacy, target]})
+    check("新目录已存在 → 继续使用旧目录，不碰其中一侧的数据",
+          existing["calls"] == [] and existing["result"]["root"] == legacy
+          and existing["result"]["reason"] == "target-exists"
+          and existing["result"]["conflict"] is True, str(existing))
+
+    moved = call_migrate({"legacyDir": legacy, "targetDir": target, "exists": [legacy]})
+    check("旧目录存在且新目录没占用 → 整体改名",
+          moved["calls"] == [[legacy, target]] and moved["result"]["migrated"] is True
+          and moved["result"]["root"] == target, str(moved))
+
+    failed = call_migrate({"legacyDir": legacy, "targetDir": target,
+                           "exists": [legacy], "fail": True})
+    check("迁移失败 → 继续用旧目录，不把启动拦死",
+          failed["result"]["root"] == legacy and failed["result"]["migrated"] is False
+          and failed["result"]["reason"] == "failed", str(failed))
 
 
 def main() -> int:
@@ -204,6 +270,7 @@ def main() -> int:
     test_fs_probes()
     test_resolve_end_to_end()
     test_main_wiring()
+    test_legacy_user_data()
     return summary()
 
 

@@ -148,16 +148,46 @@ def scenario_task_and_events(client: Client, app: ApiApp) -> None:
     status, data = client.request("POST", "/api/tasks", {"mode": "不存在的模式"})
     check("未知模式被拒绝", data.get("ok") is False, str(data)[:160])
 
-    # 「只加入清单」走的是同一条任务通道：它也要开一次页面认身份，不能并发
-    status, data = client.request("POST", "/api/tasks",
-                                  {"mode": "author", "url": "https://v.douyin.com/abc/"})
-    check("只建档模式被受理", status == 200 and data.get("ok") is True, str(data)[:160])
-    deadline = time.time() + 5
-    while time.time() < deadline and app.runner.busy:
-        time.sleep(0.1)
-    check("author 模式带着链接路由到 register_author",
-          ("author", "https://v.douyin.com/abc/") in app.service.calls,
-          str(app.service.calls)[:200])
+    # 「只加入清单」走的是同一条任务通道：它也要开一次页面认身份，不能并发。
+    # 短链同样先展开，保证短链/长链不会把同一位主播建档两次。
+    original_resolve_short = api_app_module.resolve_short
+    original_register_author = app.service.register_author
+    author_entered = threading.Event()
+    author_release = threading.Event()
+
+    def blocking_register_author(url=None):
+        author_entered.set()
+        if not author_release.wait(5):
+            raise TimeoutError("author 测试没有及时放行")
+        return original_register_author(url)
+
+    api_app_module.resolve_short = lambda url, timeout=10: long_url
+    app.service.register_author = blocking_register_author
+    try:
+        app.service.calls.clear()
+        status, first = client.request(
+            "POST", "/api/tasks", {"mode": "author", "url": short_url}
+        )
+        check("只建档模式被受理", status == 200 and first.get("ok") is True, str(first)[:160])
+        check("建档任务已进入运行窗口", author_entered.wait(2), "register_author 未开跑")
+        status, second = client.request(
+            "POST", "/api/tasks", {"mode": "author", "url": long_url}
+        )
+        check("同一主播的建档短链与长链第二次去重",
+              status == 200 and second.get("duplicate") is True,
+              str(second)[:160])
+        author_release.set()
+        deadline = time.time() + 5
+        while time.time() < deadline and app.runner.busy:
+            time.sleep(0.1)
+        check("author 模式只跑一次且使用展开后的长链",
+              app.service.calls.count(("author", long_url)) == 1
+              and ("author", short_url) not in app.service.calls,
+              str(app.service.calls)[:200])
+    finally:
+        author_release.set()
+        app.service.register_author = original_register_author
+        api_app_module.resolve_short = original_resolve_short
     # 界面靠 task begin 的 name 认出「这趟没有文件可数」，把进度条换成一行字；
     # 这个键名丢了不会报错，只会在建档时又冒出那根 0% 的条子。
     begins = [e for e in app.bus.recent()
@@ -450,25 +480,30 @@ def scenario_observer_throttle() -> None:
     check("逐次广播的总字节数与回调总量一致", sum(deltas) == 140, str(sum(deltas)))
 
     # ④ 槽位隔离 + 收尾清状态
-    bus3 = EventBroadcaster()
-    both = _spy_progress(bus3, [])
-    two = ApiObserver(bus3, flush_seconds=600.0)
-    two.on_start(0, job, total=1000)
-    two.on_start(1, job, total=1000)
-    two.on_progress(0, 5)
-    two.on_progress(1, 9)
-    pairs = [(e.get("slot"), e.get("delta")) for e in both
-             if e.get("phase") == "progress"]
-    check("每个槽位各自享有一次广播（互不吞并）",
-          sorted(pairs) == [(0, 5), (1, 9)], str(pairs))
+    with patch("app.api_context.time.monotonic", return_value=0.1):
+        bus3 = EventBroadcaster()
+        both = _spy_progress(bus3, [])
+        two = ApiObserver(bus3, flush_seconds=600.0)
+        two.on_start(0, job, total=1000)
+        two.on_start(1, job, total=1000)
+        two.on_progress(0, 5)
+        two.on_progress(1, 9)
+        pairs = [(e.get("slot"), e.get("delta")) for e in both
+                 if e.get("phase") == "progress"]
+        check("每个槽位各自享有一次广播（互不吞并）",
+              sorted(pairs) == [(0, 5), (1, 9)], str(pairs))
 
-    two.on_finish(0, DownloadResult(job=job, ok=True, size=5))
-    two.on_start(0, job, total=1000)
-    two.on_progress(0, 3)
-    last0 = [e.get("delta") for e in both
-             if e.get("phase") == "progress" and e.get("slot") == 0][-1]
-    check("on_finish 清掉了该槽位的累积量（新一次只有 3，不是 5+3）",
-          last0 == 3, str(last0))
+        two.on_finish(0, DownloadResult(job=job, ok=True, size=5))
+        two.on_start(0, job, total=1000)
+        two.on_progress(0, 3)
+        progress0 = [
+            e.get("delta") for e in both
+            if e.get("phase") == "progress" and e.get("slot") == 0
+        ]
+        check("槽位 0 产生了进度事件", bool(progress0), str(progress0))
+        last0 = progress0[-1] if progress0 else None
+        check("on_finish 清掉了该槽位的累积量（新一次只有 3，不是 5+3）",
+              last0 == 3, str(last0))
 
 
 def scenario_cookie_bridge(client: Client, app: ApiApp) -> None:
