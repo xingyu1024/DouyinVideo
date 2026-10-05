@@ -5,20 +5,15 @@
 
 ## 能做什么
 
-五类采集任务，GUI 与 CLI 共用同一内核：
+三类采集任务，GUI 与 CLI 共用同一内核：
 
 | 功能 | 输入 | 落盘目录 |
 |---|---|---|
 | 主页作品 | 用户主页链接 | `video/主页/作者` |
-| 喜欢作品 | 用户主页链接（自动跳喜欢页） | `video/喜欢/作者` |
 | 作品合集 | 合集链接 | `video/合集/作者/合集名` |
-| 我的收藏 | 无（登录后自动） | `video/收藏/作者` |
 | 批量下载 | 库里的下载清单 | 各自目录 |
 
 链接支持直接粘贴整段分享文案，程序会自动提取网址。**首次运行需扫码登录**，cookie 存进库。
-
-> GUI 主页只保留「粘贴链接即识别」一个入口；「我的喜欢 / 我的收藏」的免链接按钮已撤下
-> （见 [docs/决策记录.md](docs/决策记录.md) D29），但 `like` / `favorite` 两个 CLI 命令仍然可用。
 
 ## 快速开始
 
@@ -39,9 +34,7 @@ yarn start        # 自动 vite build 后打开窗口，外壳自己拉起内核
 ```bash
 python main.py                                   # 交互菜单（界面起不来时的回归基准）
 python main.py home --url "https://v.douyin.com/xxxxx/"
-python main.py like  --url "长按复制此条消息… https://v.douyin.com/xxxxx/"
 python main.py collection --url "https://www.douyin.com/collection/xxx"
-python main.py favorite                          # 我的收藏，无需链接
 python main.py batch --threads 8                 # 按清单批量，仅本次生效不写库
 python main.py show                              # 查看全部设置
 python main.py set thread_count 8                # 持久化改设置
