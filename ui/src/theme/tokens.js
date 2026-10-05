@@ -53,28 +53,44 @@ export const chrome = {
 /**
  * 科技感光效（Inspira/Aceternity 那一族效果的落地色）。
  *
- * 只服务三处：全局背景网格、"正在干活"的元素外圈流光（BorderBeam）、
- * 光标掠过卡片时的那一点追光（CardSpotlight）。不做满屏霓虹 ——
- * 光效一旦铺满就等于没有重点。
+ * 深色是主战场。上一版只给了网格与两团光晕，alpha 压到 0.035/0.16，
+ * 截图里根本读不出来——"有骨架但看不见"就是界面被反馈死板的直接原因（D96 → D97）。
+ * 这一版把预算摊开到**分层**：背景一层极光带、面板一层发光描边、元素一层扫光，
+ * 每层各自很轻，叠起来才有纵深；任何单层单独看都不该抢过内容。
  *
- * 深色是主战场；浅色只留网格、光晕压到几乎看不见：白底上发光只会显得脏，
- * 而且浅色主题的承诺本来就只有"对比度达标"（决策记录 D96）。
+ * 仍然**不新增色相**：极光带与扫光用的都是品牌红与辅助青，深空蓝黑只出现在
+ * 中性底色的色相里。加第三种色相（靛蓝/紫色）是 AI 生成界面的典型长相，
+ * 而且会把"品牌红=主操作、辅助青=进行中"这套语义冲淡。
+ *
+ * 浅色不是换皮而是换手法：白底上发光只会显脏，所以光晕与极光带压到几乎为零，
+ * 改由 `sheen`（极淡的灰白扫光）与 `vignette`（页面四周收暗）撑层级。
  */
 export const glow = {
   dark: {
-    glowBrand: "rgba(254, 44, 85, 0.16)",
-    glowAlt: "rgba(37, 244, 238, 0.10)",
-    // 背景网格线：比 line 再弱两档，只够让眼睛知道"这里有坐标系"
-    gridLine: "rgba(255, 255, 255, 0.035)",
+    glowBrand: "rgba(254, 44, 85, 0.22)",
+    glowAlt: "rgba(37, 244, 238, 0.14)",
+    // 背景网格线：带一点冷调，跟深空底色同色相，比纯白线更不刺眼
+    gridLine: "rgba(160, 176, 224, 0.055)",
     beamFrom: "#FE2C55",
     beamTo: "#25F4EE",
+    // 极光带：背景层顶部那一条慢慢流动的渐变，两端仍是品牌红与辅助青
+    auroraA: "rgba(254, 44, 85, 0.17)",
+    auroraB: "rgba(37, 244, 238, 0.11)",
+    // 扫光高光带：主按钮与命令条上斜着掠过的一道亮
+    sheen: "rgba(255, 255, 255, 0.42)",
+    // 页面四周收暗：把视线压回中间的内容区，比加边框更含蓄
+    vignette: "rgba(0, 0, 0, 0.55)",
   },
   light: {
-    glowBrand: "rgba(254, 44, 85, 0.05)",
-    glowAlt: "rgba(0, 124, 121, 0.04)",
-    gridLine: "rgba(0, 0, 0, 0.045)",
+    glowBrand: "rgba(254, 44, 85, 0.06)",
+    glowAlt: "rgba(0, 124, 121, 0.05)",
+    gridLine: "rgba(20, 26, 48, 0.05)",
     beamFrom: "#D81E44",
     beamTo: "#007C79",
+    auroraA: "rgba(254, 44, 85, 0.05)",
+    auroraB: "rgba(0, 124, 121, 0.04)",
+    sheen: "rgba(20, 26, 48, 0.10)",
+    vignette: "rgba(20, 26, 48, 0.10)",
   },
 };
 
@@ -89,25 +105,32 @@ export const fixed = {
   media: "#000000",
 };
 
-/** 深色（默认主题）。 */
+/**
+ * 深色（默认主题）—— 深空蓝黑。
+ *
+ * 三级底色的色相统一往冷调偏，且**明度差拉开到 6~8**（旧版 #101014/#17171A/#1F1F24
+ * 只差 5~8 但全是中性灰，眼睛读成"同一张平面"）。层级靠底色明度差而不是阴影，
+ * 这条没变；变的是冷调让发光有得反、中性灰底上红光只会显脏。
+ * bgBase 与 electron/main.js 的 WINDOW_BG 由守卫【5】钉住必须相等。
+ */
 export const dark = {
   name: "dark",
-  bgBase: "#101014",
-  bgSurface: "#17171A",
-  bgElevated: "#1F1F24",
+  bgBase: "#0A0C14",
+  bgSurface: "#11141F",
+  bgElevated: "#171B29",
   bgHover: "rgba(255, 255, 255, 0.06)",
   bgActive: "rgba(255, 255, 255, 0.10)",
   // 中性弱填充：头像占位、进度条轨道这类"没有交互、只是垫一层"的底
-  fillSoft: "rgba(255, 255, 255, 0.07)",
-  text1: "#F2F2F7",
-  text2: "#A1A1A6",
-  text3: "#6E6E73",
-  line: "rgba(255, 255, 255, 0.09)",
-  lineStrong: "rgba(255, 255, 255, 0.16)",
-  scrollbar: "rgba(255, 255, 255, 0.18)",
-  scrollbarHover: "rgba(255, 255, 255, 0.28)",
+  fillSoft: "rgba(160, 176, 224, 0.09)",
+  text1: "#F5F6FA",
+  text2: "#A3A9BC",
+  text3: "#6C7288",
+  line: "rgba(160, 176, 224, 0.13)",
+  lineStrong: "rgba(160, 176, 224, 0.24)",
+  scrollbar: "rgba(160, 176, 224, 0.22)",
+  scrollbarHover: "rgba(160, 176, 224, 0.34)",
   // 输入类控件的填充色：比卡片再抬一档，让"可输入"一眼可辨
-  inputBg: "rgba(255, 255, 255, 0.04)",
+  inputBg: "rgba(160, 176, 224, 0.06)",
   // 品牌色实心按钮上的文字
   onBrand: "#FFFFFF",
   brandBase: brand.base,
@@ -127,22 +150,27 @@ export const dark = {
   infoSoft: "rgba(10, 132, 255, 0.12)",
 };
 
-/** 浅色。品牌色与功能色都取"当文字也读得清"的那一档。 */
+/**
+ * 浅色。品牌色与功能色都取"当文字也读得清"的那一档。
+ *
+ * 中性色同样转冷（旧版是 rgba(0,0,0,x) 的纯黑灰，跟深色那套冷调完全不是一套语言）。
+ * 浅色不靠发光靠明度与投影：底色给一点点冷灰，卡片保持纯白，浮层再加 shadow.heavy。
+ */
 export const light = {
   name: "light",
-  bgBase: "#F4F4F6",
+  bgBase: "#EEF0F5",
   bgSurface: "#FFFFFF",
   bgElevated: "#FFFFFF",
-  bgHover: "rgba(0, 0, 0, 0.04)",
-  bgActive: "rgba(0, 0, 0, 0.07)",
-  fillSoft: "rgba(0, 0, 0, 0.06)",
-  text1: "#1C1C1E",
-  text2: "#5A5A5F",
-  text3: "#8E8E93",
-  line: "rgba(0, 0, 0, 0.09)",
-  lineStrong: "rgba(0, 0, 0, 0.18)",
-  scrollbar: "rgba(0, 0, 0, 0.22)",
-  scrollbarHover: "rgba(0, 0, 0, 0.32)",
+  bgHover: "rgba(20, 26, 48, 0.045)",
+  bgActive: "rgba(20, 26, 48, 0.08)",
+  fillSoft: "rgba(20, 26, 48, 0.06)",
+  text1: "#14161C",
+  text2: "#4E5361",
+  text3: "#767C8C",
+  line: "rgba(20, 26, 48, 0.11)",
+  lineStrong: "rgba(20, 26, 48, 0.20)",
+  scrollbar: "rgba(20, 26, 48, 0.22)",
+  scrollbarHover: "rgba(20, 26, 48, 0.32)",
   inputBg: "#FFFFFF",
   onBrand: "#FFFFFF",
   brandBase: brand.base,

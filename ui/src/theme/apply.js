@@ -53,6 +53,10 @@ export function themeVars(mode = "dark") {
     "--grid-line": t.gridLine,
     "--beam-from": t.beamFrom,
     "--beam-to": t.beamTo,
+    "--aurora-a": t.auroraA,
+    "--aurora-b": t.auroraB,
+    "--sheen": t.sheen,
+    "--vignette": t.vignette,
 
     "--font-family": font.family,
     "--font-mono": font.mono,

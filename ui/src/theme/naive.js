@@ -117,7 +117,9 @@ export function buildOverrides(mode = "dark") {
       border: `1px solid ${t.line}`,
       borderHover: `1px solid ${t.lineStrong}`,
       borderFocus: `1px solid ${t.brandBase}`,
-      boxShadowFocus: `0 0 0 2px ${t.brandSoft}`,
+      // 聚焦环加宽到 3px：深色底上 2px 的品牌浅底几乎读不出来，
+      // 而"光标在哪"是键盘操作唯一的线索。
+      boxShadowFocus: `0 0 0 3px ${t.brandSoft}, 0 0 12px ${t.brandSoft}`,
       color: t.inputBg,
       placeholderColor: t.text3,
     },
@@ -132,7 +134,9 @@ export function buildOverrides(mode = "dark") {
 
     DataTable: {
       borderRadius: radius.lg,
-      thColor: t.bgSurface,
+      // 表头比表体抬一档底色：原来 th/td 同为 bgSurface，整张表就是一块平板，
+      // 只有 1px 线分隔——层级全靠描边撑，是"死板"的另一半来源。
+      thColor: t.bgElevated,
       thTextColor: t.text2,
       thFontWeight: font.weight.medium,
       tdColor: t.bgSurface,
@@ -243,8 +247,8 @@ export function buildOverrides(mode = "dark") {
           borderHover: `1px solid ${t.lineStrong}`,
           borderFocus: `1px solid ${t.brandBase}`,
           borderActive: `1px solid ${t.brandBase}`,
-          boxShadowFocus: `0 0 0 2px ${t.brandSoft}`,
-          boxShadowActive: `0 0 0 2px ${t.brandSoft}`,
+          boxShadowFocus: `0 0 0 3px ${t.brandSoft}, 0 0 12px ${t.brandSoft}`,
+          boxShadowActive: `0 0 0 3px ${t.brandSoft}, 0 0 12px ${t.brandSoft}`,
         },
         InternalSelectMenu: {
           borderRadius: radius.md,
