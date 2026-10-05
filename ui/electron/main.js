@@ -650,8 +650,8 @@ function startUpdater() {
     return;
   }
   if (!feed && !updateSourcePresent(process.resourcesPath)) {
-    // M5 之前仓库没有远端、electron-builder 也就不会落 app-update.yml，
-    // 更新这条路本来就是断的 —— 这里让它安静地不动作，而不是每次启动喷一条错误。
+    // 源码态或没配 publish 的产物里没有 app-update.yml，更新这条路本来就是断的 ——
+    // 这里让它安静地不动作，而不是每次启动喷一条错误。
     const message = `更新检查：没有更新源，跳过（${why}）`;
     log(message);
     kernelNote(message);

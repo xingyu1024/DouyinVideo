@@ -11,7 +11,7 @@
 > **M3 主体同日验通过**（真外壳 + 冻结内核：85/85 界面端到端 + 17 项采集下载探针），
 > **M4 同日在本机出包验通过**（一键脚本跑通，真 portable 包 27/27：载荷布局、packaged 分支、
 > 前端从 `resources/ui-dist` 喂、数据根落包内且 `%APPDATA%` 分毫未动）——
-> 新方案的生死题已落定，**剩下的是 M5 发布与干净 VM 复测，不再是可行性问题**。
+> 新方案的生死题已落定，**剩下的是 M5 实发与干净 VM 复测，不再是可行性问题**。
 > 旧实测数字保留在 §11 留档，标明适用条件。
 
 ## 1. 目标与范围
@@ -38,7 +38,7 @@
 | Portable 数据位置 | 优先 exe 旁边的 `data\`，**目录不可写则回落 `%APPDATA%`** | 保留便携版"配置跟着走"的预期，同时不至于被丢进 `Program Files` 就跑不起来。判定在外壳做，内核仍只认 `DY_DATA_ROOT` 一条缝 |
 | 数据目录 | 迁到 `%APPDATA%\DouyinVideo\`（安装版） | 只读安装目录写不进 cookie 库，硬约束 |
 | 签名 | 暂不做 | 零成本内测；正式对外前需补（见 §7 升级路径） |
-| 更新 | GitHub Releases + electron-updater | 免费、现成；需先建远端仓库（当前无）。**自动更新只覆盖 NSIS 版**，portable 版靠重新下载 zip |
+| 更新 | GitHub Releases + electron-updater | 免费、现成；远端仓库和发布 workflow 已接线。**自动更新只覆盖 NSIS 版**，portable 版靠重新下载 zip |
 
 ## 3. 现状与硬约束（均已核对代码）
 
@@ -116,17 +116,18 @@ DouyinVideo/                     ← 共用载荷（`dir` 产物）
 排除规则是第二份真相，会和真实依赖漂移；归类只有一条真相，加依赖时不可能忘了改这里
 （见决策记录 D41）。外壳侧的其余约束不变：只 `require('electron')` + node 内置 + 同目录 js。
 
-发布时产出三个文件到 GitHub Releases：
+发布时产出四个文件到 GitHub Releases：
 
 | 产物 | 由什么生成 | 用途 | 自动更新 |
 |---|---|---|---|
 | `DouyinVideo-Setup-1.0.0.exe` | NSIS 包装上面的载荷 | 普通用户双击安装到 `%LOCALAPPDATA%\Programs\DouyinVideo\` | ✅ electron-updater |
+| `DouyinVideo-Setup-1.0.0.exe.blockmap` | NSIS 一并产出 | 增量更新的块映射；缺失时安装版仍可更新，但会退化为整包下载 | — |
 | `DouyinVideo-1.0.0-portable.zip` | 直接把载荷压成 zip | 解压到任意目录，双击里面的 `DouyinVideo.exe` 即用 | ❌ 重新下载 zip |
 | `latest.yml` | electron-builder 一并产出 | electron-updater 的清单 | — |
 
-> **M4 首版没有 `latest.yml`**：`publish` 段整块注释掉了。仓库**还没有远端**，
-> owner 填了就是猜的，而 electron-updater 会照着它去拉清单——指错仓库比不指更糟。
-> 留到 M5 建好仓库再补（见 §5 M5、决策记录 D37 的同类理由）。
+> **M4 首版没有 `latest.yml`**，因为当时 `publish` 还处于注释状态。M5 已把
+> `publish` 指向真实的 `xingyu1024/DouyinVideo`；`release.yml` 在 tag 构建后
+> 把上面四个文件统一上传，安装版会据此查 GitHub Releases。
 
 运行时写入位置（**都不在安装/解压目录内，除非可写**）：
 
@@ -371,10 +372,11 @@ r2 之后，**"冻结内核能不能接管 Electron 的 Chromium"是整条方案
 `D:\tmp\m4\probe.py` **27/27 全绿**，包内 `resources/ui-dist` 的 JS 里能搜到本次新增的
 `taskbar-batch` 锚点（证明装出去的是新前端，不是存货）。
 
-### M5 — 发布与自动更新 🔶 代码已落地 + 真包离线验收通过（2026-09-25），远端待用户建
+### M5 — 发布与自动更新 ✅ 发布接线已落地，实发与干净 VM 复测待执行（2026-10-05）
 
-原计划的四件事里，**更新链路与版本单源已做完**，"建仓库 + 发 Release"按用户的决定
-（"先只写代码，远端我自己建"）留给用户，代码这边不需要再改一行就能接上。
+远端仓库已经建立。更新链路、版本单源、`publish` 配置和 Release workflow 都已落地：
+推与 `pyproject.toml` 版本一致的 `v<版本>` tag 后，workflow 会在 Windows runner 上
+重新出包，并把安装包、`blockmap`、portable zip 与 `latest.yml` 传入对应 Release。
 
 落地位置：`ui/electron/updater.js`（分档/比较/规划/接线四段纯函数 + `attachUpdater`）、
 `ui/electron/main.js` 的 `startUpdater()`（窗口建好后延迟 8s 查）、
@@ -402,12 +404,13 @@ r2 之后，**"冻结内核能不能接管 Electron 的 Chromium"是整条方案
 | 源指向已关掉的端口 | `2026-09-25 18:44:23 WARN [shell] [外壳] 更新检查失败（忽略）： net::ERR_CONNECTION_REFUSED`，程序照常跑 |
 
 另有 `tools/test_updater.py` 80 项（含 5 段纯函数 + 注入假 updater 的接线断言）、
-`tools/test_packaging.py` 新增 13 项（版本三处一致、`sync_version.py --check`、
-运行期依赖只允许 `electron-updater`、`publish` 仍为注释）。
+`tools/test_packaging.py` 覆盖版本三处一致、`sync_version.py --check`、
+运行期依赖只允许 `electron-updater`、`publish` 指向真实远端，以及 Release workflow
+的 tag 校验、产物收集和可重跑覆盖资产。
 
-**还差的（都属"发布"不属"代码"）**：建远端并启用 `publish:`、真发一个 1.0.1 让
-1.0.0 的**安装版**走一遍 `quitAndInstall`（本机验不了：装它会写用户的
-`%APPDATA%\DouyinVideo`）。
+**还差的**：真推 `v1.0.0` tag 让 workflow 跑通并把四个资产挂到 Release；再发一个
+1.0.1 让 1.0.0 的**安装版**走一遍 `quitAndInstall`（本机验不了：装它会写用户的
+`%APPDATA%\DouyinVideo`）。干净 Windows VM 的双产物复测仍属 §8 清单。
 
 
 ### M6 — （正式对外前）签名
@@ -549,10 +552,11 @@ r2 重置过一次状态，此后边跑边记（下列"已完成"均指 2026-09-
   真 portable 包 27 项验收全绿（见 §5 M4 的证据表与四个坑）。
   **构建顺序不能反：先 PyInstaller 再 builder**（M3 主体用旧 `dist/` 存货踩过一次，见 §5 M3）。
   未做：Setup.exe 真装 + 干净 VM 双产物复测（属 §8 清单）。
-- **M5** 发布 + 更新：0.5 天（含建远端）。🔶 **代码侧已完成**——更新链路 + 版本单源
-  落地并在真 portable 包上离线验过 21 项（见 §5 M5 的证据表），新增 80 + 13 项测试。
-  未做：建远端、启用 `publish`、发 1.0.1 让**安装版**走一遍 `quitAndInstall`。
-- 合计剩余约 **0.5 天**（M1/M2a/M2b/M2c/M3/M4 已收工，M5 只差发布）。
+- **M5** 发布 + 更新：0.5 天。✅ **发布接线已落地**——更新链路 + 版本单源在真
+  portable 包上离线验过 21 项，`publish` 指向真实远端，Release workflow 负责
+  出包与上传；新增 80 + 13 项测试。待做：真发 tag 实发、发 1.0.1 让**安装版**
+  走一遍 `quitAndInstall`。
+- 合计剩余约 **0.5 天**（M1/M2a/M2b/M2c/M3/M4 已收工，M5 只差实发与 VM 验收）。
   r2 省掉了打包浏览器的准备，而它换来的新风险（M3-0）也已实测排除，
   **剩下的全是工程活，没有可行性悬念**。
 
@@ -565,9 +569,10 @@ M2c（外壳算根）判定侧也已落地——数据根由 `PORTABLE` 标记�
 **M3 主体**同日验通过：真外壳拉起冻结内核，接管、登录态桥、真实采集与落盘全部成立。
 **M4 同日验通过（本机）**：一键出包跑通，真 portable 包 27 项全绿，
 D35（标记定数据根）与 D36（前端解在 asar 外）两条决定在**装出来的东西**上成立。
-**M5 代码侧同日验通过（本机、离线）**：更新检查按产物形态分档、版本三处单源，
-真 portable 包 21 项全绿；剩下的是**发布动作**而不是代码——建 GitHub 远端（当前无远端，
-按用户的决定由他自己建）、取消 `publish` 段的注释、发 1.0.0 三件套。
+**M5 发布接线已落地（2026-10-05）**：更新检查按产物形态分档、版本三处单源，
+真 portable 包 21 项全绿；`publish` 已指向 `xingyu1024/DouyinVideo`，新增的
+`release.yml` 会在 tag 上重新出包并上传安装包、`blockmap`、portable zip 与
+`latest.yml`。还差的是**实发动作**：推 `v1.0.0` tag 并核对 Release 四个资产。
 另有两格**不阻塞发布但未做**：Setup.exe 真装复测、干净 Windows VM 的双产物清单（§8）。
 
 ## 11. 旧方案（r1）实测留档

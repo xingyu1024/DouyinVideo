@@ -109,6 +109,12 @@ PS1 的 BOM、数据根判定、内核启动计划、更新器分档、预览口
 `test_protocol_guard.py` 与 `test_ui_e2e.py` 要真起 Electron 与图形环境，不进 CI，
 按下面「改界面后四步验证」在本机跑。
 
+发布走另一个 workflow `.github/workflows/release.yml`：推一个与 `pyproject.toml`
+版本一致的 `v<版本>` tag（例 `v1.0.0`）会先跑 `--skip-electron` 回归，再跑一遍
+PyInstaller + electron-builder，把 `DouyinVideo-Setup-<版本>.exe`、对应 `.blockmap`、
+`DouyinVideo-<版本>-portable.zip` 与 `latest.yml` 传进对应的 GitHub Release；手动触发
+只出包传 artifact，不动 Release。
+
 `test_ui_e2e.py` 有一批用例读 `config/config.db` 里的真实数据（行内采集按钮、修改弹窗、最近下载、
 记录路径能不能还原），空库时它们跳过而不是失败，库里有主播和下载记录时会多出一批
 （本机开发库实测 103 项，干净检出远少于这个数）：

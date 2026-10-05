@@ -14,9 +14,9 @@
  *
  * 更新源不在这里写死。electron-builder 只有在 `publish` 段存在时才会往
  * `resources/app-update.yml` 落配置，electron-updater 运行时读的就是这个文件；
- * 我们仓库还没有远端、publish 被注释掉，于是这个文件不存在 ——
- * `updateSourcePresent()` 就是那道闸：**没配置就安静地不查**，
- * M5 补上 publish 之后不用改一行代码自动生效。
+ * M5 已把 publish 指向真实远端，所以打包态这个文件存在、安装版会自动查
+ * GitHub Releases —— `updateSourcePresent()` 仍是那道闸：**没配置就安静地不查**，
+ * 源码态与没配 publish 的产物都不会产生任何网络请求。
  *
  * `decideMode()` / `compareVersions()` / `updateSourcePresent()` / `planFor()`
  * 都是纯函数（探测结果当参数注入），分支在 tools/test_updater.py 里逐条可测；

@@ -50,10 +50,13 @@ nsis:
 # 暂不签名（内测阶段先吃 SmartScreen 蓝条），见设计稿 §7 的升级路径
 forceCodeSigning: false
 
-# publish 段留给 M5：现在仓库**还没有远端**，owner 填了就是猜的，
-# 而 electron-updater 会照着它去拉 latest.yml——指错仓库比不指更糟。
-# M5 建好 GitHub 仓库后按真实的 owner/repo 补上，同时把 version 从 1.0.0 起步。
-# publish:
-#   provider: github
-#   owner: <M5 确定>
-#   repo: DouyinVideo
+# 发布源（M5 已接线）：与真实远端 xingyu1024/DouyinVideo 对齐。
+# 有这一段，builder 才会落 resources/app-update.yml 与 latest.yml，安装版据此走
+# electron-updater；portable 仍只提示重新下载 zip（决策记录 D38/D39）。
+#
+# 注意：真正上传 Release 由 .github/workflows/release.yml 的 gh release create 做，
+# builder 这边不上传 —— CI 的出包步骤刻意不注入 GH_TOKEN，免得它按 tag 抢跑。
+publish:
+  provider: github
+  owner: xingyu1024
+  repo: DouyinVideo

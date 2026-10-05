@@ -26,6 +26,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 YML = (ROOT / "ui" / "electron-builder.yml").read_text(encoding="utf-8")
 PS1 = (ROOT / "packaging" / "build_release.ps1").read_text(encoding="utf-8")
+REL_PATH = ROOT / ".github" / "workflows" / "release.yml"
+REL = REL_PATH.read_text(encoding="utf-8") if REL_PATH.exists() else ""
 NODE = shutil.which("node") or ""
 
 sys.path.insert(0, str(ROOT))
@@ -122,10 +124,18 @@ def main() -> int:
     # 下载记录都长在它下面的 data\，而 data\ 不在 win-unpacked 里 —— 重建目录
     # 等于把它们连根删掉。顺序也钉住：必须压完 zip 才放回（zip 里不许有 config.db）。
     i_keep = PS1.find("Move-Item $ExistingData $DataKeep")
-    i_restore = PS1.find("Move-Item $DataKeep $ExistingData")
-    check("重建 portable 目录前先把已有的 data\\ 挪走暂存", i_keep > 0)
+    i_restore_fn = PS1.find("function Restore-PortableData")
+    i_restore_body = PS1.find("Move-Item $DataKeep $ExistingData", i_restore_fn)
+    i_restore_call = PS1.find("Restore-PortableData", i_restore_body + 1)
+    i_outer_try = PS1.find("try {", i_keep)
+    check("重建 portable 目录前先把已有的 data\\ 挪走暂存",
+          i_keep > 0 and i_restore_fn > 0 and i_restore_body > i_restore_fn)
     check("压完 zip 再把 data\\ 放回（zip 里不许出现 config.db）",
-          0 < i_keep < i_zip < i_restore, f"{i_keep} / {i_zip} / {i_restore}")
+          0 < i_keep < i_zip < i_restore_call,
+          f"{i_keep} / {i_zip} / {i_restore_call}")
+    check("任一步失败也走同一个放回出口（数据不能卡在暂存目录）",
+          0 < i_keep < i_outer_try < i_restore_call,
+          f"{i_keep} / {i_outer_try} / {i_restore_call}")
 
     section("【4】spec 与忽略项")
     ignore = (ROOT / ".gitignore").read_text(encoding="utf-8")
@@ -195,10 +205,39 @@ def main() -> int:
           all(p in pkg.get("devDependencies", {}) for p in build_only),
           str(sorted(pkg.get("devDependencies", {}))))
     check("前端四包不在 dependencies", not any(p in deps for p in build_only), str(sorted(deps)))
-    check("builder 的 publish 段还没启用（仓库无远端，指错比不指更糟）",
-          re.search(r"^publish:", YML, re.M) is None)
+    # M5 已接上真实远端：publish 指向 xingyu1024/DouyinVideo，builder 才会落
+    # app-update.yml / latest.yml。owner 写错比不写更糟——安装版会去别人的 Release
+    # 拉更新，所以这里逐字钉住 owner/repo，而不是只认 "publish 存在"。
+    pub = block(YML, "publish")
+    check("publish 指向真实远端 xingyu1024/DouyinVideo（M5 已接线）",
+          "provider: github" in pub and "owner: xingyu1024" in pub
+          and "repo: DouyinVideo" in pub, pub.strip()[:200])
     check("但闸口已经留好：updater 靠 app-update.yml 存在与否自动生效",
           "app-update.yml" in (ROOT / "ui" / "electron" / "updater.js").read_text(encoding="utf-8"))
+
+    section("【7】GitHub Release 发布接线")
+    check("tag 与手动触发入口存在",
+          "tags:" in REL and '"v*"' in REL and "workflow_dispatch:" in REL)
+    check("发布 workflow 有 contents: write 权限", "contents: write" in REL)
+    check("发布前在可用 runner 上跑回归", "run_tests.py --skip-electron" in REL)
+    check("发布构建走一键出包脚本", "build_release.ps1" in REL)
+    check("tag 经环境变量进入脚本，版本单源逐字校验",
+          "RELEASE_TAG" in REL and "RELEASE_TAG.TrimStart('v')" in REL
+          and "${{ github.ref_name }}" in REL)
+    check("artifact 收齐安装包、blockmap、便携包与 latest.yml",
+          all(s in REL for s in (
+              "DouyinVideo-Setup-*.exe",
+              "DouyinVideo-Setup-*.exe.blockmap",
+              "DouyinVideo-*-portable.zip",
+              "latest.yml",
+          )))
+    check("Release 首次创建失败后可重跑覆盖资产",
+          "gh release view" in REL and "gh release upload" in REL
+          and "--clobber" in REL and "gh release create" in REL)
+    check("Release 资产名与构建产物逐字对应",
+          "DouyinVideo-Setup-$v.exe" in REL
+          and "DouyinVideo-$v-portable.zip" in REL
+          and "dist/app/latest.yml" in REL)
 
     return summary()
 

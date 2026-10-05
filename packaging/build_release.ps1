@@ -25,6 +25,24 @@ $KernelDir = Join-Path $Root "dist\kernel\douyin-kernel"
 
 function Step($msg) { Write-Host "`n==== $msg ====" -ForegroundColor Cyan }
 
+function Restore-PortableData {
+    if (-not $Kept) { return }
+    if (-not (Test-Path $DataKeep)) {
+        Write-Warning "data\ 暂存目录不存在，没能放回 $PortableDir，请手工确认"
+        return
+    }
+    if (Test-Path $ExistingData) {
+        Write-Warning "目标 data\ 已存在，暂存目录保留在 $DataKeep，请手工确认"
+        return
+    }
+    try {
+        Move-Item $DataKeep $ExistingData
+        Write-Host "  data\ 已放回 $PortableDir"
+    } catch {
+        Write-Warning "data\ 暂存在 $DataKeep，没能放回 $PortableDir，请手工确认"
+    }
+}
+
 # ---------------------------------------------------------------- 1 版本
 Step "1/6 对齐版本号（pyproject.toml 是唯一真源）"
 & $Python packaging\sync_version.py
@@ -55,6 +73,7 @@ if (Test-Path $ExistingData) {
     Write-Host "  先把上一次的 data\ 挪到 $DataKeep 暂存，压完包放回"
 }
 
+try {
 # ---------------------------------------------------------------- 2 前端
 Step "2/6 构建前端（vite）"
 Push-Location ui
@@ -124,23 +143,16 @@ $Unpacked = Join-Path $Out "win-unpacked"
 if (-not (Test-Path $Unpacked)) { throw "找不到 dir 产物 $Unpacked" }
 # data\ 在第 1b 步就已经挪走了（$DataKeep），这里只管重建目录、压包、放回。
 # **不要**在这里再 Remove-Item $DataKeep —— 那正是要保住的那份用户数据。
-try {
-    if (Test-Path $PortableDir) { Remove-Item $PortableDir -Recurse -Force }
-    Copy-Item $Unpacked $PortableDir -Recurse
-    New-Item -ItemType File -Path (Join-Path $PortableDir "PORTABLE") -Force | Out-Null
-    $Zip = Join-Path $Out "DouyinVideo-$Version-portable.zip"
-    if (Test-Path $Zip) { Remove-Item $Zip -Force }
-    Compress-Archive -Path (Join-Path $PortableDir "*") -DestinationPath $Zip
+if (Test-Path $PortableDir) { Remove-Item $PortableDir -Recurse -Force }
+Copy-Item $Unpacked $PortableDir -Recurse
+New-Item -ItemType File -Path (Join-Path $PortableDir "PORTABLE") -Force | Out-Null
+$Zip = Join-Path $Out "DouyinVideo-$Version-portable.zip"
+if (Test-Path $Zip) { Remove-Item $Zip -Force }
+Compress-Archive -Path (Join-Path $PortableDir "*") -DestinationPath $Zip
 }
 finally {
     # 出错也要放回去：那里面是用户的数据，不是可以重算的中间产物。
-    # 真放不回时（比如磁盘满）绝不静默丢掉，路径会打出来。
-    if ($Kept -and (Test-Path $DataKeep)) {
-        Move-Item $DataKeep $ExistingData
-        Write-Host "  data\ 已放回 $PortableDir"
-    } elseif ($Kept) {
-        Write-Warning "data\ 暂存在 $DataKeep，没能放回 $PortableDir，请手工确认"
-    }
+    Restore-PortableData
 }
 
 # ---------------------------------------------------------------- 汇总
