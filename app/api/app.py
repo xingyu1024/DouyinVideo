@@ -142,6 +142,28 @@ def _as_row(row: Any) -> Dict[str, Any]:
         return dict(row)
 
 
+def _record_file_exists(row: Dict[str, Any]) -> bool:
+    """这条记录的文件还在不在磁盘上（按 /api/media 同一个基准还原）。
+
+    为什么要在内核里算一遍而不是等 <img>/<video> 报错：浏览器的失败只会落到
+    控制台一句 "404 (Not Found)"，界面上那一条就这么空着，用户看不出是文件
+    被搬走了还是预览坏了。而数据根挪过一次之后，库里相对路径几乎必然对不上
+    —— 出包把整份 data\\ 搬进便携目录、开发库则是把产物留在了上一次的数据根。
+
+    只标状态不删记录：记录是「下过什么」的去重依据，文件不在不等于没下过。
+    """
+    rel = str(row.get("file_path") or "").strip()
+    if not rel:
+        return False
+    path = Path(rel)
+    if not path.is_absolute():
+        path = DATA_ROOT / path
+    try:
+        return path.is_file()
+    except OSError:  # 路径形状异常（Windows 上的保留名等）按"不在"处理
+        return False
+
+
 # ---------------- 业务主体 ----------------
 
 
@@ -329,21 +351,30 @@ class ApiApp:
         `page_size` 为 0 时退回原来的「取最近 limit 条」旧行为，老调用点不受影响。
         `order` 是排序档位（见 `ConfigDB.RECORD_SORTS`）：作品记录页按发布时间倒序，
         主页「最近下载」按下载时间倒序，脏值一律回落到下载时间。
+
+        每行额外给出 `file_exists`：文件还在不在磁盘上。界面据此决定要不要发
+        `/api/media` 请求——文件不在了还照发，只会在控制台留一句 404。
         """
+        def rows_of(chunk: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+            for item in chunk:
+                item["file_exists"] = _record_file_exists(item)
+            return chunk
+
         if not page_size:
             rows = [_as_row(r) for r in
                     self.db.get_download_records(limit=limit, task_run_id=task_run_id,
                                                  order=order)]
-            return {"rows": rows, "count": self.db.download_record_count(task_run_id)}
+            return {"rows": rows_of(rows),
+                    "count": self.db.download_record_count(task_run_id)}
 
         page = max(1, int(page or 1))
         page_size = max(1, min(int(page_size), 500))
         total = self.db.download_record_count(task_run_id)
         pages = max(1, (total + page_size - 1) // page_size)
         page = min(page, pages)
-        rows = [_as_row(r) for r in self.db.get_download_records(
+        rows = rows_of([_as_row(r) for r in self.db.get_download_records(
             limit=page_size, task_run_id=task_run_id, offset=(page - 1) * page_size,
-            order=order)]
+            order=order)])
         return {
             "rows": rows, "count": total, "total": total,
             "page": page, "pages": pages, "page_size": page_size,

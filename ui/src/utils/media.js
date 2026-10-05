@@ -25,8 +25,20 @@ export function previewTag(row) {
   return TAG_BY_TYPE[row?.media_type] || "";
 }
 
-/** 能不能预览：类型认得，并且记录里有文件路径。 */
+/**
+ * 能不能预览：类型认得、有文件路径、**并且文件还在磁盘上**。
+ *
+ * 第三个条件是 2026-10-05 补的：数据根挪过一次之后（出包把整份 data\ 搬进便携
+ * 目录、开发库则留下上次数据根的产物），库里的相对路径会对不上，照旧发
+ * `/api/media` 只会在控制台留一句 404，界面上那条就这么空着 —— 看不出是文件
+ * 被搬走了还是预览坏了。`file_exists` 由内核按同一个基准算好随记录一起下发。
+ *
+ * 老内核（还没这个字段）下发的行里没有 `file_exists`，那时按"在"处理：
+ * 预览失败仍会退回弹窗里那句「文件读不出来」，不会比现在更差。
+ */
 export function canPreview(row) {
+  const exists = row?.file_exists;
+  if (exists !== undefined && !exists) return false;
   return Boolean(previewTag(row)) && Boolean(row?.file_path);
 }
 

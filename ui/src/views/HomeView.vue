@@ -56,14 +56,14 @@ const previewShow = ref(false);
 const previewRow = ref(null);
 
 function openRecent(row) {
-  // canPreview 含"有没有文件路径"，所以这里不用再单独判一次
-  if (!canPreview(row)) {
-    // 类型表认不出的（如 other）直接开文件夹，省一次无效弹窗
-    if (row?.file_path) openPath(row.file_path);
+  if (canPreview(row)) {
+    previewRow.value = row;
+    previewShow.value = true;
     return;
   }
-  previewRow.value = row;
-  previewShow.value = true;
+  // 文件已不在时既不弹空预览，也不去打开外部程序；只有"类型不认识但文件在"
+  // 才退回资源管理器。
+  if (row?.file_exists !== false && row?.file_path) openPath(row.file_path);
 }
 
 const canStart = computed(() => url.value.trim().length > 0 && !busy.value);
@@ -257,6 +257,7 @@ onBeforeUnmount(() => clearTimeout(timer));
             v-for="row in recent" :key="row.id" class="recent-item"
             :title="row.file_path ? '点击预览' : ''"
             :data-media="row.media_type || ''"
+            :data-file-exists="row.file_exists === false ? 'false' : 'true'"
             data-test="recent-item" @click="openRecent(row)"
           >
             <span class="recent-author clip">{{ row.author_name || "未知作者" }}</span>

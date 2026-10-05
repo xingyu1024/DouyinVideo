@@ -297,7 +297,9 @@ def scenario_records_runs(client: Client, app: ApiApp) -> None:
     run_b = db.start_task_run("home", "https://example.test/b", "分页测试乙")
     for index in range(7):
         db.add_download_record(
-            aweme_id=f"PG-REC-{index}", file_path=f"video/x/{index}.mp4",
+            aweme_id=f"PG-REC-{index}",
+            file_path=(str(Path(__file__).resolve()) if index == 0
+                       else f"video/x/{index}.mp4"),
             file_size=100 + index, title=f"分页样例 {index}",
             author_name="分页测试甲", task_run_id=run_a if index < 5 else run_b,
             published_at=f"2024-01-{16 - index:02d} 00:00:00",
@@ -326,6 +328,15 @@ def scenario_records_runs(client: Client, app: ApiApp) -> None:
     check("记录行里带着发布时间",
           by_pub["rows"][0].get("published_at") == "2024-01-16 00:00:00",
           str(by_pub["rows"][0])[:160])
+    check("记录行都带 file_exists（界面据此避免预取 404）",
+          all("file_exists" in r for r in by_pub["rows"]),
+          str(by_pub["rows"])[:160])
+    check("绝对路径且文件存在时标记为真",
+          by_pub["rows"][0].get("file_exists") is True,
+          str(by_pub["rows"][0])[:160])
+    check("相对路径找不到文件时标记为假",
+          by_pub["rows"][1].get("file_exists") is False,
+          str(by_pub["rows"][1])[:160])
     _, by_dl = client.request("GET", "/api/records?page=1&page_size=3&order=downloaded")
     check("order=downloaded 与不传排序时一致（最近下载保持老行为）",
           [r["aweme_id"] for r in by_dl.get("rows", [])]

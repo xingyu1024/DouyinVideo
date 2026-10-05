@@ -23,6 +23,8 @@ LISTEN_PATHS = {
     "home": "/aweme/v1/web/aweme/post/",
     "like": "/aweme/v1/web/aweme/favorite/",
     "favorite": "/aweme/v1/web/aweme/listcollection/",
+    # 单条作品：详情页自己的数据接口（见 service.py 的 `_await_single_detail`）
+    "single": "/aweme/v1/web/aweme/detail/",
 }
 
 MAX_EMPTY_ROUNDS = 6
@@ -41,6 +43,11 @@ SETTLE_AFTER_TAB_SWITCH = 5.0  # 切到「喜欢/收藏」标签：等新一页 
 # 轮询到 SETTLE_AFTER_GOTO 就放弃，最坏情况与以前一致。
 SSR_POLL_INTERVAL = 0.2
 
+# 单条作品详情 XHR 的**额外**等待上限（在 SETTLE_AFTER_GOTO 之后）。
+# 作品页那条 /aweme/v1/web/aweme/detail/ 未必在 settle 窗口内回来，多给几秒；
+# 这只是补充轮询，正常情况第一下就命中（响应是导航过程中缓存下来的）。
+SINGLE_DETAIL_WAIT = 3.0
+
 __all__ = [
     "MODE_LABELS",
     "MODE_DIRS",
@@ -51,4 +58,5 @@ __all__ = [
     "SETTLE_AFTER_GOTO",
     "SETTLE_AFTER_TAB_SWITCH",
     "SSR_POLL_INTERVAL",
+    "SINGLE_DETAIL_WAIT",
 ]

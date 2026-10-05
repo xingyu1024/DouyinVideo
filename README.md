@@ -87,8 +87,8 @@ unset ELECTRON_RUN_AS_NODE          # Git Bash
 
 ## 测试
 
-22 个套件（本机全量实测：内核 20 套 **1057** 项，只调 `node` 读源码的 6 套 **231** 项，
-两个真起 Electron 的套件 16 / 88 项）。全部离线可跑（下载 / 服务端测试起本地 HTTP，
+22 个套件（本机全量实测：内核 14 套 **866** 项，只调 `node` 读源码的 6 套 **233** 项，
+两个真起 Electron 的套件 16 / 103 项）。全部离线可跑（下载 / 服务端测试起本地 HTTP，
 e2e 真起 Electron）。一条命令跑全部：
 
 ```bash
@@ -118,21 +118,21 @@ PS1 的 BOM、数据根判定、内核启动计划、更新器分档、预览口
 
 `test_ui_e2e.py` 有一批用例读 `config/config.db` 里的真实数据（行内采集按钮、修改弹窗、最近下载、
 记录路径能不能还原），空库时它们跳过而不是失败，库里有主播和下载记录时会多出一批
-（本机开发库实测 88 项，干净检出远少于这个数）：
+（本机开发库实测 103 项，干净检出远少于这个数）：
 
 ```bash
-.venv/Scripts/python.exe tools/test_storage.py         #  91   配置库（含旧配置迁移；干净检出上空库那节跳过）
-.venv/Scripts/python.exe tools/test_url_parser.py      #  35   链接识别
+.venv/Scripts/python.exe tools/test_storage.py         #  92   配置库（含旧配置迁移；干净检出上空库那节跳过）
+.venv/Scripts/python.exe tools/test_url_parser.py      #  37   链接识别（含 Markdown 链接目标）
 .venv/Scripts/python.exe tools/test_naming.py          #  52   文件名模板
-.venv/Scripts/python.exe tools/test_downloader.py      #  48   多线程下载（起本地 HTTP 服务）
-.venv/Scripts/python.exe tools/test_service.py         #  92   采集模式编排（假浏览器，含主页批量 / 只加入清单 / 短链入口）
+.venv/Scripts/python.exe tools/test_downloader.py      #  50   多线程下载（起本地 HTTP 服务）
+.venv/Scripts/python.exe tools/test_service.py         # 105   采集模式编排（假浏览器，含主页批量 / 只加入清单 / 短链入口 / 单条走详情接口）
 .venv/Scripts/python.exe tools/test_record.py          #  61   数据层去重、任务历史与发布时间、类型白名单单源
 .venv/Scripts/python.exe tools/test_author.py          #  95   主页档案与改名
-.venv/Scripts/python.exe tools/test_server.py          # 196   内核 REST 接口（含静态/媒体/日志/打开目录的路径护栏 + 进度节流）
+.venv/Scripts/python.exe tools/test_server.py          # 218   内核 REST 接口（含静态/媒体/日志/打开目录的路径护栏 + 进度节流）
 .venv/Scripts/python.exe tools/test_cli.py             #  11   命令行参数拼装
 .venv/Scripts/python.exe tools/test_logging.py         #  32   日志系统与日志清理
 .venv/Scripts/python.exe tools/test_paths.py           #  17   路径锚点：APP_ROOT / DATA_ROOT 各形态
-.venv/Scripts/python.exe tools/test_save_root.py       #  28   保存根锚定：产物进数据根而不是 CWD，落库仍是相对串（有记录时 30）
+.venv/Scripts/python.exe tools/test_save_root.py       #  29   保存根锚定：产物进数据根而不是 CWD，落库仍是相对串
 .venv/Scripts/python.exe tools/test_data_root.py       #  37   外壳数据根判定：PORTABLE 标记决定四种走法（要 node）
 .venv/Scripts/python.exe tools/test_kernel_launch.py   #  32   内核启动计划：源码态/打包态分叉怎么拼 argv（要 node）
 .venv/Scripts/python.exe tools/test_browser.py         #  47   浏览器适配器：三级回退选哪个 + 冻结态缺接管目标怎么报错 + 初始化失败回滚 + 响应缓冲只留 JSON
@@ -140,8 +140,9 @@ PS1 的 BOM、数据根判定、内核启动计划、更新器分档、预览口
 .venv/Scripts/python.exe tools/test_protocol_guard.py  #  16   外部协议拦截：douyin:// 之类不弹 Microsoft Store（要 Electron）
 .venv/Scripts/python.exe tools/test_updater.py         #  80   自动更新：形态分档 + 版本比较 + 有无更新源（要 node）
 .venv/Scripts/python.exe tools/test_ui_style.py        #  19   样式守卫：禁色值字面量 / 对比度（要 node）
-.venv/Scripts/python.exe tools/test_preview.py         #  16   预览类型单源：图集代表行走弹窗，视图里不许再抄白名单/标签表（要 node）
-.venv/Scripts/python.exe tools/test_ui_e2e.py          #  88   界面端到端（真起 Electron；读真实数据的那批空库时跳过）
+.venv/Scripts/python.exe tools/test_stores.py          #  20   前端 store：任务队列、SSE 重连与源码守卫（要 node）
+.venv/Scripts/python.exe tools/test_preview.py         #  18   预览类型单源：图集代表行走弹窗，丢失文件不发预览（要 node）
+.venv/Scripts/python.exe tools/test_ui_e2e.py          # 103   界面端到端（真起 Electron；读真实数据的那批空库时跳过）
 ```
 
 **架构边界**（`core/` 不许依赖 `adapters/`、`app/` 与外部库）由 `test_downloader.py` 的

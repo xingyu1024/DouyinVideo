@@ -33,11 +33,12 @@ from core.services.author_service import MODE_DIRS as AUTHOR_MODE_DIRS
 from core.services.author_service import AuthorRegistry
 from core.url_parser import extract_sec_uid, parse_share_text
 
-from ._constants import MODE_LABELS, SELF_URL, SETTLE_AFTER_GOTO
+from ._constants import (LISTEN_PATHS, MODE_LABELS, SELF_URL, SETTLE_AFTER_GOTO,
+                         SINGLE_DETAIL_WAIT, SSR_POLL_INTERVAL)
 from .authors import AuthorTasksMixin
 from .collect import CollectMixin
 from .jobs import JobsMixin
-from .pacing import sleep
+from .pacing import monotonic, sleep
 from .records import RecordMixin
 from .task import TaskHistoryMixin
 
@@ -207,10 +208,13 @@ class DownloadService(
 
     @staticmethod
     def _extract_single(data: Any) -> Dict[str, Any]:
-        """从作品页的 SSR 数据里取出这一条作品。
+        """从作品页的数据里取出这一条作品。
 
         页面结构会随抖音版本变化，所以按「最可能 → 兜底」的顺序试几条路径，
         全都拿不到才返回空 dict；调用方据此报「解析失败」而不是静默什么都不做。
+
+        同一份逻辑要能吃下两种形状：早期 SSR 里的 `aweme.detail`，以及现在详情
+        接口 `/aweme/v1/web/aweme/detail/` 返回的 `aweme_detail`（顶层，对齐 end6）。
         """
         if not isinstance(data, dict):
             return {}
@@ -226,11 +230,32 @@ class DownloadService(
                 return item
         return {}
 
+    def _await_single_detail(self) -> Dict[str, Any]:
+        """等作品详情接口把这一条送上来，返回空 dict 表示没等到。
+
+        抖音把单条作品的数据从 SSR 里挪走了：作品页的 RENDER_DATA 如今只剩
+        `app`，这一条的正文（作者/描述/下载地址）由页面加载后请求的
+        `/aweme/v1/web/aweme/detail/` 返回。`_on_response` 已经把 JSON 响应缓存
+        下来，所以这里只是把它接住。
+
+        多数情况下这份响应早在 `SETTLE_AFTER_GOTO` 期间就到了，轮询第一次即命中；
+        多给的这点上限只是兜底，**不在列表页那种尽快车道上**，所以适度即可。
+        """
+        deadline = monotonic() + SINGLE_DETAIL_WAIT
+        while True:
+            for payload in self.browser.take_responses(LISTEN_PATHS["single"]):
+                detail = self._extract_single(payload)
+                if detail:
+                    return detail
+            if monotonic() >= deadline:
+                return {}
+            sleep(SSR_POLL_INTERVAL)
+
     def download_single(self, url: Optional[str] = None,
                         summarize: bool = True) -> TaskStats:
         """单条作品：打开作品页，只下载这一条。
 
-        与其它入口的差别是没有采集循环——作品页的 SSR 数据里就有这一条的完整信息，
+        与其它入口的差别是没有采集循环——作品页这一次请求就有这一条的完整信息，
         滚动反而会触发推荐流把数据搅乱，所以刻意不调用 `_collect_loop`。
         """
         self.apply_settings()
@@ -253,15 +278,23 @@ class DownloadService(
 
         detail = self._extract_single(data)
         if not detail:
+            # SSR 里已经没有这一条了（见 `_await_single_detail`），去接详情接口
+            detail = self._await_single_detail()
+        if not detail:
             self.last_error = "作品数据解析失败（链接可能失效，或页面结构已变化）"
             self.ctx.log(self.last_error, "error")
             self._mark_error(target, self.last_error)
             self._finish(summarize, MODE_LABELS["single"])
             return self.stats
 
-        author = AuthorInfo.from_front_page(
-            data, fallback_sec_uid=extract_sec_uid(target)
-        )
+        # 作者跟着作品走：详情接口返回的 `author` 才是这一条的作者，SSR 里那份
+        # 现在是空的（连顶层 `user` 都没有）。SSR 仍留作兜底，接口没有 author 时
+        # 不至于连作者都不认。
+        author = AuthorInfo.from_aweme(detail)
+        if not author.sec_uid or not author.nickname:
+            author = AuthorInfo.from_front_page(
+                data, fallback_sec_uid=extract_sec_uid(target)
+            ) or author
         self._reset_run_stats()
         record = self._sync_author(author, target) if author else None
         self.last_author_record = record

@@ -397,9 +397,38 @@ def _check_recent(page, switch):
             page.wait_for_timeout(600)
             return opened
 
-        video = page.locator('[data-test="recent-item"][data-media="video"]')
+        # 文件已不在的记录不许再落进旧兜底（打开资源管理器）。把接口拦下来，
+        # 只数有没有请求，不真让外壳去开外部程序。
+        open_calls: list = []
+
+        def stub_open_dir(route):
+            open_calls.append(route.request.post_data)
+            route.fulfill(status=200, content_type="application/json",
+                          body='{"ok":true}')
+
+        open_pattern = re.compile(r"/api/system/open-dir$")
+        page.route(open_pattern, stub_open_dir)
+        try:
+            missing = page.locator(
+                '[data-test="recent-item"][data-file-exists="false"]')
+            if missing.count():
+                missing.first.click()
+                page.wait_for_timeout(450)
+                check("文件已不在时点击最近下载不打开外部程序", not open_calls,
+                      str(open_calls))
+                check("文件已不在时也不弹空预览",
+                      page.locator('[data-test="preview-modal"]').count() == 0)
+                page.keyboard.press("Escape")
+                page.wait_for_timeout(300)
+            else:
+                print("  [跳过] 最近下载里没有文件已丢失的记录，跳过缺失文件点击检查")
+        finally:
+            page.unroute(open_pattern)
+
+        video = page.locator(
+            '[data-test="recent-item"][data-media="video"][data-file-exists="true"]')
         if video.count() == 0:
-            print("  [跳过] 最近下载里没有视频，跳过预览检查")
+            print("  [跳过] 最近下载里没有文件仍在的视频，跳过预览检查")
         else:
             check("点最近下载会打开预览弹窗", open_and_close(video))
             closed = page.evaluate(
@@ -411,9 +440,11 @@ def _check_recent(page, switch):
         # 曾经它被划到"预览不了"，一下去就弹资源管理器（2026-10-03 用户报），
         # 这条断言拦的就是那次分流写错。文件被搬走了也没关系：弹窗照样起得来，
         # 只是里面换成"文件读不出来"，起没起弹窗才是这一项要看的。
-        album = page.locator('[data-test="recent-item"][data-media="image_album"]')
+        album = page.locator(
+            '[data-test="recent-item"][data-media="image_album"]'
+            '[data-file-exists="true"]')
         if album.count() == 0:
-            print("  [跳过] 最近下载里没有图集，跳过图集预览检查")
+            print("  [跳过] 最近下载里没有文件仍在的图集，跳过图集预览检查")
         else:
             check("点图集首图进预览弹窗（不是打开资源管理器）",
                   open_and_close(album))

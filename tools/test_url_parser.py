@@ -38,9 +38,17 @@ def test_share_text():
     links = parse_share_text("打开抖音 https://v.douyin.com/AbCdEf/。 查看更多")
     check("去掉中文句号", links[0].url == "https://v.douyin.com/AbCdEf/", links[0].url)
 
+    section("[4] Markdown 链接不能被当成 URL 正文")
+    text = ("分享 [https://v.douyin.com/DjIdgmhyQDM/]"
+            "(https://v.douyin.com/DjIdgmhyQDM/) 复制此链接")
+    links = parse_share_text(text)
+    check("Markdown 链接只识别一次", len(links) == 1, links)
+    check("Markdown 目标地址不带尾部括号",
+          links[0].url == "https://v.douyin.com/DjIdgmhyQDM/", links[0].url)
+
 
 def test_kinds():
-    section("[4] 各类型识别")
+    section("[5] 各类型识别")
     cases = [
         ("https://www.douyin.com/user/MS4wLjABAAAA1234", LinkKind.HOME),
         ("https://www.douyin.com/user/MS4wLjABAAAA1234?showTab=like", LinkKind.LIKE),
@@ -55,7 +63,7 @@ def test_kinds():
 
 
 def test_edge():
-    section("[5] 边界情况")
+    section("[6] 边界情况")
     check("空串", extract_urls("") == [])
     check("无链接文本", extract_urls("这里没有链接") == [])
     check("多个链接去重", len(extract_urls("https://v.douyin.com/A/ https://v.douyin.com/A/")) == 1)
@@ -71,7 +79,7 @@ def test_edge():
 
 
 def test_query_param():
-    section("[6] 查询参数拼接（修复 Like 的双 ? 问题）")
+    section("[7] 查询参数拼接（修复 Like 的双 ? 问题）")
     check("无参数时加 ?",
           with_query_param("https://www.douyin.com/user/X", showTab="like")
           == "https://www.douyin.com/user/X?showTab=like")
@@ -91,7 +99,7 @@ def test_iesdouyin():
     只认 /user/ 开头，/share/user/ 判成 UNKNOWN，界面随即把主页当"单条作品"
     去下载并解析失败 —— 用户看到的现象是"主页链接识别不出来"。
     """
-    section("[7] 老分享域 iesdouyin.com（短链展开后的实际形态）")
+    section("[8] 老分享域 iesdouyin.com（短链展开后的实际形态）")
 
     SEC = "MS4wLjABAAAA4tkXh3WTtgEwSB9WEdGQndFL0nvF"
     cases = [
@@ -114,7 +122,7 @@ def test_iesdouyin():
           classify_url("https://www.iesdouyin.com/share/whatever/123") == LinkKind.UNKNOWN,
           classify_url("https://www.iesdouyin.com/share/whatever/123"))
 
-    section("[8] 规范化：老分享域 → www.douyin.com 标准形式")
+    section("[9] 规范化：老分享域 → www.douyin.com 标准形式")
     check("share/user 换成 /user/",
           canonical_url(f"https://www.iesdouyin.com/share/user/{SEC}?u_code=abc")
           == f"https://www.douyin.com/user/{SEC}",

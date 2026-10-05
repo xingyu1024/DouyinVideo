@@ -8,6 +8,7 @@
 - 分享文案自动识别
 - 停止令牌、连续无数据、错误标记
 - 主页批量（按 author 表逐位采集）：跳过停用与无链接、单人失败不打断整批、停止信号生效
+ - 单条作品：详情接口（`aweme_detail`）解析、作者跟着作品走、接口没数据时报错
 
 运行：.venv/Scripts/python.exe tools/test_service.py
 """
@@ -989,6 +990,82 @@ def test_bulk_write_fallback() -> None:
         service.db.close()
 
 
+def single_detail_payload(item: Dict[str, Any]) -> Dict[str, Any]:
+    """详情接口 `/aweme/v1/web/aweme/detail/` 的响应形状。
+
+    单条作品的数据现在走这个 XHR（SSR 的 RENDER_DATA 里只剩 `app`），
+    作品本体是顶层的 `aweme_detail`。
+    """
+    return {"aweme_detail": item, "status_code": 0}
+
+
+def test_single() -> None:
+    section("[20] 单条作品：数据走详情接口，SSR 里已没有这一条")
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+        # 作品页现在的 SSR：只有 app，**没有** aweme/user——正是改版后的真机形状
+        browser = FakeBrowser(front_data={"app": {"user": {"isLogin": True}}},
+                              payloads=[single_detail_payload(
+                                  video_aweme("7001", "单条作品"))])
+        fetcher = FakeFetcher()
+        service = make_service(tmp, browser, fetcher)
+
+        stats = service.download_single("https://www.douyin.com/video/7001")
+
+        check("监听详情接口", browser.listened == ["/aweme/v1/web/aweme/detail/"],
+              str(browser.listened))
+        check("下载了 1 个视频", stats.success == 1, str(stats.as_dict()))
+        check("文件落在 主页/测试作者",
+              fetcher.jobs and os.path.join("主页", "测试作者") in fetcher.jobs[0].dest,
+              fetcher.jobs[0].dest if fetcher.jobs else "")
+        record = service.db.get_author_by_sec_uid("MS4wLjABAAAA")
+        check("作者跟着作品建档（SSR 里没告诉过我们作者是谁）",
+              bool(record) and record["nickname"] == "测试作者", str(record))
+        service.close()
+        service.db.close()
+
+
+def test_single_no_data() -> None:
+    section("[21] 单条作品：详情接口没返回作品数据时报错，不静默结束")
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+        browser = FakeBrowser(front_data={"app": {}}, payloads=[])
+        fetcher = FakeFetcher()
+        service = make_service(tmp, browser, fetcher)
+
+        service.download_single("https://www.douyin.com/video/7002")
+
+        check("没有发起下载", len(fetcher.jobs) == 0, str(len(fetcher.jobs)))
+        check("给出了解析失败的结论", service.last_error is not None
+              and "作品数据解析失败" in service.last_error, str(service.last_error))
+        check("失败写进了清单的错误标记",
+              any(i["last_error"] for i in service.db.get_download_list()),
+              str(service.db.get_download_list()))
+        service.close()
+        service.db.close()
+
+
+def test_single_ssr_legacy() -> None:
+    section("[22] 单条作品：老形态 SSR（aweme.detail）仍然认")
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+        front = {"aweme": {"detail": video_aweme("7003", "老 SSR 作品",
+                                                 nickname="老作者")}}
+        # SSR 里就有这一条时不必再等接口：这里刻意不放任何 XHR 载荷
+        browser = FakeBrowser(front_data=front, payloads=[])
+        fetcher = FakeFetcher()
+        service = make_service(tmp, browser, fetcher)
+
+        stats = service.download_single("https://www.douyin.com/video/7003")
+
+        check("下载了 1 个视频", stats.success == 1, str(stats.as_dict()))
+        check("作者取的是作品里的那位",
+              fetcher.jobs and "老作者" in fetcher.jobs[0].dest,
+              fetcher.jobs[0].dest if fetcher.jobs else "")
+        service.close()
+        service.db.close()
+
+
 def main() -> int:
     test_home()
     test_share_text()
@@ -1013,6 +1090,9 @@ def main() -> int:
     test_wait_front_page()
     test_short_link_entry()
     test_bulk_write_fallback()
+    test_single()
+    test_single_no_data()
+    test_single_ssr_legacy()
     return summary()
 
 

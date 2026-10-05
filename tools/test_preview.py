@@ -58,6 +58,7 @@ def load_preview_table() -> Dict[str, Any]:
     script = (
         "import * as m from " + json.dumps(MEDIA_MODULE.as_uri()) + ";"
         "const row = (t, p) => ({ media_type: t, file_path: p });"
+        "const withFlag = (t, p, e) => ({ media_type: t, file_path: p, file_exists: e });"
         "const tags = {}; const labels = {};"
         "for (const t of process.env.DY_TYPES.split(',')) {"
         "  tags[t] = m.previewTag(row(t, 'a.jpg'));"
@@ -72,6 +73,8 @@ def load_preview_table() -> Dict[str, Any]:
         "  noType: m.previewTag(null),"
         "  unknownLabel: m.mediaLabel(row('other', '')),"
         "  nullLabel: m.mediaLabel(null),"
+        "  gone: m.canPreview(withFlag('video', 'a.mp4', false)),"
+        "  present: m.canPreview(withFlag('video', 'a.mp4', true)),"
         "}));"
     )
     proc = subprocess.run(
@@ -118,6 +121,10 @@ def guard_type_table() -> None:
           table["noPath"] is False)
     check("类型表以外的 media_type（如 other）不预览", table["unknown"] is False)
     check("空行不炸（预览入口拿到的可能是 null）", table["noType"] == "")
+    # 文件被搬走（file_exists=false）时不发 /api/media：发了只会在控制台留 404
+    check("文件已不在磁盘上时不给预览（预览会打空地址、控制台报 404）",
+          table["gone"] is False)
+    check("文件还在时照常给预览", table["present"] is True)
 
     labels = table["labels"]
     missing_labels = [t for t in RECORD_MEDIA_TYPES if not labels.get(t)]

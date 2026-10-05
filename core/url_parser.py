@@ -53,6 +53,10 @@ _URL_BODY = r"A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%"
 _SCHEME_RE = re.compile(rf"https?://[{_URL_BODY}]+")
 # ② 无 scheme 的 douyin 域名（用户少复制了前缀的情况）
 _BARE_RE = re.compile(rf"(?<![A-Za-z0-9.\-])(?:www\.)?(?:v\.)?douyin\.com/[{_URL_BODY}]*")
+# ③ Markdown 链接 `[标题](https://...)`：先取出括号里的目标地址，再把整段
+# Markdown 从普通链接正文里拿掉。否则 `]`、`(`、`)` 都在 URL 合法字符集里，
+# 会把 `](https://...` 一起吞进去。
+_MD_LINK_RE = re.compile(r"\[[^\]]*\]\((https?://[^)\s]+)\)", re.IGNORECASE)
 
 # 尾部可能误吞的标点（只清尾部，且不影响以 / 结尾的短链）
 _TAIL_PUNCT = ".,;:!?'\"、。，；：！？）)】]}"
@@ -76,10 +80,12 @@ def extract_urls(text: str, *, allow_bare_domain: bool = True) -> List[str]:
     """
     if not text:
         return []
-    found: List[str] = [_SCHEME_RE.findall(text)]
+    working_text = _MD_LINK_RE.sub(" ", text)
+    found: List[str] = [_SCHEME_RE.findall(working_text),
+                        [match.group(1) for match in _MD_LINK_RE.finditer(text)]]
     if allow_bare_domain:
         # 去掉已被 scheme 形式覆盖的部分，避免重复
-        stripped = _SCHEME_RE.sub(" ", text)
+        stripped = _SCHEME_RE.sub(" ", working_text)
         found.append(_BARE_RE.findall(stripped))
 
     result, seen = [], set()
