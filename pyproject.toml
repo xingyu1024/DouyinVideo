@@ -1,6 +1,6 @@
 [project]
 name = "douyinvideo"
-version = "1.0.3"
+version = "1.0.4"
 description = "抖音作品下载器：Python 内核 + Electron/Vue 桌面外壳"
 readme = "README.md"
 requires-python = ">=3.11"
