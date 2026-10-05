@@ -54,8 +54,9 @@ forceCodeSigning: false
 # 有这一段，builder 才会落 resources/app-update.yml 与 latest.yml，安装版据此走
 # electron-updater；portable 仍只提示重新下载 zip（决策记录 D38/D39）。
 #
-# 注意：真正上传 Release 由 .github/workflows/release.yml 的 gh release create 做，
-# builder 这边不上传 —— CI 的出包步骤刻意不注入 GH_TOKEN，免得它按 tag 抢跑。
+# 注意：真正上传 Release 由 .github/workflows/release.yml 的 gh release create 做。
+# `yarn dist` 固定带 `--publish never`；仅在 CI 里不注入 GH_TOKEN 还不够，
+# builder 看到 tag 仍会尝试隐式发布并因缺 token 让整个出包失败。
 publish:
   provider: github
   owner: xingyu1024

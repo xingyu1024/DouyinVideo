@@ -56,8 +56,8 @@ jobs:
         working-directory: ui
         run: yarn install --frozen-lockfile --ignore-engines
 
-      # 刻意不注入 GH_TOKEN：electron-builder 在 tag 上会尝试自己发布 GitHub
-      # Release，与最后一步的 gh release create 抢；上传统一交给最后一步。
+      # package.json 的 dist 固定带 --publish never：electron-builder 在 tag 上
+      # 默认会尝试自己发布 GitHub Release；上传统一交给最后一步的 gh release。
       - name: 出包（PyInstaller + electron-builder + portable zip）
         shell: powershell
         run: powershell -ExecutionPolicy Bypass -File packaging\build_release.ps1

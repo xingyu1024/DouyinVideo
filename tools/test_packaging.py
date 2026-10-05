@@ -166,6 +166,9 @@ def main() -> int:
           str(pkg.get("devDependencies", {}).get("electron-builder")))
     check("ps1 用的就是 package.json 里那个脚本名",
           "yarn dist" in PS1 and "electron-builder" in pkg.get("scripts", {}).get("dist", ""))
+    check("builder 出包脚本显式 --publish never（tag 上不抢 gh release）",
+          "--publish never" in pkg.get("scripts", {}).get("dist", ""),
+          str(pkg.get("scripts", {}).get("dist")))
 
     section("【5】版本单源（M5）：真源只有 pyproject.toml，其余两处是派生的")
     # 一次发版要动三个地方：内核自报版本、Electron 的 app.getVersion()、
