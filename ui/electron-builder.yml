@@ -42,9 +42,9 @@ win:
   artifactName: ${productName}-Setup-${version}.${ext}
 
 nsis:
-  oneClick: true
+  oneClick: false                   # 显示安装向导，允许用户改安装位置
   perMachine: false            # 装到 %LOCALAPPDATA%\Programs，不要管理员权限
-  allowToChangeInstallationDirectory: false
+  allowToChangeInstallationDirectory: true
   deleteAppDataOnUninstall: false   # 下载产物与 cookie 是用户资产，卸载不许碰
 
 # 暂不签名（内测阶段先吃 SmartScreen 蓝条），见设计稿 §7 的升级路径

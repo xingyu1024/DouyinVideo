@@ -90,6 +90,10 @@ def main() -> int:
     check("明确不用 builder 的 portable target",
           "portable" not in win, win.strip()[:200])
     nsis = block(YML, "nsis")
+    check("NSIS 显示目录选择页（oneClick false + allowToChangeInstallationDirectory true）",
+          "oneClick: false" in nsis
+          and "allowToChangeInstallationDirectory: true" in nsis,
+          nsis.strip()[:200])
     check("perMachine: false（装到 %LOCALAPPDATA%，免管理员）",
           "perMachine: false" in nsis, nsis.strip()[:200])
     check("deleteAppDataOnUninstall: false（卸载不许碰用户数据）",

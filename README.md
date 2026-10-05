@@ -101,7 +101,7 @@ playwright / requests，14 个内核套件会在 import 阶段一起退出。聚
 不会静默显示成全绿（子进程按 UTF-8 输出，收尾行才解析得到）。每行还会带上该套件
 耗时，收尾汇总给出最慢的三个与总耗时，想知道"从哪儿省时间"不必自己掐表。
 
-推上 GitHub 后，`.github/workflows/workflow.yml` 跑两个 job：`kernel` 用 `--skip-node`
+推上 GitHub 后，`.github/workflows/tests.yml` 跑两个 job：`kernel` 用 `--skip-node`
 跑内核侧 14 套；`contracts` 跑另外 6 个**只调 `node`** 的套件（出包契约、版本单源、
 PS1 的 BOM、数据根判定、内核启动计划、更新器分档、预览口径、样式守卫）——它们不碰
 `ui/node_modules`、不开窗口，runner 自带 node 就够。**这条命令在干净检出上必须能跑绿**：
