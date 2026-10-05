@@ -296,12 +296,17 @@ class DownloadService(
                 data, fallback_sec_uid=extract_sec_uid(target)
             ) or author
         self._reset_run_stats()
-        record = self._sync_author(author, target) if author else None
-        self.last_author_record = record
+        # 单条作品不是主页采集：`/video/...` 不能写进 author.homepage_url，否则会
+        # 在主页清单里长出一位“作品数为空”的伪主播。已有档案时只借用它的目录名、
+        # save_dir 与记录关联；完全不认识的作者不建档。提交统计前会清空这份临时引用。
+        known = None
+        if author is not None and author.sec_uid:
+            known = self.db.get_author_by_sec_uid(author.sec_uid)
+        self.last_author_record = known
         if author is not None:
-            display = (record or {}).get("folder_name") or author.safe_name
+            display = (known or {}).get("folder_name") or author.safe_name
         else:
-            display = (record or {}).get("folder_name") or "Unknown"
+            display = (known or {}).get("folder_name") or "Unknown"
         self.author_display_name = display
 
         label = truncate_desc(str(detail.get("desc") or ""), 24) or str(
@@ -310,9 +315,14 @@ class DownloadService(
         self.ctx.log(f"作品：{label}（作者：{display}）", "info")
         self._begin_task_run("single", target, label)
         directory = self._directory("single", display)
-        if author is not None:
-            self._download_avatar(author, directory)
-        self._download_items([detail], directory)
+        try:
+            if author is not None:
+                self._download_avatar(author, directory)
+            self._download_items([detail], directory)
+        finally:
+            # 下载记录已经写好；无论下载过程是否抛异常，都不能让下一段任务
+            # 或异常收尾误更新这位主播的主页统计。
+            self.last_author_record = None
         self._commit_author_stats()
         self._finish(summarize, MODE_LABELS["single"])
         return self.stats

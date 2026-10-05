@@ -8,7 +8,7 @@
 - 分享文案自动识别
 - 停止令牌、连续无数据、错误标记
 - 主页批量（按 author 表逐位采集）：跳过停用与无链接、单人失败不打断整批、停止信号生效
- - 单条作品：详情接口（`aweme_detail`）解析、作者跟着作品走、接口没数据时报错
+ - 单条作品：详情接口（`aweme_detail`）解析、作者只用于目录/记录、不写主页清单
 
 运行：.venv/Scripts/python.exe tools/test_service.py
 """
@@ -1019,8 +1019,55 @@ def test_single() -> None:
               fetcher.jobs and os.path.join("主页", "测试作者") in fetcher.jobs[0].dest,
               fetcher.jobs[0].dest if fetcher.jobs else "")
         record = service.db.get_author_by_sec_uid("MS4wLjABAAAA")
-        check("作者跟着作品建档（SSR 里没告诉过我们作者是谁）",
-              bool(record) and record["nickname"] == "测试作者", str(record))
+        check("单条作品不新增主页档案",
+              service.db.author_count() == 0 and record is None, str(record))
+        stored = service.db.get_download_records(limit=1, aweme_id="7001")
+        check("下载记录仍保留作者展示名，但不伪造档案关联",
+              bool(stored) and stored[0]["author_name"] == "测试作者"
+              and stored[0]["author_sec_uid"] == "", str(stored)[:200])
+        service.close()
+        service.db.close()
+
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+        sec_uid = "MS4wLjABAAAA"
+        homepage = f"https://www.douyin.com/user/{sec_uid}"
+        browser = FakeBrowser(front_data={"app": {"user": {"isLogin": True}}},
+                              payloads=[single_detail_payload(
+                                  video_aweme("7004", "已有档案作品"))])
+        fetcher = FakeFetcher()
+        service = make_service(tmp, browser, fetcher)
+        seeded = service.db.upsert_author(
+            sec_uid=sec_uid,
+            nickname="测试作者",
+            folder_name="已有目录",
+            homepage_url=homepage,
+            canonical_url=homepage,
+            total_works=9,
+        )
+        service.db.update_author(
+            seeded["id"],
+            video_count=5,
+            image_count=2,
+            downloaded_count=7,
+        )
+
+        stats = service.download_single("https://www.douyin.com/video/7004")
+
+        row = service.db.get_author_by_sec_uid(sec_uid)
+        check("已有主页档案时只复用目录，不更新主页统计",
+              stats.success == 1 and row
+              and row["folder_name"] == "已有目录"
+              and row["video_count"] == 5
+              and row["image_count"] == 2
+              and row["downloaded_count"] == 7
+              and row["last_collect_at"] is None,
+              f"{stats.as_dict()} / {row}")
+        check("已有档案的下载记录仍关联 sec_uid",
+              fetcher.jobs and os.path.join("主页", "已有目录") in fetcher.jobs[0].dest
+              and service.db.get_download_records(limit=1, aweme_id="7004")[0][
+                  "author_sec_uid"] == sec_uid,
+              str(service.db.get_download_records(limit=1, aweme_id="7004")))
         service.close()
         service.db.close()
 
@@ -1062,6 +1109,8 @@ def test_single_ssr_legacy() -> None:
         check("作者取的是作品里的那位",
               fetcher.jobs and "老作者" in fetcher.jobs[0].dest,
               fetcher.jobs[0].dest if fetcher.jobs else "")
+        check("老形态 SSR 单条也不新增主页档案",
+              service.db.author_count() == 0, str(service.db.get_download_list()))
         service.close()
         service.db.close()
 
