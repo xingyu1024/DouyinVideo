@@ -76,12 +76,11 @@ def test_env_override():
 
 
 def test_downstream_wiring():
-    section("【3】接线：库与默认日志目录从数据根推导，旧配置仍指程序目录")
+    section("【3】接线：库与默认日志目录从数据根推导")
     target = ROOT / ".test-data-root"
     with shape(data_root=target) as paths:
         os.environ["DY_DATA_ROOT"] = str(target)
         storage = importlib.reload(importlib.import_module("core.storage"))
-        legacy = importlib.reload(importlib.import_module("core.storage.legacy"))
         file_log = importlib.reload(importlib.import_module("adapters.file_log"))
 
         check("DEFAULT_DB_PATH 落在数据根下",
@@ -90,11 +89,6 @@ def test_downstream_wiring():
         check("默认日志目录落在数据根下",
               Path(file_log._default_log_dir()).parent.parent == paths.DATA_ROOT,
               file_log._default_log_dir())
-        # 旧配置是源码树里的历史文件，跟着数据根跑就永远导不进来
-        check("LEGACY_JSON 仍指程序目录",
-              legacy.LEGACY_JSON.parent.parent == paths.APP_ROOT, str(legacy.LEGACY_JSON))
-        check("LEGACY_INI 仍指程序目录",
-              legacy.LEGACY_INI.parent == paths.APP_ROOT, str(legacy.LEGACY_INI))
 
 
 def test_frozen_mode():

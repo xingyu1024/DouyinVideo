@@ -25,7 +25,6 @@ from .constants import (
 )
 from .cookies import CookiesMixin
 from .download_list import DownloadListMixin
-from .legacy import LegacyImportMixin
 from .records import RecordsMixin
 from .settings import SettingsMixin
 
@@ -110,8 +109,8 @@ class StorageBase:
 
     # ---------- 初始化 ----------
 
-    def init_schema(self, auto_migrate: bool = True) -> None:
-        """建表并写入默认行；若库是空的且存在旧配置文件，自动导入。"""
+    def init_schema(self) -> None:
+        """建表、补齐结构并写入默认行。"""
         with self.tx() as conn:
             conn.executescript(SCHEMA_SQL)
             conn.execute(
@@ -137,12 +136,6 @@ class StorageBase:
         if self.get_meta("schema_version") != SCHEMA_VERSION:
             self.set_meta("schema_version", SCHEMA_VERSION)
             self.set_meta("schema_upgraded_at", _now())
-
-        if auto_migrate and not self.get_meta("migrated_from"):
-            source = self.import_legacy()
-            if source:
-                self.set_meta("migrated_from", source)
-                self.set_meta("migrated_at", _now())
 
     # ---------- 结构迁移 ----------
 
@@ -197,6 +190,5 @@ class ConfigDB(
     DownloadListMixin,
     AuthorsMixin,
     RecordsMixin,
-    LegacyImportMixin,
 ):
     """SQLite 配置库。所有读写都走这里，业务代码不再直接碰 ini/json。"""

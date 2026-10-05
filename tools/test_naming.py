@@ -107,7 +107,7 @@ def scenario_storage():
     section("[5] 落库与读取")
     with tempfile.TemporaryDirectory() as td:
         db = ConfigDB(Path(td) / "t.db")
-        db.init_schema(auto_migrate=False)
+        db.init_schema()
         rule = db.get_name_rule()
         check("默认返回全部规则项", set(rule) == set(DEFAULT_NAME_RULE), set(rule))
         check("含头像文件名项", "avatar_name" in rule)

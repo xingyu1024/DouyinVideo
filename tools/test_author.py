@@ -49,7 +49,7 @@ def scenario_create_and_identify():
     section("[1] 首次访问：建档并识别身份")
     with tempfile.TemporaryDirectory() as td:
         db = ConfigDB(Path(td) / "db" / "t.db")
-        db.init_schema(auto_migrate=False)
+        db.init_schema()
         reg = AuthorRegistry(db, save_dir=os.path.join(td, "video"))
 
         record = reg.sync(make_author(nickname="一只懒羊羊", count=42),
@@ -99,7 +99,7 @@ def scenario_nickname_change():
     section("[4] 昵称改名：磁盘目录同步改名")
     with tempfile.TemporaryDirectory() as td:
         db = ConfigDB(Path(td) / "db" / "t.db")
-        db.init_schema(auto_migrate=False)
+        db.init_schema()
         save_dir = os.path.join(td, "video")
         reg = AuthorRegistry(db, save_dir=save_dir)
 
@@ -139,7 +139,7 @@ def scenario_merge_and_missing_dir():
     section("[5] 改名时目标目录已存在：合并而非覆盖")
     with tempfile.TemporaryDirectory() as td:
         db = ConfigDB(Path(td) / "db" / "t.db")
-        db.init_schema(auto_migrate=False)
+        db.init_schema()
         save_dir = os.path.join(td, "video")
         reg = AuthorRegistry(db, save_dir=save_dir)
 
@@ -169,7 +169,7 @@ def scenario_stats_and_link():
     section("[7] 统计回填")
     with tempfile.TemporaryDirectory() as td:
         db = ConfigDB(Path(td) / "db" / "t.db")
-        db.init_schema(auto_migrate=False)
+        db.init_schema()
         reg = AuthorRegistry(db, save_dir=os.path.join(td, "video"))
 
         record = reg.sync(make_author(nickname="统计君", count=100))
@@ -209,7 +209,7 @@ def scenario_rows_for_ui():
     section("[9] UI 表格数据（不含两个内部日期）")
     with tempfile.TemporaryDirectory() as td:
         db = ConfigDB(Path(td) / "db" / "t.db")
-        db.init_schema(auto_migrate=False)
+        db.init_schema()
         reg = AuthorRegistry(db, save_dir=os.path.join(td, "video"))
         reg.sync(make_author(nickname="界面君", count=7))
         rows = records_as_rows(db.get_authors())
@@ -278,7 +278,7 @@ def scenario_front_page_fields():
     # 兜底真的能让档案建起来（这才是这个 bug 的终点）
     with tempfile.TemporaryDirectory() as td:
         db = ConfigDB(Path(td) / "db" / "t.db")
-        db.init_schema(auto_migrate=False)
+        db.init_schema()
         reg = AuthorRegistry(db, save_dir=os.path.join(td, "video"))
         only_nickname = {"user": {"user": {"nickname": "只有昵称"}}}
         author = AuthorInfo.from_front_page(
@@ -304,7 +304,7 @@ def scenario_backfill_downloaded():
     section("[11] 新建档案时按下载记录回填已下载数")
     with tempfile.TemporaryDirectory() as td:
         db = ConfigDB(Path(td) / "db" / "t.db")
-        db.init_schema(auto_migrate=False)
+        db.init_schema()
         reg = AuthorRegistry(db, save_dir=os.path.join(td, "video"))
 
         # 历史数据：只有昵称，没有 sec_uid（建档失败的那批记录就是这个样子）

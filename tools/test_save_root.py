@@ -67,7 +67,7 @@ def make_service(db_dir: Path, save_dir: str):
     browser = ts.FakeBrowser(payloads=[ts.payload([ts.video_aweme()])])
     fetcher = ts.FakeFetcher()
     db = ConfigDB(db_dir / "test.db")
-    db.init_schema(auto_migrate=False)
+    db.init_schema()
     db.save_download_settings(save_dir=save_dir, thread_count=1)
     service = ts.DownloadService(browser=browser, fetcher=fetcher, db=db,
                                 context=ts.CallbackContext())
@@ -232,7 +232,7 @@ def test_rename_uses_data_root():
         outside.mkdir()
         with data_root_at(data, cwd=str(outside)):
             db = ConfigDB(tmp / "reg.db")
-            db.init_schema(auto_migrate=False)
+            db.init_schema()
             reg = AuthorRegistry(db, save_dir="video")
             check("相对根下确实有旧目录", old_dir.is_dir())
             moved = reg.rename_author_dirs("旧昵称", "新昵称")

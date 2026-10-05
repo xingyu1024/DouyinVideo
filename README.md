@@ -108,7 +108,7 @@ playwright / requests，14 个内核套件会在 import 阶段一起退出。聚
 不会静默显示成全绿（子进程按 UTF-8 输出，收尾行才解析得到）。每行还会带上该套件
 耗时，收尾汇总给出最慢的三个与总耗时，想知道"从哪儿省时间"不必自己掐表。
 
-推上 GitHub 后，`.github/workflows/tests.yml` 跑两个 job：`kernel` 用 `--skip-node`
+推上 GitHub 后，`.github/workflows/workflow.yml` 跑两个 job：`kernel` 用 `--skip-node`
 跑内核侧 14 套；`contracts` 跑另外 6 个**只调 `node`** 的套件（出包契约、版本单源、
 PS1 的 BOM、数据根判定、内核启动计划、更新器分档、预览口径、样式守卫）——它们不碰
 `ui/node_modules`、不开窗口，runner 自带 node 就够。**这条命令在干净检出上必须能跑绿**：
@@ -121,17 +121,17 @@ PS1 的 BOM、数据根判定、内核启动计划、更新器分档、预览口
 （本机开发库实测 103 项，干净检出远少于这个数）：
 
 ```bash
-.venv/Scripts/python.exe tools/test_storage.py         #  92   配置库（含旧配置迁移；干净检出上空库那节跳过）
-.venv/Scripts/python.exe tools/test_url_parser.py      #  37   链接识别（含 Markdown 链接目标）
+.venv/Scripts/python.exe tools/test_storage.py         #  82   配置库（干净检出上空库那节跳过）
+.venv/Scripts/python.exe tools/test_url_parser.py      #  40   链接识别（含 Markdown 链接目标）
 .venv/Scripts/python.exe tools/test_naming.py          #  52   文件名模板
 .venv/Scripts/python.exe tools/test_downloader.py      #  50   多线程下载（起本地 HTTP 服务）
-.venv/Scripts/python.exe tools/test_service.py         # 105   采集模式编排（假浏览器，含主页批量 / 只加入清单 / 短链入口 / 单条走详情接口）
+.venv/Scripts/python.exe tools/test_service.py         # 112   采集模式编排（假浏览器，含主页批量 / 只加入清单 / 短链入口 / 单条走详情接口）
 .venv/Scripts/python.exe tools/test_record.py          #  61   数据层去重、任务历史与发布时间、类型白名单单源
 .venv/Scripts/python.exe tools/test_author.py          #  95   主页档案与改名
-.venv/Scripts/python.exe tools/test_server.py          # 218   内核 REST 接口（含静态/媒体/日志/打开目录的路径护栏 + 进度节流）
+.venv/Scripts/python.exe tools/test_server.py          # 224   内核 REST 接口（含静态/媒体/日志/打开目录的路径护栏 + 进度节流）
 .venv/Scripts/python.exe tools/test_cli.py             #  11   命令行参数拼装
 .venv/Scripts/python.exe tools/test_logging.py         #  32   日志系统与日志清理
-.venv/Scripts/python.exe tools/test_paths.py           #  17   路径锚点：APP_ROOT / DATA_ROOT 各形态
+.venv/Scripts/python.exe tools/test_paths.py           #  15   路径锚点：APP_ROOT / DATA_ROOT 各形态
 .venv/Scripts/python.exe tools/test_save_root.py       #  29   保存根锚定：产物进数据根而不是 CWD，落库仍是相对串
 .venv/Scripts/python.exe tools/test_data_root.py       #  37   外壳数据根判定：PORTABLE 标记决定四种走法（要 node）
 .venv/Scripts/python.exe tools/test_kernel_launch.py   #  32   内核启动计划：源码态/打包态分叉怎么拼 argv（要 node）

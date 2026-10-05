@@ -378,7 +378,7 @@ def scenario_kind_whitelist() -> None:
 
     with tempfile.TemporaryDirectory() as raw:
         db = ConfigDB(Path(raw) / "c.db")
-        db.init_schema(auto_migrate=False)
+        db.init_schema()
         try:
             for bad in ("other", "", "mp4", "VIDEO"):
                 try:

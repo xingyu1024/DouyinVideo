@@ -8,7 +8,6 @@ authors = [
     { name = "maxin" }
 ]
 dependencies = [
-  "chardet>=5.2.0",
   "playwright>=1.57.0",
   "requests>=2.32.0",
   "rich>=14.2.0",

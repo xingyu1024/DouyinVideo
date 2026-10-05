@@ -93,7 +93,6 @@ def build_runtime(
     db_path: Optional[str] = None,
     workers: Optional[int] = None,
     headless: Optional[bool] = None,
-    auto_migrate: bool = True,
     with_ui: bool = True,
     run_name: str = "run",
     extra_contexts: Sequence[TaskContext] = (),
@@ -107,7 +106,7 @@ def build_runtime(
     ApiContext / ApiObserver 挂进来，就能在不改动 core/ 的前提下接收全部事件。
     cdp_endpoint 非空时浏览器改为接管外部实例（Electron 内嵌视图），不自己启动。
     """
-    db = get_db(db_path, auto_migrate=auto_migrate)
+    db = get_db(db_path)
     settings = db.get_download_settings()
     if workers is None:
         workers = int(settings.get("thread_count", 4) or 4)

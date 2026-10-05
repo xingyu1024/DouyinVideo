@@ -11,14 +11,12 @@ import os
 import sys
 import tempfile
 import threading
-import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import core.storage as storage  # noqa: E402
-import core.storage.legacy as legacy  # noqa: E402
 from core.storage import ConfigDB, get_db  # noqa: E402
 
 from tools.testkit import check, finish, section, skip  # noqa: E402
@@ -28,7 +26,7 @@ def test_temp_db():
     section("[1] 临时库：建表与默认值")
     with tempfile.TemporaryDirectory() as td:
         db = ConfigDB(Path(td) / "t.db")
-        db.init_schema(auto_migrate=False)
+        db.init_schema()
         nr = db.get_name_rule()
         check("命名规则默认值", nr["video_name"] == "%authorName_%desc_%id", nr)
         ds = db.get_download_settings()
@@ -123,125 +121,16 @@ def test_real_db():
     section("[7] 真实库：只读检查（不写入）")
     db = get_db()
     print(f"  数据库：{db.db_path}")
-    print(f"  迁移来源：{db.get_meta('migrated_from')}")
     check("数据库文件存在", db.db_path.exists())
     cookies = db.cookie_count()
     if cookies > 0:
-        check("cookie 已迁移", True, cookies)
+        check("cookie 已存在", True, cookies)
     else:
-        skip("cookie 已迁移", "空库（干净检出），没有可校验的历史数据")
+        skip("cookie 已存在", "空库（干净检出），没有可校验的历史数据")
     ds = db.get_download_settings()
     print(f"  init_url = {ds['init_url']}")
     print(f"  force_best_quality = {ds['force_best_quality']}")
     print(f"  cookie 条数 = {db.cookie_count()}，下载列表 = {db.download_list_count()} 条")
-
-
-def test_legacy_import():
-    """旧配置迁移：config/config.json 与 config.ini 都要能一次性导入。
-
-    为什么单独测：这是老用户升级的唯一入口。`import_legacy()` 读的是
-    `core.storage.legacy` 里的模块级 LEGACY_JSON / LEGACY_INI，所以测试替换
-    那两个常量，不碰仓库里的真实配置。INI 用例故意用 GBK 写入，覆盖
-    chardet 兜底分支。
-    """
-    section("[8] 旧配置迁移：config.json / config.ini 导入")
-    old_json, old_ini = legacy.LEGACY_JSON, legacy.LEGACY_INI
-    try:
-        with tempfile.TemporaryDirectory() as td:
-            td = Path(td)
-            legacy_json = td / "config.json"
-            legacy_json.write_text(
-                json.dumps(
-                    {
-                        "config": {
-                            "NameRule": {
-                                "datetimeformat": "%Y-%m-%d",
-                                "desclength": 12,
-                                "videoname": "%id_%desc",
-                                "imagename": "%id_%index",
-                                "imagealbumname": "%id_album",
-                            },
-                            "DownloadSettings": {
-                                "useravatardownload": 1,
-                                "videoCoverDownload": 0,
-                                "quickdownload": 1,
-                                "forcebestquality": 1,
-                                "initurl": "https://www.douyin.com/user/LEGACY",
-                                "cookie": "sessionid=legacy-json; ttwid=tt-1",
-                            },
-                        },
-                        # 真实老格式是扁平数组，type 里可能带 [ERROR:...] 前缀
-                        "download_list": [
-                            {"type": "主页", "url": "https://www.douyin.com/user/A"},
-                            {"type": "[ERROR:404]喜欢", "url": "https://www.douyin.com/user/B"},
-                        ],
-                    },
-                    ensure_ascii=False,
-                ),
-                encoding="utf-8",
-            )
-            legacy.LEGACY_JSON = legacy_json
-            legacy.LEGACY_INI = td / "config.ini"
-
-            db = ConfigDB(td / "legacy_json.db")
-            db.init_schema(auto_migrate=False)
-            source = db.import_legacy()
-            check("import_legacy 返回 JSON 来源", source == str(legacy_json), source)
-            nr = db.get_name_rule()
-            check("JSON 命名规则已导入",
-                  nr["datetime_format"] == "%Y-%m-%d" and nr["desc_length"] == 12
-                  and nr["video_name"] == "%id_%desc", nr)
-            ds = db.get_download_settings()
-            check("JSON 下载设置已导入",
-                  ds["init_url"] == "https://www.douyin.com/user/LEGACY"
-                  and ds["force_best_quality"] == 1 and ds["user_avatar_download"] == 1, ds)
-            check("JSON cookie 已导入", db.cookie_count() == 2, db.cookie_count())
-            items = db.get_download_list()
-            check("JSON 下载列表已导入",
-                  len(items) == 2
-                  and {i["list_type"] for i in items} == {"home", "like"}, items)
-            errored = [i for i in items if i["last_error"]]
-            check("扁平数组里的 [ERROR:...] 前缀被拆出",
-                  len(errored) == 1 and errored[0]["remark"] == "喜欢", items)
-            db.close()
-
-        with tempfile.TemporaryDirectory() as td:
-            td = Path(td)
-            legacy_ini = td / "config.ini"
-            # 故意写成 GBK（非 UTF-8）：老 config.ini 多是中文 Windows 留下的。
-            # 迁移逻辑先按 GB18030 硬试，所以中文应当被原样还原，而不是乱码。
-            legacy_ini.write_bytes(
-                (
-                    "[NameRule]\n"
-                    "dateTimeFormat=%Y%m%d\n"
-                    "descLength=8\n"
-                    "videoName=%id_旧配置导出\n"
-                    "\n"
-                    "[DownloadSettings]\n"
-                    "forceBestQuality=1\n"
-                    "initURL=https://www.douyin.com/user/INI\n"
-                    "cookie=sessionid=legacy-ini\n"
-                ).encode("gbk")
-            )
-            legacy.LEGACY_JSON = td / "config.json"
-            legacy.LEGACY_INI = legacy_ini
-
-            db = ConfigDB(td / "legacy_ini.db")
-            db.init_schema(auto_migrate=False)
-            source = db.import_legacy()
-            check("import_legacy 返回 INI 来源", source == str(legacy_ini), source)
-            nr = db.get_name_rule()
-            check("GBK INI 命名规则已导入且中文正确还原",
-                  nr["datetime_format"] == "%Y%m%d" and nr["desc_length"] == 8
-                  and nr["video_name"] == "%id_旧配置导出", nr)
-            ds = db.get_download_settings()
-            check("INI 下载设置已导入",
-                  ds["init_url"] == "https://www.douyin.com/user/INI"
-                  and ds["force_best_quality"] == 1, ds)
-            check("INI cookie 已导入", db.cookie_count() == 1, db.cookie_count())
-            db.close()
-    finally:
-        legacy.LEGACY_JSON, legacy.LEGACY_INI = old_json, old_ini
 
 
 def test_inplace_upgrade():
@@ -251,13 +140,13 @@ def test_inplace_upgrade():
     所有新列都得靠 `_ensure_columns` 补。这里模拟一个**缺列的老库**
     （把 author.save_dir 拿掉），再打开一次，检查列补回来了、数据没丢。
     """
-    section("[9] 老库原地升级：补列不重建表")
+    section("[8] 老库原地升级：补列不重建表")
     import sqlite3
 
     with tempfile.TemporaryDirectory() as td:
         path = Path(td) / "old.db"
         db = ConfigDB(path)
-        db.init_schema(auto_migrate=False)
+        db.init_schema()
         db.save_cookies([{"name": "sessionid", "value": "keep-me",
                           "domain": ".douyin.com", "path": "/"}])
         db.save_download_settings(force_best_quality=1, init_url="https://keep/")
@@ -278,7 +167,7 @@ def test_inplace_upgrade():
 
         # 再打开：这一步应当原地补列
         again = ConfigDB(path)
-        again.init_schema(auto_migrate=False)
+        again.init_schema()
         now_columns = [r[1] for r in again.conn.execute("PRAGMA table_info(author)")]
         check("save_dir 列被自动补回", "save_dir" in now_columns, str(now_columns))
         check("cookie 没丢", again.cookie_count() == 1, again.cookie_count())
@@ -299,10 +188,10 @@ def test_inplace_upgrade():
 
 
 def test_query_authors():
-    section("[10] 主页清单查询：分页 / 筛选 / 搜索 / 排序")
+    section("[9] 主页清单查询：分页 / 筛选 / 搜索 / 排序")
     with tempfile.TemporaryDirectory() as td:
         db = ConfigDB(Path(td) / "q.db")
-        db.init_schema(auto_migrate=False)
+        db.init_schema()
 
         seeds = [
             ("SEC-Q-1", "会飞的猪", 12, 12, "", 1),
@@ -370,10 +259,10 @@ def test_concurrent_read():
     fetchone() 返回 None —— 真机表现为切到下载记录页时
     `task_run_count()` 抛 `TypeError: 'NoneType' object is not subscriptable`。
     """
-    section("[11] 多线程并发读（本地 API 服务的实际形态）")
+    section("[10] 多线程并发读（本地 API 服务的实际形态）")
     with tempfile.TemporaryDirectory() as td:
         db = ConfigDB(Path(td) / "c.db")
-        db.init_schema(auto_migrate=False)
+        db.init_schema()
         for i in range(5):
             db.start_task_run("home", f"https://x/{i}", f"任务{i}")
 
@@ -422,10 +311,10 @@ def test_records_runs_paging_and_delete():
     这些方法是为服务端分页加的：offset 翻页、按 task_run_id 计数、
     单条删除、清空任务历史。约定「删任务不删作品记录」在这里钉死。
     """
-    section("[12] 记录与任务的分页与删除")
+    section("[11] 记录与任务的分页与删除")
     with tempfile.TemporaryDirectory() as td:
         db = ConfigDB(Path(td) / "c.db")
-        db.init_schema(auto_migrate=False)
+        db.init_schema()
 
         run_a = db.start_task_run("home", "https://x/a", "任务甲")
         run_b = db.start_task_run("home", "https://x/b", "任务乙")
@@ -478,10 +367,10 @@ def test_bulk_records_and_cursor() -> None:
     `ConfigDB.add_download_records`）；游标那条守的是"取过一行之后再迭代"
     不能从头重放（`_PrefetchedCursor` 自称接口与 sqlite3.Cursor 一致）。
     """
-    section("[13] 批量写记录与游标迭代位置")
+    section("[12] 批量写记录与游标迭代位置")
     with tempfile.TemporaryDirectory() as td:
         db = ConfigDB(Path(td) / "c.db")
-        db.init_schema(auto_migrate=False)
+        db.init_schema()
 
         rows = [
             {"aweme_id": f"B-{i}", "media_type": "video",
@@ -529,7 +418,6 @@ if __name__ == "__main__":
     print("=" * 60)
     test_temp_db()
     test_real_db()
-    test_legacy_import()
     test_inplace_upgrade()
     test_query_authors()
     test_concurrent_read()

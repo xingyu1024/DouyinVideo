@@ -9,13 +9,13 @@
 - 下载列表统一为 download_list 表（list_type 区分 home/like/collection），
   修掉原先 UpdateDownloadList 写 download_list、MultipleDownload 读 download_lists
   两边字段不一致的问题。
-- 首次初始化时若存在旧配置文件（config/config.json 或 config.ini），自动导入。
+- 只创建和维护当前 SQLite schema，不再读取 config.ini / config/config.json。
 - v3 起新增 author 表（主页档案）与 author_nickname_history 表（改名履历）：
   昵称可能被作者改掉，只有留下履历并把旧目录同步改名，历史文件才不会被当成新人
   重复下载。download_list 通过 author_id 关联档案。
 
 实现按职责拆在 constants / connection / db / settings / cookies / download_list /
-authors / records / legacy；本模块只保留稳定导入门面。
+authors / records；本模块只保留稳定导入门面。
 """
 
 from __future__ import annotations
@@ -77,19 +77,19 @@ __all__ = [
 _DB: Optional[ConfigDB] = None
 
 
-def get_db(db_path: Optional[os.PathLike | str] = None, auto_migrate: bool = True) -> ConfigDB:
+def get_db(db_path: Optional[os.PathLike | str] = None) -> ConfigDB:
     """进程内共享的单例。"""
     global _DB
     if _DB is None:
         _DB = ConfigDB(db_path)
-        _DB.init_schema(auto_migrate=auto_migrate)
+        _DB.init_schema()
     return _DB
 
 
 if __name__ == "__main__":
     db = get_db()
     print(f"数据库：{db.db_path}")
-    print(f"来源：{db.get_meta('migrated_from') or '新建'}")
+    print(f"结构版本：{db.get_meta('schema_version')}")
     print("\n[命名规则]")
     for k, v in db.get_name_rule().items():
         print(f"  {k:<18}{v}")
