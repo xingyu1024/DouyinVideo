@@ -171,6 +171,28 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+
+  /* 大标题的渐变字：品牌红 → 辅助青，两端都是"当文字也读得清"的那一档
+     （--brand-text / --alt），浅色主题下令牌自己压暗，这里不写第二套判断。
+     只给 24px 一档的页头标题用，正文用等于让一句话抢整屏的注意力。 */
+  .t-glow {
+    background-image: linear-gradient(96deg, var(--brand-text), var(--alt) 82%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+}
+
+/* ------------------------------------------------------------------ 光效覆盖层
+   Inspira 那一族覆盖层组件（GlowBorder）的公共行为。放在全局而不是组件的
+   scoped 块里，因为它要的是"宿主被悬浮时点亮"—— 组件选不到自己的父级。
+   覆盖层恒为宿主的直接子元素，所以 :hover > .glow-border 就够了，
+   不必给每个宿主起类名，也不必写一行 JS 监听。 */
+@layer components {
+  :hover > .glow-border,
+  :focus-within > .glow-border {
+    opacity: var(--gb-hot, 1);
+  }
 }
 
 /* ------------------------------------------------------------------ 页面切换淡入 */
