@@ -993,14 +993,23 @@ def _check_settings_and_tasks(page, home_input, row_count, switch):
     switch(page, "settings")
     page.wait_for_timeout(700)
 
-    # 贴边导航列的几何：左沿必须接到外壳图标轨的右沿。旧版是一张 168px 的浮动小卡，
-    # 左边留着 24px 页内距、四周带边框，读起来像便签而不是这页的骨架（方案 §4.4）。
-    shell = page.locator('[data-test="sidenav"]').bounding_box()
-    rail = page.locator('[data-test="settings-menu"]').bounding_box()
-    seam = (shell or {}).get("x", -99) + (shell or {}).get("width", 0)
-    check("分区导航贴到内容区左沿（与外壳侧栏接缝对齐）",
-          rail and abs(rail["x"] - seam) <= 1.5,
-          f"导航 x={rail and rail['x']:.0f}，外壳右沿 x={seam:.0f}")
+    # 导航列是一张**内嵌卡片**（P11）。旧版是负外距出血的贴边色带：左沿顶到内容区
+    # 左沿、只剩右侧一道发丝线 —— 与右边那张卡片不是一层东西，读起来是"一条侧栏
+    # 贴着一条内容"（用户原话「这块要用卡片包起来」）。现在钉三件事：左沿内缩、
+    # 四边各 1px 边框、有圆角。**不钉具体颜色**：材质改档时这条不该跟着红。
+    rail_card = page.evaluate(
+        "() => { const el = document.querySelector('[data-test=\"settings-menu\"]');"
+        " const shell = document.querySelector('[data-test=\"sidenav\"]');"
+        " const s = getComputedStyle(el); const r = el.getBoundingClientRect();"
+        " return { inset: Math.round(r.x - shell.getBoundingClientRect().right),"
+        "  borders: [s.borderTopWidth, s.borderRightWidth,"
+        "   s.borderBottomWidth, s.borderLeftWidth],"
+        "  radius: s.borderTopLeftRadius, w: Math.round(r.width) }; }"
+    )
+    check("分区导航是一张内嵌卡片（左沿内缩 + 四边 1px 边框 + 圆角）",
+          rail_card["inset"] >= 8 and rail_card["borders"] == ["1px"] * 4
+          and rail_card["radius"] != "0px",
+          str(rail_card))
 
     # 面板宽度**铺满**内容区（P10）。旧口径是"常规窗口收 940 的阅读宽度、
     # ≥1800px 才放宽到 1420" —— 那条在 1440 下就留了右边一条空，随 P10 一起退场。
@@ -1116,13 +1125,16 @@ def _check_settings_and_tasks(page, home_input, row_count, switch):
     # 留出任何一条空都算没铺满。高度照旧跟 .body 等高（通高，不是按内容收）。
     pane = page.evaluate(
         "() => { const q = (s) => document.querySelector(`[data-page=\"settings\"] ${s}`)"
-        ".getBoundingClientRect(); const b = q('.body'), p = q('.panel');"
+        ".getBoundingClientRect(); const b = q('.body'), p = q('.panel'), r = q('.rail');"
         "return [Math.round(p.height), Math.round(b.height), Math.round(p.width),"
-        " Math.round(b.right - p.right)]; }"
+        " Math.round(b.right - p.right), Math.round(r.height), Math.round(r.top - p.top)]; }"
     )
     check("面板通高（与内容区等高）", abs(pane[0] - pane[1]) <= 1, str(pane))
     check("面板宽度铺满内容区（右沿对齐，不再收 940）",
           pane[3] <= 1, str(pane))
+    # 两栏是"两张并排的卡"：导航卡同样通高、并与面板同一水平带（P11 起）。
+    check("导航卡与面板等高同带（并排两张卡，不是一条接地的侧栏）",
+          abs(pane[4] - pane[0]) <= 1 and abs(pane[5]) <= 1, str(pane))
     # 设置项是一张张卡片，不是发丝线隔开的参数行（P10 用户口径）。
     check("设置项是卡片（有底色 + 圆角，不是透明参数行）",
           page.evaluate(

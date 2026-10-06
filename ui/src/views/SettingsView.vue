@@ -939,13 +939,16 @@ onUnmounted(() => {
   flex: 1;
   min-height: 0;
 }
-/* ------------------------------------------------------ 贴边导航列 */
-/* 材质与外壳侧栏同一块：--bg-surface + 右侧发丝线 + 选中品牌浅底 + 品牌色文字。
-   「贴边」是把 .page 的左 / 下内距用负外距退回去，让这一列直接接到内容区的边上。
-   负值是照 .page 的 padding 写的，两处要一起改；不能多退，退过窗口沿就会让外壳
-   那层 overflow:auto 冒出一条滚条。
-   列本身 align-items: stretch（.body 的默认），面板也通高 —— 两栏站满、
-   右侧留一条地，读起来是"外壳 + 工作面"。 */
+/* ------------------------------------------------------ 导航卡（P11） */
+/* 材质与右侧面板同一块：--bg-surface + 1px 边框 + 圆角，选中项品牌浅底 + 品牌色文字。
+   P11 之前这一列是**贴边出血**的一条：左 / 下用负外距把 .page 的内距退回去，
+   整列直接接到内容区边沿、只剩右侧一道发丝线。可右边面板早已是一张内嵌卡片 ——
+   一边卡片、一边色带，两栏就不是同一层的东西了（用户原话「这块要用卡片包起来」）。
+   现在两边都是卡：`.body` 的两栏 = 两张同材质的卡 + 页底色作缝，读法是"两张并排的
+   工作面"，而不是"一条侧栏贴着一条内容"。
+   两栏都 align-items: stretch 通高（.body 的默认），导航卡下半截空着 —— 这是对的，
+   真实的机架侧板本来就只在上半截挂东西，空的那段由卡片自己的边框交代。
+   overflow-y: auto 留着：窄窗口里条目排不下时它自己滚，别把 .page 顶破。 */
 .rail {
   display: flex;
   flex-direction: column;
@@ -953,10 +956,10 @@ onUnmounted(() => {
   width: 188px;
   flex: none;
   min-height: 0;
-  margin: 0 0 calc(-1 * var(--sp-xl)) calc(-1 * var(--sp-xl));
   padding: var(--sp-md) var(--sp-sm);
   background: var(--bg-surface);
-  border-right: 1px solid var(--line);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
   overflow-y: auto;
 }
 .rail-item {
@@ -1476,20 +1479,19 @@ onUnmounted(() => {
 }
 
 /* -------------------------------------------------- 响应式：窄窗堆叠 */
-@media (max-width: 820px) {  .body {
+@media (max-width: 820px) {
+  .body {
     flex-direction: column;
   }
-  /* 堆叠后"贴左边"没有意义了，改成贴着上沿横着滚一排；
-     负外距一并撤掉 —— 那组数值是按竖排的左 / 下内距算的。 */
+  /* 堆叠后"竖排一列"没有意义了，改成横着滚一排。它仍是一张卡（边框与圆角沿用
+     .rail 那两条），只是长宽比反了个个儿 —— 别在这儿写 border-bottom 把卡片
+     改回"色带"，那正是 P11 要消掉的那个形状。 */
   .rail {
     width: auto;
     flex: none;
     flex-direction: row;
     gap: var(--sp-sm);
-    margin: 0 calc(-1 * var(--sp-xl)) 0 calc(-1 * var(--sp-xl));
     padding: var(--sp-sm) var(--sp-md);
-    border-right: none;
-    border-bottom: 1px solid var(--line);
     overflow-x: auto;
     overflow-y: visible;
   }
