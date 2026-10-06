@@ -13,6 +13,7 @@ export {
   pushOverlay,
   popOverlay,
   bindProviders,
+  dialogStyle,
   notify,
   notifyInfo,
   notifyResult,

@@ -100,12 +100,25 @@
     background-clip: content-box;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: var(--scrollbar);
+    /* 悬停要真的变亮一档：--scrollbar-hover 不是装饰令牌，两根一样粗的灰条
+       等于没有反馈，而日志箱、抽屉这些窄容器里滚动条是唯一的位置线索。 */
+    background: var(--scrollbar-hover);
     background-clip: content-box;
   }
   ::-webkit-scrollbar-track,
   ::-webkit-scrollbar-corner {
     background: transparent;
+  }
+
+  /* 选中的字与光标。弹窗、日志箱、任务抽屉里的文字都是"要抄走的东西"，
+     选中它们是本产品的高频动作；系统那套蓝底白字不属于这里任何一档材质。 */
+  ::selection {
+    background: var(--brand-soft);
+    color: var(--text-1);
+  }
+  input,
+  textarea {
+    caret-color: var(--brand);
   }
 
   /* 无边框窗口的拖拽区。按钮等可点元素必须显式 no-drag，否则点不动。 */
@@ -242,6 +255,38 @@
      走 box-shadow 的 inset 而不是 border，是为了不改变盒子的可用宽度。 */
   .spine {
     box-shadow: inset 2px 0 0 var(--spine, transparent);
+  }
+
+  /* ---------------------------------------------------------- 弹层表单字段
+     「标签在上、框在下、注脚在最下」这一族：加入清单与修改主播两个对话框原先
+     各自在 scoped 块里抄了一份，抄案已经漂过——标签一档是 fs-aux、注脚一档用了
+     fs-note 但行高没跟上。弹窗内容 teleport 到 body，宿主的全局样式照样选得中
+     （选不中的是 scoped），所以收在这儿；外壳那个「内核提问」框也用它排。 */
+  .fields {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-lg);
+  }
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-xs);
+    min-width: 0;
+  }
+  .field-label {
+    color: var(--text-2);
+    font-size: var(--fs-aux);
+    line-height: var(--lh-aux);
+  }
+  .field-hint {
+    color: var(--text-3);
+    font-size: var(--fs-note);
+    line-height: var(--lh-note);
+  }
+  .field-warn {
+    color: var(--err);
+    font-size: var(--fs-note);
+    line-height: var(--lh-note);
   }
 
   /* ---------------------------------------------------------- 段控件

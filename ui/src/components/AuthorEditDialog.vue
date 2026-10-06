@@ -6,23 +6,13 @@
  * 版式照参考图：标签在上、框在下，右下角两个按钮。
  *
  * ⚠ 改「主播名称」会联动磁盘目录名（只改目录、不改已下载的文件名），
- * 这是既有约定，所以按钮文案用"保存并改名"而不是含糊的"确定"。
+ * 这是既有约定 —— 警示写在名称字段的注脚里，不靠按钮文案喊。
  */
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { NButton, NInput, NModal, useMessage } from "naive-ui";
 import AppIcon from "./AppIcon.vue";
-import { popOverlay, pushOverlay, updateAuthor } from "../api";
+import { dialogStyle, popOverlay, pushOverlay, updateAuthor } from "../api";
 import { pickDirectory } from "../utils/desktop";
-
-/**
- * 宽度只能内联给：卡片式模态的内容被 teleport 到 body，
- * 组件里的 scoped 样式（`[data-v-xxx]`）选不中它，写了也不生效。
- * 这里用令牌变量而不是写死像素，保持"改令牌就改全局"。
- */
-const cardStyle = {
-  width: "var(--dialog-w)",
-  maxWidth: "var(--dialog-max-vw)",
-};
 
 const props = defineProps({
   show: { type: Boolean, default: false },
@@ -100,7 +90,7 @@ async function save() {
 
 <template>
   <n-modal
-    v-model:show="visible" preset="card" :style="cardStyle" :bordered="false"
+    v-model:show="visible" preset="card" :style="dialogStyle" :bordered="false"
     :mask-closable="false"
     data-test="author-edit-modal"
   >
@@ -156,26 +146,3 @@ async function save() {
     </template>
   </n-modal>
 </template>
-
-<style scoped>
-.fields {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-lg);
-}
-.field {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-xs);
-}
-.field-label {
-  color: var(--text-2);
-  font-size: var(--fs-aux);
-  line-height: var(--lh-aux);
-}
-.field-hint {
-  color: var(--text-3);
-  font-size: var(--fs-note);
-  line-height: var(--lh-note);
-}
-</style>

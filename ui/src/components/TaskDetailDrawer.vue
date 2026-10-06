@@ -36,7 +36,7 @@ onBeforeUnmount(() => { if (props.show) popOverlay(); });
 
 <template>
   <n-drawer v-model:show="visible" :width="620" placement="right">
-    <n-drawer-content closable>
+    <n-drawer-content closable data-test="detail-drawer">
       <template #header>
         <div class="flex items-center gap-2">
           <AppIcon name="terminal" :size="16" />

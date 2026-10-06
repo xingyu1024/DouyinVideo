@@ -118,7 +118,7 @@ async function copyAll() {
     </div>
 
     <div
-      ref="box" class="log-box" :class="fill ? 'min-h-0 flex-1' : ''"
+      ref="box" class="log-box mat-well" :class="fill ? 'min-h-0 flex-1' : ''"
       :style="fill ? undefined : { height }"
       data-test="log-stream"
     >
@@ -141,12 +141,11 @@ async function copyAll() {
 </template>
 
 <style scoped>
+/* 井身材质交给全局 .mat-well：底色、描边、内投影与设置页那些滚动区是同一块「井」，
+   这里只管字号和裁剪。日志是等宽读秒的场合，mono 在这儿是内容而不是装饰。 */
 .log-box {
   overflow: auto;
   padding: var(--sp-sm) 0;
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  background: var(--bg-base);
   font-family: var(--font-mono);
   font-size: var(--fs-aux);
   line-height: 1.55;
@@ -161,7 +160,7 @@ async function copyAll() {
 .log-more {
   padding: 0 var(--sp-md) var(--sp-sm);
   font-size: var(--fs-note);
-  font-family: var(--font-ui);
+  font-family: var(--font-family);
 }
 .log-line:hover {
   background: var(--bg-hover);
@@ -194,10 +193,12 @@ async function copyAll() {
   color: var(--text-3);
 }
 
+/* 异常计数：一体积色软底，不再描一圈红边 —— 井已经是暗的，
+   再加一圈线只会让它看起来像个没点动的按钮。 */
 .badge-err {
-  padding: 0 8px;
-  border: 1px solid var(--err);
+  padding: 0 var(--sp-sm);
   border-radius: var(--r-sm);
+  background: var(--err-soft);
   color: var(--err);
   font-size: var(--fs-note);
   line-height: 18px;

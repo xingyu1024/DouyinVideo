@@ -20,6 +20,7 @@ import {
   checking,
   closeUpdateDialog,
   dialogOpen,
+  dialogStyle,
   downloading,
   installUpdateNow,
   popOverlay,
@@ -31,9 +32,6 @@ import {
   cancelUpdateDownload,
   update,
 } from "../api";
-
-/** 卡片宽度内联给：teleport 到 body 后 scoped 样式选不中（见 AuthorAddDialog）。 */
-const cardStyle = { width: "var(--dialog-w)", maxWidth: "var(--dialog-max-vw)" };
 
 watch(dialogOpen, (open) => {
   if (open) pushOverlay();
@@ -98,7 +96,7 @@ async function onPrimary() {
 
 <template>
   <n-modal
-    :show="dialogOpen" preset="card" :style="cardStyle" :bordered="false"
+    :show="dialogOpen" preset="card" :style="dialogStyle" :bordered="false"
     :mask-closable="false" data-test="update-modal"
     @update:show="(value) => { if (!value) close(); }"
   >
@@ -124,10 +122,10 @@ async function onPrimary() {
           />
         </div>
         <div class="flex items-center justify-between gap-2">
-          <span class="mono t-aux" data-test="update-percent">{{ update.percent }}%</span>
-          <span class="mono t-aux t-dim" data-test="update-speed">{{ progressText }}</span>
+          <span class="num t-aux" data-test="update-percent">{{ update.percent }}%</span>
+          <span class="num t-aux t-dim" data-test="update-speed">{{ progressText }}</span>
         </div>
-        <div v-if="sizeLine" class="t-note t-dim mono" data-test="update-size">{{ sizeLine }}</div>
+        <div v-if="sizeLine" class="num t-note t-dim" data-test="update-size">{{ sizeLine }}</div>
       </template>
 
       <n-progress

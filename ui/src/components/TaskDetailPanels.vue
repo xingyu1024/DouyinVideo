@@ -39,9 +39,9 @@ function slotPercent(item) {
       <div v-if="!activeSlots.length" class="empty">当前没有正在下载的文件</div>
       <div v-for="item in activeSlots" :key="item.slot" class="slot-row">
         <div class="flex items-center gap-2">
-          <span class="w-6 shrink-0 t-aux t-dim mono">#{{ item.slot }}</span>
+          <span class="w-7 shrink-0 num t-aux t-dim">#{{ item.slot }}</span>
           <span class="clip min-w-0 flex-1 t-body">{{ item.title }}</span>
-          <span class="mono shrink-0 t-aux t-dim">
+          <span class="num shrink-0 t-aux t-dim">
             {{ fmt.fmtBytes(item.done) }} / {{ fmt.fmtBytes(item.size) }}
           </span>
         </div>
@@ -59,23 +59,23 @@ function slotPercent(item) {
     <n-tab-pane name="stats" tab="本次统计">
       <div class="metrics">
         <div v-for="item in METRICS" :key="item.key" class="metric">
-          <div class="metric-label">{{ item.label }}</div>
-          <div class="metric-value" :class="item.tone ? `v-${item.tone}` : ''">
+          <div class="lbl metric-label">{{ item.label }}</div>
+          <div class="num metric-value" :class="item.tone ? `v-${item.tone}` : ''">
             {{ metric(item.key) }}
           </div>
         </div>
       </div>
       <div class="rows">
         <div class="row">
-          <span class="t-dim">已下载体积</span>
-          <b class="mono">{{ fmt.fmtBytes(task.stats.bytes) }}</b>
+          <span class="lbl">已下载体积</span>
+          <b class="num">{{ fmt.fmtBytes(task.stats.bytes) }}</b>
         </div>
         <div class="row">
-          <span class="t-dim">已用时</span>
-          <b class="mono">{{ fmt.fmtDuration(task.elapsed) }}</b>
+          <span class="lbl">已用时</span>
+          <b class="num">{{ fmt.fmtDuration(task.elapsed) }}</b>
         </div>
         <div class="row">
-          <span class="t-dim">当前状态</span>
+          <span class="lbl">当前状态</span>
           <b>{{ task.label || "—" }}</b>
         </div>
       </div>
@@ -129,20 +129,21 @@ function slotPercent(item) {
   gap: var(--sp-md);
   padding-bottom: var(--sp-md);
 }
+/* 计量格：不设描边，只垫一层软底 —— 抽屉本身已经是浮起材质，
+   格子里再画一圈线就成了"卡中卡"，读起来只剩边框没有数字。 */
 .metric {
-  padding: var(--sp-md);
-  border: 1px solid var(--line);
+  padding: var(--sp-sm) var(--sp-md);
   border-radius: var(--r-md);
-  background: var(--bg-hover);
+  background: var(--fill-soft);
 }
 .metric-label {
-  color: var(--text-3);
   font-size: var(--fs-note);
 }
 .metric-value {
-  margin-top: 2px;
+  margin-top: var(--sp-xs);
   font-size: var(--fs-h2);
   font-weight: var(--fw-semibold);
+  line-height: var(--lh-h2);
 }
 .v-ok {
   color: var(--ok);
@@ -157,8 +158,13 @@ function slotPercent(item) {
 }
 .row {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   justify-content: space-between;
+  gap: var(--sp-md);
   font-size: var(--fs-aux);
+}
+.row b {
+  font-weight: var(--fw-medium);
+  color: var(--text-1);
 }
 </style>

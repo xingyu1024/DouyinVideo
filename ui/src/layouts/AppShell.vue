@@ -27,7 +27,7 @@ import TaskDetailDrawer from "../components/TaskDetailDrawer.vue";
 import UpdateDialog from "../components/UpdateDialog.vue";
 import AppBackground from "../components/AppBackground.vue";
 import CardSpotlight from "../components/inspira/CardSpotlight.vue";
-import { answerAsk, browser, dialogOpen, downloading, hasDesktop, hasNews, loggedIn, openBrowser, popOverlay, pushOverlay, ready, session, task, taskbarHidden, taskbarTall, update } from "../api";
+import { answerAsk, browser, dialogOpen, dialogStyle, downloading, hasDesktop, hasNews, loggedIn, openBrowser, popOverlay, pushOverlay, ready, session, task, taskbarHidden, taskbarTall, update } from "../api";
 import { parkBrowserView } from "../utils/browser-view";
 import { avatarChar as pickAvatarChar } from "../utils/format";
 
@@ -156,7 +156,6 @@ const dockBottom = computed(() => {
 
 // 内核提问：模态开着时把原生浏览器视图挪走（原生层不吃 z-index），输入值本地暂存
 const askValue = ref("");
-const askStyle = { width: "var(--dialog-w)", maxWidth: "var(--dialog-max-vw)" };
 
 /**
  * 遮罩计数按**状态迁移**加减，不按对象变化。
@@ -352,7 +351,7 @@ onMounted(() => {
     <!-- 内核提问：需要用户当场输入的情境（例如等待超时后重新索取链接）。
          走 Naive 的模态而不是自己搭浮层 —— 遮罩、焦点陷阱、Esc 都由组件负责。 -->
     <n-modal
-      :show="Boolean(task.ask)" preset="card" :style="askStyle" :bordered="false"
+      :show="Boolean(task.ask)" preset="card" :style="dialogStyle" :bordered="false"
       :mask-closable="false" :closable="false" data-test="ask-modal"
     >
       <template #header>
@@ -361,16 +360,19 @@ onMounted(() => {
           <span>需要输入</span>
         </div>
       </template>
-      <p class="t-body t-mute">{{ task.ask?.prompt }}</p>
-      <n-input
-        v-model:value="askValue" class="mt-3" placeholder="输入后回车提交，留空表示跳过"
-        data-test="ask-input" @keyup.enter="submitAsk"
-      />
-      <div class="mt-3 flex justify-end gap-2">
-        <n-button size="small" data-test="ask-skip" @click="answerAsk('')">跳过</n-button>
-        <n-button size="small" type="primary" data-test="ask-submit" @click="submitAsk">
-          提交
-        </n-button>
+      <!-- 间距交给全局的 .fields：弹窗内容 teleport 到 body，scoped 里写不上。 -->
+      <div class="fields">
+        <p class="m-0 t-body t-mute">{{ task.ask?.prompt }}</p>
+        <n-input
+          v-model:value="askValue" placeholder="输入后回车提交，留空表示跳过"
+          data-test="ask-input" @keyup.enter="submitAsk"
+        />
+        <div class="flex justify-end gap-2">
+          <n-button size="small" data-test="ask-skip" @click="answerAsk('')">跳过</n-button>
+          <n-button size="small" type="primary" data-test="ask-submit" @click="submitAsk">
+            提交
+          </n-button>
+        </div>
       </div>
     </n-modal>
 

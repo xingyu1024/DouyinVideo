@@ -44,6 +44,14 @@ export function bindProviders({ message, dialog, notification, loadingBar }) {
   if (loadingBar) loadingBarApi.value = loadingBar;
 }
 
+/**
+ * 卡片式模态的宽度，三个对话框共用。
+ *
+ * 只能内联给：弹窗内容被 teleport 到 body，组件里的 scoped 样式选不中它，
+ * 写在 `<style>` 里的宽度不生效。用令牌变量而不是像素，改一档就改全站弹窗。
+ */
+export const dialogStyle = { width: "var(--dialog-w)", maxWidth: "var(--dialog-max-vw)" };
+
 const DURATION = { ok: 3200, fail: 5200 };
 
 /**

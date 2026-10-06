@@ -129,7 +129,7 @@ onBeforeUnmount(() => {
         </n-tooltip>
       </div>
 
-      <div ref="holder" class="dock-view">
+      <div ref="holder" class="dock-view mat-well">
         <div v-if="!inDesktop" class="placeholder">
           <AppIcon name="globe" :size="22" />
           <span>在 Electron 客户端里，这里会显示真正的浏览器</span>
@@ -205,11 +205,15 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: var(--sp-sm);
-  padding: 0 4px 0 0;
+  padding: var(--sp-xs) var(--sp-sm);
+  border-radius: var(--r-sm);
   color: var(--text-2);
 }
+/* 「需要你动手」的提示得有分量：只把字染成黄色，跟上面那行说明看不出区别。
+   两种状态用同一档内距，避免出现时整块抖一下。 */
 .dock-head.tone-warn {
   color: var(--warn);
+  background: var(--warn-soft);
 }
 .dock-bar {
   display: flex;
@@ -217,14 +221,13 @@ onBeforeUnmount(() => {
   gap: var(--sp-sm);
   flex: none;
 }
-/* 浏览器与下方详情区按 3:2 分（约 60% / 40%）。详情区不在时它独自撑满。 */
+/* 浏览器与下方详情区按 3:2 分（约 60% / 40%）。详情区不在时它独自撑满。
+   原生视图贴的是这块的矩形，所以它的材质就是"屏幕"的材质：用全局 .mat-well
+   收成一格，比 `--bg-base` 更深一档 —— 网页多为浅底，暗一格才像嵌在机身里。 */
 .dock-view {
   position: relative;
   flex: 3 1 0;
   min-height: 120px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  background: var(--bg-base);
   overflow: hidden;
 }
 .dock-detail {

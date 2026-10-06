@@ -630,10 +630,15 @@ def _check_records(page, switch):
         rest = grid.get("opsRest")
         check("行内操作静止时不占视线（透明度为 0，靠悬浮揭示）",
               isinstance(rest, (int, float)) and 0 <= rest < 0.05, f"实际 {rest}")
-        page.locator('[data-test="grid-item"]').first.hover()
+        # 悬浮揭示：格子由 IntersectionObserver 逐帧放行，第一次 hover 之后画面
+        # 到位还可能把这一格往下顶半行 —— 指针就落到邻格上了。所以补一次 hover，
+        # 并且读"这一枚自己的操作层"，不是文档里的第一枚。
+        tile = page.locator('[data-test="grid-item"]').first
+        tile.hover()
         page.wait_for_timeout(320)
-        hover_ops = page.eval_on_selector(
-            '[data-test="grid-item"] .tile-ops',
+        tile.hover()
+        page.wait_for_timeout(320)
+        hover_ops = tile.locator(".tile-ops").evaluate(
             "el => parseFloat(getComputedStyle(el).opacity)")
         check("悬浮到那一格时操作真的浮出来（不是一层点不到的透明壳）",
               isinstance(hover_ops, (int, float)) and hover_ops > 0.95, f"实际 {hover_ops}")
@@ -1015,6 +1020,157 @@ def _check_settings_and_tasks(page, home_input, row_count, switch):
         page.wait_for_timeout(2000)
 
 
+def _check_overlays(page, switch) -> None:
+    """P6 弹层与残件：验的是"弹层共用同一套材质与令牌"，不是像素。
+
+    运行态那几层只能桩事件流演出来：源码态探针不会真起任务，而日志、槽位、
+    统计全是内核从 /api/events 推的。桩形状照 task.js 的 handleEvent 给，
+    少一个键就是白测（同 N37 的教训）。
+    """
+    from tools.ui_probe import EVENTS_API, LOG_LINES, RUN_EVENTS, sse_body
+
+    switch(page, "home")
+    page.wait_for_timeout(400)
+    hits: list = []
+    page.route(EVENTS_API, lambda route: (
+        hits.append(route.request.url[-40:]),
+        route.fulfill(status=200,
+                      content_type="text/event-stream; charset=utf-8",
+                      body=sse_body(RUN_EVENTS)))[0])
+    # 必须先接线再重载：EventSource 是外壳一起来就建好的长连接，route 装在那之后
+    # 拦不到已经开着的那条 —— 拦不到就验到的是真内核的静默流，桩白写。
+    page.reload(wait_until="domcontentloaded")
+    page.wait_for_selector("[data-page]", timeout=10000)
+    try:
+        # 桩是"读完即断"的响应：EventSource 会重连并再命中这条桩，等一拍让第一段落地
+        page.wait_for_timeout(2500)
+        check("桩出的事件流把界面推进了运行态",
+              page.locator('[data-test="taskbar"]').count() == 1,
+              f"桩命中 {len(hits)} 次：{hits[:2]}")
+
+        page.locator('[data-test="open-detail"]').first.click()
+        page.wait_for_selector('[data-test="detail-drawer"]', timeout=8000)
+        page.wait_for_timeout(420)
+        slots = page.locator('[data-test="detail-drawer"] .slot-row').count()
+        # 下界是 2 而不是桩里的 4 个槽位：finish 那两档（一档成功、一档失败）会在
+        # 2.5s 后自行退场（stores/task.js），而这儿先等的是流落地、再开抽屉，
+        # 时间点落在退场之后。判"没退场的还在"才是稳定的，退场本身不该由这条验。
+        # 重连会再演一遍 begin（它清空 slots），所以给一次重读的机会。
+        slots = page.locator('[data-test="detail-drawer"] .slot-row').count()
+        if slots < 2:
+            page.wait_for_timeout(900)
+            slots = page.locator('[data-test="detail-drawer"] .slot-row').count()
+        check("任务详情抽屉从标题栏点开，槽位真的排出来了",
+              slots >= 2, f"槽位 {slots} 行")
+
+        page.locator('[data-test="detail-drawer"] .n-tabs-tab').nth(1).click()
+        page.wait_for_timeout(420)
+        metrics = page.evaluate(
+            "() => {"
+            "  const cell = document.querySelector('.metric');"
+            "  if (!cell) return null;"
+            "  const cs = getComputedStyle(cell);"
+            "  const value = cell.querySelector('.metric-value');"
+            "  return { border: parseFloat(cs.borderTopWidth) || 0,"
+            "           family: getComputedStyle(value).fontFamily,"
+            "           numeric: getComputedStyle(value).fontVariantNumeric };"
+            "}")
+        check("计量格是软底不是卡中卡（描边为 0）",
+              metrics is not None and metrics["border"] == 0, str(metrics)[:160])
+        check("统计数字用 display 字族并开 tabular-nums",
+              metrics is not None and "Bahnschrift" in metrics["family"]
+              and "tabular-nums" in metrics["numeric"], str(metrics)[:200])
+
+        page.locator('[data-test="detail-drawer"] .n-tabs-tab').nth(2).click()
+        page.wait_for_selector('[data-test="log-stream"]', timeout=8000)
+        page.wait_for_timeout(520)
+        logs = page.evaluate(
+            "() => {"
+            "  const to = (v) => { const d = document.createElement('i');"
+            "    d.style.cssText = 'position:fixed;left:-9999px;background-color:' + v;"
+            "    document.body.appendChild(d);"
+            "    const out = getComputedStyle(d).backgroundColor; d.remove(); return out; };"
+            "  const cs = getComputedStyle(document.documentElement);"
+            "  const box = document.querySelector('[data-test=\"log-stream\"]');"
+            "  return { lines: box.querySelectorAll('.log-line').length,"
+            "           bg: getComputedStyle(box).backgroundColor,"
+            "           well: to(cs.getPropertyValue('--bg-well')),"
+            "           sample: [...box.querySelectorAll('.log-tx')].slice(0, 3)"
+            "                    .map((e) => e.textContent.slice(0, 24)),"
+            "           errs: box.querySelectorAll('.lv-error').length };"
+            "}")
+        # 桩是"读完即断"的响应，EventSource 重连会把同一段再演一遍，所以判下界
+        check("日志流把桩出来的行都画上了（含错误那一档）",
+              logs["lines"] >= len(LOG_LINES) and logs["errs"] >= 1,
+              f"桩命中 {len(hits)} 次 " + str(logs)[:200])
+        check("日志箱是「井」那一档材质，不是外壳底色",
+              logs["bg"] == logs["well"], f"{logs['bg']} vs {logs['well']}")
+    finally:
+        page.unroute(EVENTS_API)
+        try:
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(400)
+        except Exception:  # noqa: BLE001
+            pass
+        # 桩出来的 running 没人收尾，重载把 store 归零再往下验
+        page.reload(wait_until="domcontentloaded")
+        page.wait_for_selector("[data-page]", timeout=10000)
+        page.wait_for_timeout(1600)
+
+    # 弹窗宽度只有一个来源：内容 teleport 到 body，scoped 里的宽度是死代码，
+    # 这类"写了不生效"的坑必须用真渲染结果来堵。
+    switch(page, "authors")
+    page.wait_for_timeout(500)
+    page.locator('[data-test="row-edit"]').first.click()
+    page.wait_for_selector('[data-test="edit-save"]', timeout=6000)
+    page.wait_for_timeout(420)
+    widths = page.evaluate(
+        "() => {"
+        "  const card = document.querySelector('[data-test=\"author-edit-modal\"]');"
+        "  const cs = getComputedStyle(document.documentElement);"
+        "  const px = (v) => Math.round(parseFloat(v));"
+        "  const probe = (sel) => { const el = card.querySelector(sel);"
+        "    if (!el) return null; const s = getComputedStyle(el);"
+        "    return { size: px(s.fontSize), lh: px(s.lineHeight) }; };"
+        "  return { w: Math.round(card.getBoundingClientRect().width),"
+        "           want: px(cs.getPropertyValue('--dialog-w')),"
+        "           card: px(getComputedStyle(card).fontSize),"
+        "           label: probe('.field-label'), hint: probe('.field-hint'),"
+        "           aux: { size: px(cs.getPropertyValue('--fs-aux')),"
+        "                  lh: px(cs.getPropertyValue('--lh-aux')) },"
+        "           note: { size: px(cs.getPropertyValue('--fs-note')),"
+        "                   lh: px(cs.getPropertyValue('--lh-note')) } };"
+        "}")
+    check("卡片式模态吃的就是 --dialog-w 这一档宽度",
+          abs(widths["w"] - widths["want"]) <= 1, str(widths))
+    # 光看字号不够：卡片自己若是同一档，继承下来照样"通过"。所以先要求卡片字号
+    # 与标签不同档，再连行高一起对着令牌判 —— 这组值只可能是那条共享类给的。
+    check("弹层字段版式来自共享类（标签 fs-aux/lh-aux、注脚 fs-note/lh-note）",
+          widths["card"] != widths["label"]["size"]
+          and widths["label"] == widths["aux"]
+          and widths["hint"] == widths["note"], str(widths))
+    page.locator('[data-test="edit-cancel"]').first.click()
+    page.wait_for_timeout(420)
+
+    surfaces = page.evaluate(
+        "() => {"
+        "  const cs = getComputedStyle(document.documentElement);"
+        "  const to = (prop) => { const d = document.createElement('i');"
+        "    d.style.cssText = 'position:fixed;left:-9999px;background-color:'"
+        "      + cs.getPropertyValue(prop);"
+        "    document.body.appendChild(d);"
+        "    const out = getComputedStyle(d).backgroundColor; d.remove(); return out; };"
+        "  const input = document.querySelector('input:not([disabled])');"
+        "  return { sel: getComputedStyle(document.body, '::selection').backgroundColor,"
+        "           selWant: to('--brand-soft'),"
+        "           caret: getComputedStyle(input).caretColor, caretWant: to('--brand') };"
+        "}")
+    check("选区底色从令牌取（不是系统那套蓝）",
+          surfaces["sel"] == surfaces["selWant"], str(surfaces)[:200])
+    check("输入光标跟着品牌色走",
+          surfaces["caret"] == surfaces["caretWant"], str(surfaces)[:200])
+
+
 def check_interface(desktop: "Desktop") -> None:
     section("【5】界面渲染（CDP 探针）")
 
@@ -1031,6 +1187,7 @@ def check_interface(desktop: "Desktop") -> None:
         _check_records(page, switch)
         _check_recent(page, switch)
         _check_settings_and_tasks(page, home_input, row_count, switch)
+        _check_overlays(page, switch)
 
         switch(page, "home")
         check("界面没有控制台报错", not errors, "; ".join(errors[:3])[:300])

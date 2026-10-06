@@ -12,10 +12,9 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { NButton, NInput, NModal } from "naive-ui";
 import AppIcon from "./AppIcon.vue";
-import { diagnose, notify, popOverlay, pushOverlay, recognize, startTask, task } from "../api";
-
-/** 卡片宽度内联给：teleport 到 body 后 scoped 样式选不中（见 AuthorEditDialog）。 */
-const cardStyle = { width: "var(--dialog-w)", maxWidth: "var(--dialog-max-vw)" };
+import {
+  diagnose, dialogStyle, notify, popOverlay, pushOverlay, recognize, startTask, task,
+} from "../api";
 
 const props = defineProps({
   show: { type: Boolean, default: false },
@@ -79,7 +78,7 @@ async function add() {
 
 <template>
   <n-modal
-    v-model:show="visible" preset="card" :style="cardStyle" :bordered="false"
+    v-model:show="visible" preset="card" :style="dialogStyle" :bordered="false"
     :mask-closable="false" data-test="author-add-modal"
   >
     <template #header>
@@ -131,31 +130,3 @@ async function add() {
     </template>
   </n-modal>
 </template>
-
-<style scoped>
-.fields {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-lg);
-}
-.field {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-xs);
-}
-.field-label {
-  color: var(--text-2);
-  font-size: var(--fs-aux);
-  line-height: var(--lh-aux);
-}
-.field-hint {
-  color: var(--text-3);
-  font-size: var(--fs-note);
-  line-height: var(--lh-note);
-}
-.field-warn {
-  color: var(--err);
-  font-size: var(--fs-note);
-  line-height: var(--lh-note);
-}
-</style>

@@ -18,6 +18,7 @@ import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 from typing import Any, List, Optional, Tuple
 
@@ -75,6 +76,90 @@ AUTHORS_ERR_BODY = json.dumps({
     "keyword": "", "sort": "default",
     "counts": {"all": 2, "complete": 0, "incomplete": 2, "failed": 1, "disabled": 1},
 }, ensure_ascii=False)
+
+# 事件流也要能桩：/api/events。日志、内核提问、运行态都是内核从这条流推的，
+# 而探针不会真起一个采集任务，于是「实时日志」「需要输入」这两类弹层从来没进过
+# 一张图。桩一段流就能把它们演出来 —— 不碰库、不联网、也不真的下载。
+EVENTS_API = re.compile(r"/api/events")
+
+# 作品预览那张图的两条桩：/api/records（把一行的 file_exists 抹真、标成图片）
+# 与 /api/media（回一张画得出来的 SVG）。见 media_preview 的说明。
+# 用 `/api/records?` 精确匹配，别把 /api/records/filters、/api/records/clear 也吃进来。
+RECORDS_API = re.compile(r"/api/records\?")
+MEDIA_API = re.compile(r"/api/media\?")
+
+# 预览弹窗里那份"文件"：一张画得出来的 SVG。取数、行渲染、弹窗、按钮态全走真内核，
+# 只有磁盘上那份文件是假的 —— 开发库里近期记录的文件都在旧数据根里（file_exists=false），
+# 不换掉这一环就永远只能截到"预览按钮全禁用"。
+PREVIEW_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" width="960" height="540" viewBox="0 0 960 540">'
+    '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">'
+    '<stop offset="0" stop-color="#1D2128"/><stop offset="1" stop-color="#0B0D10"/>'
+    '</linearGradient></defs>'
+    '<rect width="960" height="540" fill="url(#g)"/>'
+    '<circle cx="480" cy="238" r="92" fill="#FE2C55" opacity="0.9"/>'
+    '<circle cx="480" cy="238" r="92" fill="none" stroke="#25F4EE" stroke-width="6" opacity="0.65"/>'
+    '<rect x="170" y="392" width="620" height="14" rx="7" fill="#25F4EE" opacity="0.45"/>'
+    '<text x="480" y="256" text-anchor="middle" font-family="Segoe UI, sans-serif"'
+    ' font-size="42" fill="#F5F7FA">预览样张</text></svg>'
+)
+
+LOG_LINES = [
+    ("info", "开始采集「黑色闪光✨」的主页作品列表"),
+    ("debug", "翻页游标 max_cursor=1759000000000，本页 32 条"),
+    ("info", "第 1 页读到 32 条作品，其中图集 6 条"),
+    ("warn", "作品 7588000000000000000 已在库里，跳过下载"),
+    ("info", "视频下载完成 12.4 MB → video/主页/黑色闪光✨/2026-10-06_第3期.mp4"),
+    ("error", "主页翻页时浏览器被风控拦下：等待 30s 后重试仍失败"),
+    ("info", "改用已登录会话重试第 2 页"),
+    ("info", "第 2 页读到 18 条作品"),
+    ("warn", "图集第 4 张落盘重名，自动加后缀 _2"),
+    ("info", "主播档案更新：作品数 82 → 100"),
+    ("debug", "释放浏览器槽位 slot=2"),
+    ("info", "本轮结束：成功 3、失败 1、跳过 5"),
+]
+
+RUN_EVENTS = [
+    ("task", {"phase": "begin", "task_id": "probe-run", "name": "authors",
+              "label": "采集清单里全部主播"}),
+    ("state", {"state": "running", "detail": "正在读取主页作品列表"}),
+    *[("log", {"level": level, "message": text}) for level, text in LOG_LINES],
+    ("stats", {"success": 3, "failed": 1, "skipped": 5, "total": 9,
+               "bytes": 38797312}),
+    ("progress", {"completed": 3, "total": 12, "message": "第 3 位 / 共 12 位"}),
+    ("step", {"completed": 7, "total": 40, "message": "这一位第 7 个文件"}),
+    ("download", {"slot": 1, "phase": "start", "title": "2026-10-06_第3期.mp4",
+                  "size": 20971520}),
+    ("download", {"slot": 1, "phase": "progress", "delta": 8421376}),
+    ("download", {"slot": 2, "phase": "start", "title": "图集封面.jpg",
+                  "size": 4194304}),
+    ("download", {"slot": 3, "phase": "start", "title": "BGM.mp3", "size": 5242880}),
+    ("download", {"slot": 3, "phase": "progress", "delta": 5242880}),
+    ("download", {"slot": 3, "phase": "finish", "title": "BGM.mp3",
+                  "size": 5242880, "ok": True}),
+    ("download", {"slot": 4, "phase": "start", "title": "第 8 个文件.mp4",
+                  "size": 9437184}),
+    ("download", {"slot": 4, "phase": "finish", "title": "第 8 个文件.mp4",
+                  "size": 9437184, "ok": False,
+                  "error": "连接被重置，重试 2 次后放弃"}),
+]
+
+
+def sse_body(events: List[Tuple[str, dict]]) -> str:
+    """把 (事件名, 负载) 拼成一段 SSE 文本。
+
+    必须写成 `event: <名字>` 具名事件：界面是按 addEventListener(kind) 收的，
+    只发 `data:` 会被当成 message 整条丢掉，桩上去一片空白。
+    """
+    now = int(time.time())
+    parts: List[str] = []
+    for index, (kind, payload) in enumerate(events):
+        body = dict(payload)
+        body.setdefault("id", index + 1)
+        body.setdefault("ts", now - (len(events) - index))
+        parts.append(f"event: {kind}\ndata: {json.dumps(body, ensure_ascii=False)}\n\n")
+    return "".join(parts)
+
 
 
 def attach(cdp_port: int, api_base: str):
@@ -230,6 +315,23 @@ def extra_scenes(page: Any, out_dir: Path) -> List[str]:
         except Exception:  # noqa: BLE001
             page.keyboard.press("Escape")
 
+    # 确认框（n-dialog）：与上面两个卡片式对话框不是同一件组件，材质得单独看一张。
+    # 收尾只许点「取消」—— 点「开始采集」会真起任务，后面每张图都拖着一条走带条。
+    def confirm_dialog() -> None:
+        go("authors")
+        page.locator('[data-test="authors-collect-all"]').first.click()
+        page.wait_for_selector(".n-dialog", timeout=5000)
+        page.wait_for_timeout(380)
+
+    if scene(page, out_dir, "dialog-confirm", "确认框", confirm_dialog):
+        try:
+            page.locator(".n-dialog .n-button", has_text="取消").first.click()
+            page.wait_for_timeout(380)
+        except Exception:  # noqa: BLE001
+            page.keyboard.press("Escape")
+    else:
+        missed.append("dialog-confirm")
+
     # 下载记录：作品明细标签（默认停在任务历史，明细那张表从没被看过）
     def record_items() -> None:
         go("records")
@@ -238,6 +340,63 @@ def extra_scenes(page: Any, out_dir: Path) -> List[str]:
 
     if not scene(page, out_dir, "records-items", "作品明细", record_items):
         missed.append("records-items")
+
+    # 作品预览弹窗：开发库近期那批记录的文件都在旧数据根里（`file_exists=false`），
+    # 预览按钮整列禁用 —— 直接点只会截到一张"没打开"的图，戳禁用按钮还会抛异常跳过。
+    # 改法：**取数、行渲染、弹窗、按钮态全走真内核，只有"文件"这一环是假的** ——
+    # `/api/records` 用 route.fetch() 拿到真响应，只把第一行的 file_exists 抹真、
+    # 标成图片，`/api/media` 回一张画得出来的 SVG。
+    def media_preview() -> None:
+        def patch_records(route: Any) -> None:
+            response = route.fetch()
+            body = response.json()
+            rows = body.get("rows") or []
+            if not rows:
+                route.fulfill(response=response)
+                return
+            row = rows[0]
+            row["file_exists"] = True
+            row["media_type"] = "image"
+            # file_path 空的记录即使抹了 file_exists 也点不开（canPreview 要求两者都有）
+            row["file_path"] = row.get("file_path") or "video/主页/预览样张.jpg"
+            route.fulfill(
+                status=200, content_type="application/json; charset=utf-8",
+                body=json.dumps(body, ensure_ascii=False))
+
+        def svg_media(route: Any) -> None:
+            route.fulfill(status=200, content_type="image/svg+xml; charset=utf-8",
+                          body=PREVIEW_SVG)
+
+        page.route(RECORDS_API, patch_records)
+        page.route(MEDIA_API, svg_media)
+        try:
+            # **先接线、再重载**：同一个标签页重复点不会重发 /api/records ——
+            # 上面 record_items 那张图已经进过记录页，这条桩就永远套不到已有那份数据上
+            # （第一版就是这么跳过整张图的，同 EventSource 那条教训：长命/已完成的
+            # 请求拦不到，得让页面重来一次再建它）。
+            page.reload(wait_until="domcontentloaded")
+            page.wait_for_selector('[data-page]', timeout=10000)
+            page.wait_for_timeout(1200)
+            go("records")
+            page.locator('[data-test="record-tabs"] .n-tabs-tab').nth(1).click()
+            page.wait_for_timeout(620)
+            button = page.locator('[data-test="record-preview"]:not([disabled])')
+            if not button.count():
+                raise RuntimeError("抹真之后仍然没有可点的预览按钮")
+            button.first.click()
+            page.wait_for_selector('[data-test="preview-modal"]', timeout=6000)
+            # 等首帧：图片要解码，早截是一片空白
+            page.wait_for_timeout(1100)
+        finally:
+            page.unroute(RECORDS_API)
+            page.unroute(MEDIA_API)
+
+    if scene(page, out_dir, "dialog-preview", "作品预览", media_preview):
+        try:
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(380)
+        except Exception:  # noqa: BLE001
+            pass
 
     # 作品记录的封面视图（P4）：切的只是摆法，取数与表格同一份。
     # 默认停在表格，所以这张图不补，网格这一支就永远没人看过；最后一格悬停，
@@ -298,6 +457,133 @@ def extra_scenes(page: Any, out_dir: Path) -> List[str]:
 
         if not scene(page, out_dir, name, label, pick):
             missed.append(name)
+
+    # ---- P6 剩下的三类：只有内核推事件才出现的弹层，桩一段 /api/events 演出来
+    # 每类都要 reload 收尾：提问框只能靠"答一句"关掉，而答话会 POST 给真内核
+    # （它并没在等，会回一句错）；运行态也一样，留着下一条图就拖着走带条。
+    def pump(events: List[Tuple[str, dict]]):
+        body = sse_body(events)
+        return lambda route: route.fulfill(
+            status=200, content_type="text/event-stream; charset=utf-8", body=body)
+
+    def restart() -> None:
+        """重载窗口，让新建的 EventSource 命中当前这条桩。
+
+        route 装晚是没用的：EventSource 是外壳一起来就建好的长连接，已经开着的那条
+        拦不到。所以桩场景一律"先接线、再重载"，页面重来一次才会走到桩上。
+        桩是"读完就断"的响应，重连会把同一批事件再演几轮 —— 截图只要第一段到位。
+        """
+        page.reload(wait_until="domcontentloaded")
+        # 重载后停在哪个页面由 hash 决定，不假设一定回主页
+        page.wait_for_selector('[data-page]', timeout=10000)
+        page.wait_for_timeout(2000)
+
+    def close_overlays() -> None:
+        # 停靠面板没有 Esc 关闭（它不是模态），点遮罩收起；抽屉与弹框交给 Esc。
+        # 按两下是因为一次可能有一层没接住，多按一下不会多关一样东西。
+        try:
+            mask = page.locator(".dock-mask").first
+            if mask.count():
+                mask.click()
+                page.wait_for_timeout(420)
+        except Exception:  # noqa: BLE001
+            pass
+        for _ in range(2):
+            try:
+                page.keyboard.press("Escape")
+                page.wait_for_timeout(360)
+            except Exception:  # noqa: BLE001
+                break
+
+    def drop_stub() -> None:
+        page.unroute(EVENTS_API)
+        restart()
+
+    page.route(EVENTS_API, pump(RUN_EVENTS))
+    try:
+        restart()
+
+        def detail_drawer() -> None:
+            page.locator('[data-test="open-detail"]').first.click()
+            page.wait_for_selector('[data-test="detail-drawer"]', timeout=8000)
+            page.wait_for_timeout(420)
+
+        if scene(page, out_dir, "drawer-slots", "任务抽屉", detail_drawer):
+            def detail_logs() -> None:
+                page.locator('[data-test="detail-drawer"] .n-tabs-tab').nth(2).click()
+                page.wait_for_selector('[data-test="log-stream"]', timeout=8000)
+                page.wait_for_timeout(420)
+
+            if not scene(page, out_dir, "drawer-logs", "实时日志", detail_logs):
+                missed.append("drawer-logs")
+        else:
+            missed.append("drawer-slots")
+
+        close_overlays()
+    finally:
+        drop_stub()
+
+    # 停靠面板：内核进入 waiting_login 时浏览器自己弹出来，那一条 warn 提示带
+    # 也就只有这一档看得到
+    page.route(EVENTS_API, pump([
+        ("state", {"state": "waiting_login", "detail": "登录状态已失效，请扫码"})]))
+    try:
+        restart()
+
+        def browser_dock() -> None:
+            page.wait_for_selector('[data-test="browser-dock"]', timeout=8000)
+            page.wait_for_timeout(900)
+
+        if scene(page, out_dir, "dock-login", "停靠面板", browser_dock):
+            close_overlays()
+        else:
+            missed.append("dock-login")
+    finally:
+        drop_stub()
+
+    # 内核提问框：现场只有"采集读不到主页链接"这类情况会发，探针只能桩
+    page.route(EVENTS_API, pump([
+        ("ask", {"key": "probe_homepage",
+                 "prompt": "这一位的主页链接读不到了，把新的链接贴进来；"
+                           "留空提交表示跳过这一位。"})]))
+    try:
+        restart()
+
+        def ask_modal() -> None:
+            page.wait_for_selector('[data-test="ask-modal"]', timeout=8000)
+            page.locator('[data-test="ask-input"] input').fill(
+                "https://www.douyin.com/user/MS4wLjABAAAAprobe")
+            page.wait_for_timeout(380)
+
+        scene(page, out_dir, "modal-ask", "内核提问", ask_modal)
+    finally:
+        drop_stub()
+
+    # 更新弹框：源码态 updater 的 mode 是 off，两个入口都是禁用的，
+    # 这一张只有安装版/通知版出得来 —— 拿不到就如实报一句，不算探针失败。
+    def update_dialog() -> None:
+        go("settings")
+        page.locator('[data-test="nav-diagnostics"]').first.click()
+        page.wait_for_timeout(520)
+        opener = page.locator('[data-test="update-open"]')
+        if opener.count():
+            opener.first.click()
+        else:
+            check_btn = page.locator('[data-test="update-check"]:not([disabled])')
+            if not check_btn.count():
+                raise RuntimeError("源码态 updater.mode=off，「检查更新」是禁用的")
+            check_btn.first.click()
+        page.wait_for_selector('[data-test="update-modal"]', timeout=6000)
+        page.wait_for_timeout(420)
+
+    if scene(page, out_dir, "dialog-update", "更新弹框", update_dialog):
+        try:
+            page.locator('[data-test="update-later"]').first.click()
+            page.wait_for_timeout(380)
+        except Exception:  # noqa: BLE001
+            page.keyboard.press("Escape")
+    else:
+        print("  [注意] 更新弹框没拍到：源码态 updater.mode=off，两个入口都禁用")
 
     # 浅色主题：深色是默认，浅色这条路上最容易出现"深底配深字"
     def pick_theme(value: str) -> None:

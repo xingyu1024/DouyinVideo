@@ -66,6 +66,35 @@ def source_files() -> List[Path]:
     return [f for f in files if f != TOKENS]
 
 
+def strip_all_comments(text: str) -> str:
+    """剥掉块注释、HTML 注释和行注释，留给变量引用扫描用。
+
+    行注释要避开 `https://`，所以只认前面不是冒号的 `//`。
+    """
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
+    return re.sub(r"(?<!:)//[^\n]*", "", text)
+
+
+# var() 引用的三种"有人定义"的写法：CSS 声明、JS 对象的字符串键、
+# 模板字面量拼前缀（apply.js 的 `--fs-${key}` 就是这种，登记成前缀）。
+VAR_REF = re.compile(r"var\(\s*(--[a-z0-9-]+)")
+VAR_DECL = re.compile(r"(--[a-z0-9][a-z0-9-]*)\s*:")
+VAR_KEY = re.compile(r"""['"`](--[a-z0-9][a-z0-9-]*)['"`]?""")
+
+
+def defined_vars(texts: Dict[Path, str]) -> Tuple[set, set]:
+    """返回全库自定义属性的 (精确名, 前缀) 两个集合。"""
+    names: set = set()
+    prefixes: set = set()
+    for text in texts.values():
+        body = strip_all_comments(text)
+        names.update(VAR_DECL.findall(body))
+        for name in VAR_KEY.findall(body):
+            (prefixes if name.endswith("-") else names).add(name)
+    return names, prefixes
+
+
 # ---------------------------------------------------------------- 【1】源码守卫
 
 # 色值字面量：#rgb / #rrggbb / #rrggbbaa、rgb() / rgba() / hsl() / hsla()
@@ -156,6 +185,32 @@ def guard_sources() -> None:
           "index.css 里仍引了 preflight / base 层")
     check("样式入口只引 theme + utilities 两层",
           "tailwindcss/theme.css" in entry and "tailwindcss/utilities.css" in entry)
+
+    # 浏览器自己画的那几张面（选区、光标、滚动条）不属于任何组件库，
+    # 默认值全是平台蓝，主题一切就露馅。三条都必须在样式入口里从令牌取色。
+    missing = [name for name, pattern in (
+        ("选区 ::selection", r"::selection\s*\{[^}]*background:\s*var\("),
+        ("输入光标 caret-color", r"caret-color:\s*var\("),
+        ("滚动条滑块悬停", r"scrollbar-thumb:hover\s*\{[^}]*background-clip:\s*content-box"),
+    ) if not re.search(pattern, entry)]
+    check("浏览器表面（选区 / 光标 / 滚动条悬停）都从令牌取色",
+          not missing, "样式入口少了：" + "、".join(missing))
+
+    # 弹窗宽度与表单字段版式各只留一处来源：前者因为 teleport 到 body 只能内联给，
+    # 于是三个对话框抄出过三份；后者在两个对话框里抄过两遍，且已经改得不一样了。
+    forks: List[str] = []
+    for path in source_files():
+        if path.suffix != ".vue":
+            continue
+        text = path.read_text(encoding="utf-8")
+        rel = path.relative_to(ROOT).as_posix()
+        if "--dialog-w" in text:
+            forks.append(f"{rel}  又写了一份弹窗宽度（用 ../api 的 dialogStyle）")
+        for _, region in vue_style_blocks(text):
+            if re.search(r"\.field-(label|hint)\s*\{", strip_css_comments(region)):
+                forks.append(f"{rel}  又写了一份 .field-*（用样式入口的共享版式）")
+    check("弹窗宽度与字段版式没有第二份副本",
+          not forks, "\n         " + "\n         ".join(forks))
 
 
 # ---------------------------------------------------------------- 【2】令牌流转
@@ -387,6 +442,20 @@ def guard_theme_mapping(tokens: Dict[str, Any]) -> None:
     }
     check("界面用到的语义色一个不少",
           required <= names, f"缺 {sorted(required - names)}")
+
+    # 悬空 var() 是不报错的那种 bug：属性整条作废，元素静默退回继承值。
+    # 日志箱写过一句 font-family: var(--font-ui)（令牌其实叫 --font-family），
+    # 界面照常渲染，只是那行"非 mono"的说明其实还是 mono —— 截图看不出来。
+    texts = {p: p.read_text(encoding="utf-8") for p in source_files()}
+    known, prefixes = defined_vars(texts)
+    dangling = sorted({
+        f"{p.relative_to(ROOT).as_posix()}  var({var})"
+        for p, text in texts.items()
+        for var in VAR_REF.findall(strip_all_comments(text))
+        if var not in known and not any(var.startswith(pre) for pre in prefixes)
+    })
+    check("没有悬空的 var() 引用（令牌写错一档是静默失效）",
+          not dangling, "\n         " + "\n         ".join(dangling[:8]))
 
 
 def guard_electron_bg(tokens: Dict[str, Any]) -> None:

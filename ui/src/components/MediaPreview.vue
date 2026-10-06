@@ -106,7 +106,7 @@ onBeforeUnmount(() => { if (props.show) popOverlay(); });
         <span class="clip">{{ row?.title || "预览" }}</span>
       </div>
     </template>
-    <div class="preview-body">
+    <div class="preview-body mat-well">
       <template v-if="canRender">
         <video
           v-if="tag === 'video'"
@@ -142,6 +142,8 @@ onBeforeUnmount(() => { if (props.show) popOverlay(); });
 </template>
 
 <style scoped>
+/* 井身（底色/描边/内投影）交给全局 .mat-well：预览是这块弹层里唯一的"屏幕"，
+   浮起卡片内再凹一格，视频的黑边才不会和弹层的灰边糊在一起。 */
 .preview-body {
   display: flex;
   align-items: center;
@@ -149,6 +151,7 @@ onBeforeUnmount(() => { if (props.show) popOverlay(); });
   min-height: 200px;
   max-height: 70vh;
   overflow: auto;
+  padding: var(--sp-sm);
 }
 .preview-media {
   max-width: 100%;
