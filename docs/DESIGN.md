@@ -61,7 +61,7 @@
 | `onBrand` | `#FFFFFF` | 实心品牌按钮上的字。`#FE2C55` 对白字只有 3.7:1，**这是一处有意为之的取舍**：压到 4.5:1 就明显偏离抖音的品牌色。 |
 
 **不新增色相**这条从"约定"变成"事实"：新材质靠明度与内高光成立，不需要第三种颜色。
-光效令牌（`glow` 组 7 枚：`--glow-brand / --glow-alt / --grid-line / --beam-from / --beam-to / --sheen / --vignette`）
+光效令牌（`glow` 组 7 枚：`--glow-brand / --glow-alt / --particle / --beam-from / --beam-to / --sheen / --vignette`）
 只是把已有的红与青加上透明度；浅色下 alpha 压到 0.04~0.07，`--sheen` 从"一道白光"翻成"一道暗影"。
 
 **并排的状态标记不写词，写颜色**（2026-10-07，顶栏那条流水线先立）：一排节点里若只有
@@ -113,7 +113,7 @@ Bahnschrift 是 Windows 10+ 自带的 DIN 血统可变字体 —— 零网络、
 
 | 层 | 组件 | 表什么 | 触发 | 落在哪 |
 |---|---|---|---|---|
-| 背景层 | `PatternBackground` | 留白不再是一片死平 | 静态 | `AppBackground.vue`（五页共用） |
+| 背景层 | `ParticlesBackground` | 留白不再是一片死平 | **常驻**（P12 起；全站唯一会自己跑帧的装饰，必须自证停得住） | `AppBackground.vue`（五页共用） |
 | 面板层 | `GlowBorder` | 这块面板可用 | 指针进 / 键盘聚焦 | 清单表卡、记录表卡、设置面板 |
 | 元素层 | `BorderBeam` | 这台机器正在干活 | `task.running` | 走带条 |
 | | `TextShimmer` | 这一屏刚到位 | 进页面扫一道 | 四页 h1 |
@@ -127,9 +127,12 @@ Bahnschrift 是 Windows 10+ 自带的 DIN 血统可变字体 —— 零网络、
 | | `AnimatedTooltip` | 格子底下写不下的那行字 | hover | 封面网格的紧凑档（媒体库） |
 
 **常驻动画预算：运行前 0 个，运行中 2 个**（走带条 1 + 流水线束流 1）。
-落地方式各不相同，守卫【6】逐条验：
+**P12 起背景层那张粒子场是唯一一处显式豁免**（"留白不许是一片死平"这条需求的直接代价，
+口径见 §5 表格背景层那行）。落地方式各不相同，守卫【6】逐条验：
 
-- 背景层两件是静态的（一张网格 + 一次收暗），**没有**逐帧漂移；
+- 背景层那张粒子场是**唯一会自己跑帧**的装饰，所以它必须自证停得住：`visibilitychange`
+  停、减动效只画一帧静帧、粒子数按面积封顶。它是 rAF 不是 CSS `infinite`，`AMBIENT_ANIMATION`
+  那张表扫不到它，守卫另有一条**源码级**断言单钉这三件事。同层的 `--vignette` 收暗仍是静态的；
 - `GlowBorder` 声明着 `infinite` 但默认 `animation-play-state: paused`，由 index.css 那条
   `:hover / :focus-within > .glow-border` 放行；
 - `ShimmerButton` 的扫光同样默认 `paused`，hover / focus-visible 才 `running`；
@@ -137,8 +140,11 @@ Bahnschrift 是 Windows 10+ 自带的 DIN 血统可变字体 —— 零网络、
   末帧的高光正好压在最右边那个字上；也不能再往前推，`color: transparent` 会把字整段吃掉）；
 - `NumberTicker` 只在数值变化那一下数上去。
 
-**明确不用**（守卫【6】的 `BANNED_EFFECTS`，出现在源码里即红）：极光带、粒子、流星、霓虹边框、
+**明确不用**（守卫【6】的 `BANNED_EFFECTS`，出现在源码里即红）：极光带、流星、霓虹边框、
 3D 卡片、dock、html-in-canvas 全家。它们表的是"营销页"，不表"这台机器的状态"。
+**「粒子」是 P12 摘出去的唯一一条**：原禁令防的是"为背景拖一个通用粒子引擎进来"，
+而背景层那份是**零依赖的画布直写**（点阵 + 连线 + 碰壁反弹 + 指针吸附，两百行，
+与 inspira 目录里其余 13 个组件同一种改写方式）——理由不成立之后，禁令留着只会逼人绕路。其余照旧禁。
 `prefers-reduced-motion` 与设置里的「减动效」**或**成一个答案落 `html[data-motion="reduced"]`，
 并**停动效不停信息**：描边还在、进度还在、字仍完整可读。
 
