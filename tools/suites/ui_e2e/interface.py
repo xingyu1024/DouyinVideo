@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import re
+from urllib.parse import parse_qs, urlparse
 
 from tools.testkit import check, section
 from tools.test_ui_style import load_tokens
@@ -144,6 +145,81 @@ FIXED_COL_JS = """
     opaque: alpha >= 0.999,
     overflow: track ? track.scrollWidth - track.clientWidth : -1,
     client: track ? track.clientWidth : 0,
+  };
+}
+"""
+
+# 任务历史改成了流水（Timeline）+ 右侧常驻详情列，所以这里量的不是行高而是这几件事：
+#   nodes / singleActive —— 节点数等于这一页的任务数，且永远只有一枚选中；
+#   allButtons / nested —— **整行是一个 button**（组件自己的口径），里面不能再套
+#     链接或按钮，否则键盘 Tab 会在一条任务里跳出三个焦点；
+#   tonesOk —— 每颗点必须落在五种语气之一（ok/err/warn/live/idle），写错一档就是
+#     一颗没有样式的透明点；
+#   activeId ↔ sideId —— 主从同屏成立与否就看这两处是不是同一个编号；
+#   animation —— 走带条已经在表"正在跑"，流水里的点不许再自己呼吸（常驻动画预算）。
+RECORDS_RUNS_JS = """
+() => {
+  const tl = document.querySelector('[data-test="timeline"]');
+  const side = document.querySelector('[data-test="run-detail"]');
+  const split = document.querySelector('[data-test="runs-split"]');
+  if (!tl) return { error: 'no timeline' };
+  const rows = [...tl.querySelectorAll('.tl-row')];
+  const tones = ['ok', 'err', 'warn', 'live', 'idle'];
+  const active = rows.find((r) => r.classList.contains('active'));
+  const dot = rows.length ? rows[0].querySelector('.tl-dot') : tl;
+  return {
+    nodes: rows.length,
+    allButtons: rows.every((r) => r.tagName === 'BUTTON'),
+    nested: tl.querySelectorAll('a,button').length - rows.length,
+    singleActive: rows.filter((r) => r.classList.contains('active')).length,
+    tonesOk: rows.every((r) => tones.includes(r.dataset.tone)),
+    pressed: rows.filter((r) => r.getAttribute('aria-pressed') === 'true').length,
+    activeId: active ? active.dataset.test.replace('tl-', '') : '',
+    animation: getComputedStyle(dot).animationName,
+    rail: !!tl.querySelector('.tl-rail'),
+    cols: split ? getComputedStyle(split).gridTemplateColumns.split(' ').length : 0,
+    solo: split ? split.classList.contains('is-solo') : null,
+    sideId: side ? (side.querySelector('.side-id') || {}).textContent || '' : null,
+    sideTone: side ? !!side.querySelector('.side-tone') : false,
+    sideRows: side ? [...side.querySelectorAll('.side-row dt')].map((e) => e.textContent.trim()) : [],
+    viewBtn: side ? side.querySelectorAll('[data-test="run-view-records"]').length : 0,
+    delBtn: side ? side.querySelectorAll('[data-test="run-delete"]').length : 0,
+  };
+}
+"""
+
+# 封面网格：切的只是"怎么摆"，取数与表格同一份，所以第一判据是**格子数 == 表格行数**。
+# 另外三件是这个视图特有的风险：
+#   bad —— 画面只能来自本地 /api/media（file:// 被 CSP 拦、站外地址等于让界面联网）；
+#   opsRest / sheetCount —— 操作是 hover 才浮出来的，静止时透明度必须是 0，
+#     而每格都得真的包在 GlareCard 里（漏了就是 20 枚没有镀膜高光、也不跟手的方片）；
+#   overflowX / pageOverflow —— 井底自己滚，整页不滚（与清单页同一条口径）。
+RECORDS_GRID_JS = """
+() => {
+  const grid = document.querySelector('[data-test="records-grid"]');
+  const pageEl = document.querySelector('[data-page]');
+  if (!grid) return { error: 'no grid' };
+  const items = [...grid.querySelectorAll('[data-test="grid-item"]')];
+  const media = [...grid.querySelectorAll('.tile-media')];
+  const ops = items.length ? items[0].querySelector('.tile-ops') : null;
+  const gr = grid.getBoundingClientRect();
+  return {
+    items: items.length,
+    tableGone: !document.querySelector('[data-test="records-table"]'),
+    mediaCount: media.length,
+    fallbacks: grid.querySelectorAll('.tile-fallback').length,
+    bad: media.filter((el) => !el.src.includes('/api/media?')).map((el) => el.src.slice(0, 60)),
+    sheets: grid.querySelectorAll('.glare-card').length,
+    titles: items.filter((el) => el.querySelector('.tile-title')).length,
+    opsRest: ops ? parseFloat(getComputedStyle(ops).opacity) : -1,
+    delBtns: grid.querySelectorAll('[data-test="grid-delete"]').length,
+    overflowX: Math.round(grid.scrollWidth - grid.clientWidth),
+    over: items.filter((el) => {
+      const r = el.getBoundingClientRect();
+      return r.left < gr.left - 1 || r.right > gr.right + 1;
+    }).length,
+    gridH: Math.round(gr.height),
+    pageOverflow: pageEl ? Math.round(pageEl.scrollHeight - pageEl.clientHeight) : -1,
   };
 }
 """
@@ -436,6 +512,48 @@ def _check_records(page, switch):
     check("任务历史有清空入口（无记录时为空态提示）",
           page.locator('[data-test="runs-clear"]').count() == 1
           or page.locator("text=还没有任务记录").count() >= 1)
+
+    # ---- 任务历史：流水 + 右侧常驻详情（P4 把表格换成了 Timeline，明细不再藏抽屉）
+    if page.locator('[data-test="timeline"]').count():
+        digits = re.search(r"\d+", tabs[0] or "")
+        run_count = int(digits.group()) if digits else -1
+        runs = page.evaluate(RECORDS_RUNS_JS) or {}
+        # 这一页最多 page_size(10) 条，条数对得上才是"画的就是取回来的那份"
+        check("流水的节点就是这一页的任务，不多不少",
+              runs.get("nodes") == min(run_count, 10) and runs.get("nodes") > 0,
+              f"{runs.get('nodes')} 个节点 / 标签 {run_count} 条")
+        check("流水的整行是一颗按钮，里面不再套链接或按钮",
+              runs.get("allButtons") is True and runs.get("nested") == 0, str(runs))
+        check("任何时候只有一颗节点是选中态（aria-pressed 跟着走）",
+              runs.get("singleActive") == 1 and runs.get("pressed") == 1, str(runs))
+        check("每颗节点都落在五种语气之一，轨道也在",
+              runs.get("tonesOk") is True and runs.get("rail") is True, str(runs))
+        # 走带条已经在表"正在跑"，这里再呼吸一次就是两处常驻动画抢注意力
+        check("流水里的点没有常驻动画",
+              runs.get("animation") == "none", f"实际 {runs.get('animation')}")
+        check("宽窗时明细常驻在右边一列（主从同屏，不藏进抽屉）",
+              runs.get("cols") == 2 and runs.get("solo") is False, str(runs))
+        check("详情列说的就是选中的那条任务",
+              runs.get("sideId", "").strip() == f"#{runs.get('activeId')}", str(runs))
+        check("详情列把六个字段摊开，两个动作各一枚",
+              runs.get("sideRows") == ["开始", "结束", "耗时", "结果", "体积", "来源"]
+              and runs.get("viewBtn") == 1 and runs.get("delBtn") == 1
+              and runs.get("sideTone") is True, str(runs))
+        if runs.get("nodes", 0) > 1:
+            # 点第二条：选中态与详情列必须一起跟过去，这是"主从同屏"唯一的实凭据
+            page.locator('[data-test^="tl-"]').nth(1).click()
+            page.wait_for_timeout(360)
+            moved = page.evaluate(RECORDS_RUNS_JS) or {}
+            check("点另一条任务，选中态和详情列一起跟过去",
+                  moved.get("singleActive") == 1
+                  and moved.get("sideId", "").strip() == f"#{moved.get('activeId')}"
+                  and moved.get("activeId") != runs.get("activeId"),
+                  f"{runs.get('activeId')} → {moved.get('activeId')}")
+            page.locator('[data-test^="tl-"]').nth(0).click()
+            page.wait_for_timeout(300)
+    else:
+        print("  [跳过] 任务历史为空，跳过流水与详情列的检查")
+
     page.locator('[data-test="record-tabs"] .n-tabs-tab').nth(1).click()
     page.wait_for_timeout(520)
     check("作品记录有清空入口（无记录时为空态提示）",
@@ -482,6 +600,122 @@ def _check_records(page, switch):
               f"溢出 {overflow}px / 可视 {hover_col.get('client')}px")
     else:
         print("  [跳过] 作品记录没有数据，跳过固定列底色与横向溢出的检查")
+
+    # ---- 视图切换：表格 / 封面切的是"怎么摆"，不是"取哪些"
+    seg = page.eval_on_selector_all(
+        '[data-test="record-views"] .seg-item',
+        "els => els.map(e => [e.dataset.view, e.getAttribute('aria-pressed')])",
+    )
+    check("作品记录有「表格 / 封面」两档，默认落在表格",
+          [s[0] for s in seg] == ["table", "grid"] and seg and seg[0][1] == "true",
+          str(seg))
+    if row_delete:
+        page.locator('[data-view="grid"]').click()
+        # 首屏格子由 IntersectionObserver 放行，等一帧以上再看画面
+        page.wait_for_timeout(900)
+        grid = page.evaluate(RECORDS_GRID_JS) or {}
+        check("封面格数就是表格里那几行（切摆法不换取数），表格同时退场",
+              grid.get("items") == row_delete and grid.get("tableGone") is True,
+              f"{grid.get('items')} 格 / 表格 {row_delete} 行")
+        check("每格都真的裹在镀膜卡里，标题与行内操作各一份",
+              grid.get("sheets") == grid.get("items")
+              and grid.get("titles") == grid.get("items")
+              and grid.get("delBtns") == grid.get("items"), str(grid))
+        check("封面格的画面只来自本地 /api/media（不许 file:// 与站外地址）",
+              grid.get("bad") == [], str(grid.get("bad")))
+        check("封面井底自己滚：格子不越界、整页不滚、井底吃满剩下那段",
+              grid.get("overflowX") == 0 and grid.get("over") == 0
+              and (grid.get("pageOverflow") or 0) <= 1
+              and (grid.get("gridH") or 0) >= 200, str(grid))
+        rest = grid.get("opsRest")
+        check("行内操作静止时不占视线（透明度为 0，靠悬浮揭示）",
+              isinstance(rest, (int, float)) and 0 <= rest < 0.05, f"实际 {rest}")
+        page.locator('[data-test="grid-item"]').first.hover()
+        page.wait_for_timeout(320)
+        hover_ops = page.eval_on_selector(
+            '[data-test="grid-item"] .tile-ops',
+            "el => parseFloat(getComputedStyle(el).opacity)")
+        check("悬浮到那一格时操作真的浮出来（不是一层点不到的透明壳）",
+              isinstance(hover_ops, (int, float)) and hover_ops > 0.95, f"实际 {hover_ops}")
+
+        tile = page.locator(
+            '[data-test="grid-item"][data-media="video"][data-file-exists="true"]')
+        if tile.count():
+            tile.first.hover()
+            page.wait_for_timeout(260)
+            tile.first.locator('[data-test="grid-preview"]').click()
+            page.wait_for_timeout(700)
+            check("封面格的操作钮点开预览弹窗",
+                  page.locator('[data-test="preview-modal"]').count() == 1)
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(500)
+        else:
+            print("  [跳过] 这一页没有文件仍在的视频，跳过封面格预览检查")
+
+        page.locator('[data-view="table"]').click()
+        page.wait_for_timeout(500)
+        check("切回表格又是原来那张表，网格同时退场",
+              page.locator('[data-test="records-table"]').count() == 1
+              and page.locator('[data-test="records-grid"]').count() == 0)
+    else:
+        print("  [跳过] 作品记录没有数据，跳过封面网格的检查")
+
+    # ---- 按任务筛到零条：空态必须说清是"哪一批"下没有作品
+    #
+    # 桩照 `records_payload` 的整份形状给（rows/count/total/page/pages/page_size
+    # + 回显的 run_id/author_uid/author_name/order/dir）：store 是
+    # `data.records = result` 整份替换，少回显一个 run_id 就等于把筛选态本身
+    # 测没了 —— N37 那次假绿正是"桩比真接口宽容"。
+    def stub_zero_records(route):
+        query = parse_qs(urlparse(route.request.url).query)
+        page_size = int((query.get("page_size") or ["10"])[0] or 10)
+        route.fulfill(status=200, content_type="application/json", body=json.dumps({
+            "rows": [], "count": 0, "total": 0, "page": 1, "pages": 1,
+            "page_size": page_size,
+            "run_id": int((query.get("run_id") or ["0"])[0] or 0),
+            "author_uid": (query.get("author_uid") or [""])[0],
+            "author_name": (query.get("author_name") or [""])[0],
+            "order": (query.get("order") or ["published"])[0],
+            "dir": (query.get("dir") or ["desc"])[0],
+        }, ensure_ascii=False))
+
+    zero_route = re.compile(r"/api/records\?")
+    page.route(zero_route, stub_zero_records)
+    try:
+        page.locator('[data-test="record-tabs"] .n-tabs-tab').nth(0).click()
+        page.wait_for_timeout(420)
+        if page.locator('[data-test="run-view-records"]').count():
+            run_id = (page.text_content('[data-test="run-detail"] .side-id') or "").strip()
+            page.locator('[data-test="run-view-records"]').first.click()
+            page.wait_for_timeout(700)
+            bar = (page.text_content('[data-test="run-filter"]') or "").strip()
+            check("「看这批作品」落到作品记录标签并挂上任务筛选",
+                  page.locator('[data-test="run-filter"]').count() == 1 and run_id in bar,
+                  f"筛选条「{bar}」")
+            labels = page.eval_on_selector_all(
+                '[data-test="record-tabs"] .n-tabs-tab',
+                "els => els.map(e => e.innerText.trim())",
+            )
+            check("挂上筛选后标签写的是「筛出」，不是整库条数",
+                  "筛出" in (labels[1] if len(labels) > 1 else ""), str(labels))
+            title = (page.text_content('[data-test="records-empty"] .empty-title') or "").strip()
+            check("按任务筛到零条时空态点名是哪一批（不是「还没有作品记录」）",
+                  f"{run_id} 下没有作品" in title, f"实际「{title}」")
+            clear = page.locator('[data-test="run-filter"] .n-button')
+            check("任务筛选条带着一键「显示全部」", clear.count() == 1)
+        else:
+            print("  [跳过] 任务历史为空，跳过「看这批作品」链路的检查")
+    finally:
+        page.unroute(zero_route)
+        if page.locator('[data-test="run-filter"]').count():
+            page.locator('[data-test="run-filter"] .n-button').first.click()
+            page.wait_for_timeout(800)
+        back = page.locator('[data-test="record-delete"]').count()
+        left = page.locator('[data-test="run-filter"]').count()
+        check("清掉任务筛选后筛选条退场，真数据又是原来那几行",
+              left == 0 and back == row_delete,
+              f"残留筛选条 {left} 条 / {back} 行（清掉前 {row_delete} 行）")
+
     page.locator('[data-test="record-tabs"] .n-tabs-tab').nth(0).click()
     page.wait_for_timeout(420)
 

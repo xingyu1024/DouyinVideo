@@ -441,11 +441,14 @@ BANNED_EFFECTS = (
 #   主控段管"该按了"（GlowingInput 的边=键盘在这儿、ShimmerButton 的扫光=主操作、
 #                AnimatedBeam 的束流=任务正走在哪一段、Sparkles 撒完就停=还没有作品、
 #                AnimatedTooltip 的浮卡=横带里写不下的那行字）
+#   影像层管"这一格里有东西"（GlareCard 的镀膜只在封面网格上，表格里不镀膜 ——
+#                同一份数据换摆法时，光跟着"能不能点开画面"走，不跟着视图走）
 # 串层就是失控：走带条的光一旦进了某个页面，那一页和其余页就不是一套皮了。
 EFFECT_HOSTS: Dict[str, Tuple[str, ...]] = {
     "PatternBackground": ("components/AppBackground.vue",),
     "BorderBeam": ("components/TaskBar.vue",),
     "CardSpotlight": ("layouts/AppShell.vue",),
+    "GlareCard": ("views/RecordsView.vue",),
     "GlowBorder": (
         "views/AuthorListView.vue",
         "views/RecordsView.vue",
@@ -480,6 +483,7 @@ RELATIVE_HOSTS = (
     ("views/HomeView.vue", ".strip-empty"),   # Sparkles 只在空态那一格里撒
     ("components/inspira/GlowingInput.vue", ".glowing-input"),
     ("components/inspira/AnimatedTooltip.vue", ".tooltip-host"),
+    ("components/inspira/GlareCard.vue", ".glare-card"),
     ("views/AuthorListView.vue", ".table-card"),
     ("views/RecordsView.vue", ".table-card"),
     ("views/SettingsView.vue", ".panel"),

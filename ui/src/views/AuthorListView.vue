@@ -685,57 +685,12 @@ const tableScrollX = columns.reduce(
   width: 132px;
 }
 
-/* —— 筛选段控件 —— */
+/* —— 筛选段控件 ——
+   `.seg` / `.seg-item` / `.seg-count` 的形状在 styles/index.css 的 utilities 层：
+   记录页的「表格 / 封面」视图切换是同一个控件，两处各抄一份迟早漂成两套皮。
+   这里只留页面自己的外距与那段说明。 */
 .seg {
-  display: inline-flex;
   align-self: flex-start;
-  align-items: center;
-  gap: 2px;
-  padding: 3px;
-  flex: none;
-  background: var(--bg-well);
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  box-shadow: inset 0 2px 6px var(--well-depth);
-}
-.seg-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 26px;
-  padding: 0 10px;
-  border: none;
-  border-radius: var(--r-sm);
-  background: transparent;
-  color: var(--text-2);
-  font-family: var(--font-family);
-  font-size: var(--fs-aux);
-  cursor: pointer;
-  box-shadow: inset 2px 0 0 var(--spine, transparent);
-  transition: color var(--mo-fast) var(--ease), background var(--mo-fast) var(--ease);
-}
-.seg-item:hover {
-  color: var(--text-1);
-  background: var(--bg-hover);
-}
-/* 选中只加红底与红字，脊照旧：两件事各有各的说法，叠在一起才读得清 */
-.seg-item.active {
-  color: var(--brand-text);
-  background: var(--brand-soft);
-}
-.seg-count {
-  color: var(--text-3);
-  font-variant-numeric: tabular-nums;
-}
-.seg-item.active .seg-count {
-  color: var(--brand-text);
-}
-/* 计数为 0 的档位弱化：灰字。段控件里不画边框，"能不能点"由整条控件说。 */
-.seg-item.empty {
-  color: var(--text-3);
-}
-.seg-item.empty .seg-count {
-  opacity: 0.6;
 }
 
 /*

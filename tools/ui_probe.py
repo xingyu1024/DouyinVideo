@@ -239,6 +239,39 @@ def extra_scenes(page: Any, out_dir: Path) -> List[str]:
     if not scene(page, out_dir, "records-items", "作品明细", record_items):
         missed.append("records-items")
 
+    # 作品记录的封面视图（P4）：切的只是摆法，取数与表格同一份。
+    # 默认停在表格，所以这张图不补，网格这一支就永远没人看过；最后一格悬停，
+    # 为的是把"镀膜高光 + 悬停才浮出来的三枚操作"演一遍 —— 静止时那层是透明的。
+    def record_grid() -> None:
+        go("records")
+        page.locator('[data-test="record-tabs"] .n-tabs-tab').nth(1).click()
+        page.wait_for_timeout(460)
+        page.locator('[data-view="grid"]').click()
+        # 首屏格子由 IntersectionObserver 放行，等一帧以上才有画面，不是一排占位符
+        page.wait_for_timeout(950)
+
+    if not scene(page, out_dir, "records-grid", "封面网格", record_grid):
+        missed.append("records-grid")
+
+    def record_tile() -> None:
+        tile = page.locator('[data-test="grid-item"]').first
+        if not tile.count():
+            raise RuntimeError("封面网格里没有格子（这一页没有作品记录）")
+        tile.hover()
+        page.wait_for_timeout(320)
+
+    scene(page, out_dir, "records-tile", "封面格悬停", record_tile)
+
+    # 还原成默认摆法：后面的浅色图与探针收尾都按表格这一份对
+    def back_to_table() -> None:
+        page.locator('[data-view="table"]').click()
+        page.wait_for_timeout(420)
+
+    try:
+        back_to_table()
+    except Exception as exc:  # noqa: BLE001
+        print(f"  [注意] 没把作品记录切回表格：{exc}")
+
     # 设置 → 数据与诊断：出问题时才看的分区，信息密度最高、最容易乱
     def diagnostics_tab() -> None:
         go("settings")
