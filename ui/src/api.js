@@ -2,7 +2,7 @@
  * 统一出口。视图只从 `../api` 引入，不关心状态被拆成了几个 store。
  */
 
-export { conn, get, post, del, request } from "./stores/http";
+export { conn, get, post, del, request, mediaSrc } from "./stores/http";
 export {
   messageApi,
   dialogApi,

@@ -10,19 +10,28 @@ from tools.testkit import check, section
 from tools.test_ui_style import load_tokens
 
 
-HOME_MUST_BE_BARE = """
+# 主页 = 播控台的主控段。旧口径"字面极简：只许一个输入框加一颗按钮"于
+# 2026-10-06 被推翻（docs/UI重构方案.md 决策点 2、D98），换成三段：
+#   命令带（粘贴/识别/发射）、状态带（三格 + 四节点流水线）、封面带（刚刚下好）。
+# 仍然不许的：假标题、表格、免链接入口、以及去站外取图 —— 封面格的画面
+# 只能来自内核的 /api/media（file:// 会被 CSP 拦，站外地址等于让首页联网）。
+HOME_CONSOLE_JS = """
 () => {
   const home = document.querySelector('[data-page="home"]');
   if (!home) return { error: '主页没挂载' };
+  const media = [...home.querySelectorAll('.tile-media')];
   return {
+    bands: ['home-command', 'home-status', 'home-strip']
+      .filter((n) => home.querySelector('[data-test="' + n + '"]')).length,
+    cells: home.querySelectorAll('[data-test^="home-cell-"]').length,
+    nodes: home.querySelectorAll('[data-test^="home-node-"]').length,
     inputs: home.querySelectorAll('input').length,
-    buttons: home.querySelectorAll('button').length,
     headings: home.querySelectorAll('h1,h2,h3').length,
-    // 只看真实的图片元素：图标是内联 svg，算不上"装饰"
-    images: home.querySelectorAll('img').length,
     tables: home.querySelectorAll('table').length,
     chips: home.querySelectorAll('[data-test="chip-like"],[data-test="chip-favorite"]').length,
-    text: home.innerText.replace(/\\s+/g, ' ').trim().slice(0, 120),
+    tiles: home.querySelectorAll('[data-test="recent-item"]').length,
+    bad: media.filter((el) => !el.src.includes('/api/media?')).map((el) => el.src.slice(0, 60)),
+    beams: home.querySelectorAll('.beam').length,
   };
 }
 """
@@ -64,17 +73,35 @@ TABLE_CARD_FIT = """
 }
 """
 
-# 展开后的「最近下载」：露出几行、能不能滚。
-RECENT_LIST_JS = """
+# 封面横带：一格一格铺开、没有折叠态（折叠是"列表"的画法，横带是"最近成果"）。
+# 横带吃掉首页剩下的整段高度（控制台不许在窗口底下留一片空），格子多时**它自己**
+# 纵向滚，整页不滚。所以这里量四件事：
+#   tiles    —— 不超过 store 一次取的 RECENT_LIMIT(20) 条；
+#   over / overflow —— 格子不许越出横带自己的左右边界，也不许横向溢出；
+#   fill     —— 网格底边贴着横带底边（差得远就是又留了一片空）；
+#   pageScroll —— 首页自己绝不能出现纵向滚动。
+RECENT_STRIP_JS = """
 () => {
-  const list = document.querySelector('.recent-list');
-  const items = [...document.querySelectorAll('[data-test="recent-item"]')];
-  if (!list || !items.length) return { error: 'empty' };
-  const h = items[0].getBoundingClientRect().height;
+  const band = document.querySelector('[data-test="home-strip"]');
+  const grid = band && band.querySelector('.strip-grid');
+  const home = document.querySelector('.home');
+  const items = grid ? [...grid.querySelectorAll('[data-test="recent-item"]')] : [];
+  if (!band) return { error: 'no strip' };
+  const pageScroll = home ? Math.round(home.scrollHeight - home.clientHeight) : -1;
+  if (!items.length) return { tiles: 0, cols: 0, over: 0, overflow: 0, fill: 0, pageScroll };
+  const br = band.getBoundingClientRect();
+  const gr = grid.getBoundingClientRect();
+  const over = items.filter((el) => {
+    const r = el.getBoundingClientRect();
+    return r.right > br.right + 1 || r.left < br.left - 1;
+  }).length;
   return {
-    rows: items.length,
-    visible: Math.round(list.clientHeight / (h + 2)),
-    scrollable: list.scrollHeight > list.clientHeight + 1,
+    tiles: items.length,
+    cols: getComputedStyle(grid).gridTemplateColumns.split(' ').length,
+    over: over,
+    overflow: Math.round(grid.scrollWidth - grid.clientWidth),
+    fill: Math.round(br.bottom - gr.bottom),
+    pageScroll: pageScroll,
   };
 }
 """
@@ -119,15 +146,21 @@ def _check_shell_and_home(page, views, switch):
     check("导航里没有独立的「下载」或「日志」页",
           "download" not in actual_views and "logs" not in actual_views, f"实际 {actual_views}")
 
-    # ---- 主页：字面极简
+    # ---- 主页：播控台主控段（三段式，取代旧的"字面极简"）
     check("默认落在主页", page.locator('[data-page="home"]').count() == 1)
-    bare = page.evaluate(HOME_MUST_BE_BARE) or {}
-    check("主页只有一个输入框", bare.get("inputs") == 1, str(bare))
-    check("主页没有标题 / 图片 / 表格（欢迎语、logo、统计一概不要）",
-          bare.get("headings") == 0 and bare.get("images") == 0
-          and bare.get("tables") == 0, str(bare))
+    console = page.evaluate(HOME_CONSOLE_JS) or {}
+    check("命令带 / 状态带 / 封面带三段都在", console.get("bands") == 3, str(console))
+    check("状态三格与流水线四节点齐",
+          console.get("cells") == 3 and console.get("nodes") == 4, str(console))
+    check("主页只有一个输入口（命令带那一条）", console.get("inputs") == 1, str(console))
+    check("主控段不写假标题、不摆表格",
+          console.get("headings") == 0 and console.get("tables") == 0, str(console))
     # 2026-09-25 用户要求撤掉「我的喜欢 / 我的收藏」两个免链接入口
-    check("主页不再有免链接入口（喜欢 / 收藏已撤）", bare.get("chips") == 0, str(bare))
+    check("主页不再有免链接入口（喜欢 / 收藏已撤）", console.get("chips") == 0, str(console))
+    check("封面格的画面全部来自本地 /api/media（不出现 file:// 与站外地址）",
+          console.get("bad") == [], str(console.get("bad")))
+    check("没在跑的时候流水线上一道束流都没有（常驻动画预算 0）",
+          console.get("beams") == 0, str(console))
     check("主页没有常驻的内嵌浏览器面板",
           page.locator('[data-test="browser-dock"]').count() == 0)
 
@@ -374,21 +407,20 @@ def _check_records(page, switch):
 
 
 def _check_recent(page, switch):
-    # ---- 主页「最近下载」：展开 5 行可滚动，点一下能预览
+    # ---- 主页封面横带：铺满剩下那段高度，点一格直接预览 ----
     switch(page, "home")
     page.wait_for_timeout(700)
     if page.locator('[data-test="recent-item"]').count() == 0:
         print("  [跳过] 库里没有下载记录，跳过最近下载的检查")
     else:
-        check("折叠时最近下载只露 1 条",
-              page.locator('[data-test="recent-item"]').count() == 1)
-        page.locator('[data-test="recent-toggle"]').first.click()
-        page.wait_for_timeout(450)
-        shown = page.evaluate(RECENT_LIST_JS) or {}
-        check("展开后最多露出 5 行", shown.get("visible") == 5, str(shown))
-        check("条目多于 5 行时列表在卡片内滚动",
-              (shown.get("rows") or 0) <= 5 or shown.get("scrollable") is True,
-              str(shown))
+        strip = page.evaluate(RECENT_STRIP_JS) or {}
+        check("横带画的就是 store 里那 20 条以内（条数由 RECENT_LIMIT 单源决定）",
+              0 < (strip.get("tiles") or 0) <= 20, str(strip))
+        check("封面格不越出横带自己的左右边界，也不横向溢出",
+              strip.get("over") == 0 and strip.get("overflow") == 0, str(strip))
+        check("横带铺满首页剩下那段（格子多了自己滚，不给窗口留一片空）",
+              (strip.get("fill") or 0) <= 2 and (strip.get("pageScroll") or 0) <= 1,
+              str(strip))
 
         def open_and_close(target) -> bool:
             """点一条最近下载，看预览弹窗有没有起来，起来后用 Esc 收掉。"""
@@ -450,8 +482,14 @@ def _check_recent(page, switch):
         else:
             check("点图集首图进预览弹窗（不是打开资源管理器）",
                   open_and_close(album))
-        page.locator('[data-test="recent-toggle"]').first.click()
-        page.wait_for_timeout(300)
+        # 横带只露最近 10 格，剩下的出口是「查看全部」——它是一次跳转，
+        # 不是把横带拉长（首页不承担翻库这件事）。
+        page.locator('[data-test="recent-all"]').first.click()
+        page.wait_for_timeout(600)
+        check("横带的「查看全部」跳到下载记录页",
+              page.locator('[data-page="records"]').count() == 1)
+        switch(page, "home")
+        page.wait_for_timeout(500)
 
 
 def _check_settings_and_tasks(page, home_input, row_count, switch):

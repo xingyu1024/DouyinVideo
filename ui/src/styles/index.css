@@ -246,9 +246,12 @@
   opacity: var(--gb-hot) !important;
 }
 
-/* 扫光默认不亮、动画默认停住：常驻动画全窗口只留背景那两层
-   （极光带 + 网格），其余一律"指针经过才动"。
-   paused 而不是删动画，是为了指针一进就能接着这一轮走完，不必等下个周期。 */
+/* 扫光默认不亮、动画默认停住：常驻动画的预算是"运行前 0 个"（方案 §6.3），
+   背景层那两张是静态的渐变与网格，不在此列；其余一律"指针经过才动"。
+   paused 而不是删动画，是为了指针一进就能接着这一轮走完，不必等下个周期。
+   主页命令带那一圈改由 `GlowingInput` 自己管（focus-within 才亮），主按钮的
+   扫光也在 `ShimmerButton` 内部声明了同一套 paused/running —— 这一段现在
+   只剩 `SheenSweep` 在用，而它已经没人挂载了（等确认后再连着删掉）。 */
 .sheen {
   opacity: 0;
   transition: opacity var(--mo-normal) var(--ease);

@@ -39,3 +39,22 @@ export async function request(method, path, payload) {
 export const get = (path) => request("GET", path);
 export const post = (path, payload = {}) => request("POST", path, payload);
 export const del = (path) => request("DELETE", path);
+
+/**
+ * 一条下载记录的媒体地址 —— 预览弹窗与首页封面横带共用，拼 URL 只许这一处。
+ *
+ * 放在 HTTP 层而不是 `utils/media.js`：类型表那边不许 import 任何东西，
+ * `tools/test_preview.py` 要用裸 node 把那张表跑一遍（Vite 的解析器不在场），
+ * 表文件里多一条 `import` 就会红。而这三条事实本来就全是传输层的事：
+ *   1. 必须走内核的 `/api/media`，不能给 `file://`：界面本身是 http 页面
+ *      （webSecurity 开着），Chromium 会拒绝加载本地文件；
+ *   2. token 只能进查询串，`<img>` / `<video>` 的 src 带不了自定义 header；
+ *   3. 没有文件路径或还没连上就是空串，调用方据此不发病急请求（404 只会在
+ *      控制台留一行，界面上那一格空着，看不出是文件被搬走了还是坏了）。
+ */
+export function mediaSrc(row) {
+  const p = row?.file_path;
+  if (!p || !conn.value.base) return "";
+  const query = new URLSearchParams({ path: String(p), token: conn.value.token || "" });
+  return `${conn.value.base}/api/media?${query}`;
+}

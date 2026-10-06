@@ -6,18 +6,18 @@
  * 类型表认不出的记录），复制一份到主页必然有一处会漏改。
  *
  * 三个坑，改这里时必须记住：
- *  ① 地址要走内核的 /api/media，不能直接 file:// —— 界面是 http 页面
- *     （webSecurity 开着），Chromium 会拒绝加载本地文件；
- *     token 只能放查询串，<img>/<video> 的 src 带不了自定义 header。
+ *  ① 地址只能由 `stores/http.js` 的 `mediaSrc()` 给（走内核 /api/media、token
+ *     进查询串这两条都在那里），不能在这里拼 ——首页封面横带拼过第二次，
+ *     于是有了两份会各自腐烂的取址逻辑；
  *  ② 弹窗打开时要 pushOverlay()：内嵌浏览器是原生层（WebContentsView），
- *     永远盖在 DOM 上、z-index 无效，只能靠计数把原生视图挪走。
+ *     永远盖在 DOM 上、z-index 无效，只能靠计数把原生视图挪走；
  *  ③ 能渲染哪些类型由 `utils/media.js` 单源决定，别在这里再抄一份。
  */
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { NButton, NModal } from "naive-ui";
 import AppIcon from "./AppIcon.vue";
 import { canPreview, previewTag } from "../utils/media";
-import { conn, openPath, popOverlay, pushOverlay } from "../api";
+import { mediaSrc, openPath, popOverlay, pushOverlay } from "../api";
 
 const props = defineProps({
   /** 是否显示（v-model:show） */
@@ -32,12 +32,7 @@ const failed = ref(false);
 const undecodable = ref(false);
 
 const tag = computed(() => previewTag(props.row));
-const url = computed(() => {
-  const p = props.row?.file_path;
-  if (!p) return "";
-  const query = new URLSearchParams({ path: String(p), token: conn.value.token || "" });
-  return `${conn.value.base}/api/media?${query}`;
-});
+const url = computed(() => mediaSrc(props.row));
 const canRender = computed(
   () => canPreview(props.row) && !failed.value && !undecodable.value
 );

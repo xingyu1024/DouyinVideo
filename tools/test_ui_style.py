@@ -436,16 +436,17 @@ BANNED_EFFECTS = (
 # 分层的意义不是"能多挂几种光"，而是每一层只负责一件事：
 #   背景层管坐标系（一张静态网格 + 四周收暗，四页共用，不跟路由重绘，不烧帧）
 #   面板层管轮廓（GlowBorder 给可停留的卡片一圈边光）
-#   元素层管动作（BorderBeam 只给走带条、SheenSweep 只给主操作、
-#                TextShimmer 只给页头标题、NumberTicker 只给会变的计数）
+#   元素层管动作（BorderBeam 只给走带条、TextShimmer 只给页头标题、
+#                NumberTicker 只给会变的计数）
+#   主控段管"该按了"（GlowingInput 的边=键盘在这儿、ShimmerButton 的扫光=主操作、
+#                AnimatedBeam 的束流=任务正走在哪一段、Sparkles 撒完就停=还没有作品、
+#                AnimatedTooltip 的浮卡=横带里写不下的那行字）
 # 串层就是失控：走带条的光一旦进了某个页面，那一页和其余页就不是一套皮了。
 EFFECT_HOSTS: Dict[str, Tuple[str, ...]] = {
     "PatternBackground": ("components/AppBackground.vue",),
     "BorderBeam": ("components/TaskBar.vue",),
     "CardSpotlight": ("layouts/AppShell.vue",),
-    "SheenSweep": ("views/HomeView.vue",),
     "GlowBorder": (
-        "views/HomeView.vue",
         "views/AuthorListView.vue",
         "views/RecordsView.vue",
         "views/SettingsView.vue",
@@ -459,13 +460,27 @@ EFFECT_HOSTS: Dict[str, Tuple[str, ...]] = {
         "views/AuthorListView.vue",
         "views/RecordsView.vue",
     ),
+    "AnimatedBeam": ("views/HomeView.vue",),
+    "Sparkles": ("views/HomeView.vue",),
+    "GlowingInput": ("views/HomeView.vue",),
+    "ShimmerButton": ("views/HomeView.vue",),
+    "AnimatedTooltip": ("views/HomeView.vue",),
 }
+
+# 2026-10-06 P2 之后没有宿主挂载、但用户还没点头删的组件。
+# 留着的代价只有"文件还在"：它不在 EFFECT_HOSTS 里，所以【6.4】把它算进
+# 常驻动画预算也只是为了不冤枉它 —— 没人挂载 = 一条都不跑。
+# 用户点头以后连同 `styles/index.css` 的 `.sheen` 那一段一起清掉，然后删这一行。
+RETIRED_PENDING_DELETE = {"SheenSweep"}
 
 # 挂了覆盖层的宿主类名。覆盖层是 position:absolute，宿主没有 position:relative
 # 时它会一路找到 fixed 的背景层，边光直接框住整个窗口。
 RELATIVE_HOSTS = (
     ("components/TaskBar.vue", ".transport"),
-    ("views/HomeView.vue", ".input-row"),
+    ("views/HomeView.vue", ".pipeline"),      # AnimatedBeam 贴在流水线上面
+    ("views/HomeView.vue", ".strip-empty"),   # Sparkles 只在空态那一格里撒
+    ("components/inspira/GlowingInput.vue", ".glowing-input"),
+    ("components/inspira/AnimatedTooltip.vue", ".tooltip-host"),
     ("views/AuthorListView.vue", ".table-card"),
     ("views/RecordsView.vue", ".table-card"),
     ("views/SettingsView.vue", ".panel"),
@@ -478,8 +493,9 @@ AMBIENT_ANIMATION = {
     "components/inspira/BorderBeam.vue",
     "components/inspira/GlowBorder.vue",
     "components/inspira/TextShimmer.vue",
-    "components/inspira/SheenSweep.vue",  # 声明着 infinite，实际由全局规则停在 paused
-    "layouts/AppShell.vue",               # 更新入口那颗呼吸点
+    "components/inspira/ShimmerButton.vue",  # 声明着 infinite，组件自己停在 paused
+    "components/inspira/SheenSweep.vue",     # 同上，且当前无人挂载（待删）
+    "layouts/AppShell.vue",                  # 更新入口那颗呼吸点
 }
 
 
@@ -568,13 +584,16 @@ def guard_effects() -> None:
           not overlay_offenders, "\n         " + "\n         ".join(overlay_offenders))
 
     # ---- 6.3 落点白名单：每种光只许出现在名单内的文件里 ----
+    comp_stems = {p.stem for p in comps}
     used: set = set()
+    mounted: set = set()
     stray = []
     for path in SRC.rglob("*.vue"):
         if INSPIRA_DIR in path.parents:
             continue
         text = path.read_text(encoding="utf-8")
         rel = path.relative_to(SRC).as_posix()
+        mounted.update(stem for stem in comp_stems if f"<{stem}" in text)
         for name, allowed in EFFECT_HOSTS.items():
             if f"<{name}" not in text:
                 continue
@@ -587,6 +606,15 @@ def guard_effects() -> None:
     unwired = sorted(set(EFFECT_HOSTS) - used)
     check("白名单里没有死条目（登记过的光效都真的挂在某处）",
           not unwired, "没人用的：" + ", ".join(unwired))
+
+    # 抄来的组件必须真挂上。目录里躺一个没人用的文件比压根没有更糟 ——
+    # 下一个人会以为它是这套皮的一部分，照着它再抄第五处光。
+    orphans = sorted(comp_stems - mounted - RETIRED_PENDING_DELETE)
+    check("inspira 里没有既没挂载、也没登记「待删」的组件",
+          not orphans, "孤儿：" + ", ".join(orphans))
+    pending = sorted(comp_stems & RETIRED_PENDING_DELETE - mounted)
+    if pending:
+        print("  [待确认] 无人挂载、等用户点头才删：" + ", ".join(pending))
 
     # 覆盖层靠 position:absolute 贴宿主；宿主漏写 position:relative 时，
     # 绝对定位会一路找到 fixed 的背景层，边光直接框住整个窗口。
@@ -607,19 +635,31 @@ def guard_effects() -> None:
     extra = sorted(set(ambient) - AMBIENT_ANIMATION)
     check("无限循环的动画只在预算内那几处（边光 + 标题流光 + 呼吸点，背景层不在内）",
           not extra, "多出来的：" + ", ".join(extra))
+    # 主按钮的扫光自己就把动画停在 paused（不再依赖全局那条 :hover > .sheen 规则），
+    # 因为组件是 scoped 的，全局规则要抢过它得带 !important —— 自己声明更老实。
     check("扫光默认停住、只在指针经过时跑（否则每个宿主都在白烧帧）",
-          "animation-play-state: paused" in entry)
+          "animation-play-state: paused" in entry
+          and "animation-play-state: paused" in src_text("components/inspira/ShimmerButton.vue"))
     # SFC 的 scoped 样式是**无分层**的独立文件，@layer 里的规则抢不过它，
     # 所以 hover 点亮这种跨文件规则必须带 !important，否则是死代码。
     check("hover 点亮规则带 !important（SFC scoped 样式无分层，抢不过就是死代码）",
           "opacity: var(--gb-hot) !important" in entry)
 
-    # ---- 6.5 主页的"字面极简" ----
+    # ---- 6.5 主页是播控台的主控段，不是留白 ----
+    # 旧口径"字面极简：除输入框与按钮外不许有别的元素"于 2026-10-06 被推翻
+    # （docs/UI重构方案.md 决策点 2、D98）。新口径是三段各有职责，光效仍然只有一层。
     home = src_text("views/HomeView.vue")
     home_effects = sorted(n for n in EFFECT_HOSTS if f"<{n}" in home)
-    check("主页只许覆盖层光效，不新增文字与统计（docs/界面.md §2 的字面极简）",
-          set(home_effects) <= {"GlowBorder", "SheenSweep"},
+    check("主页三段的光效都属于主控段（命令带 / 流水线 / 空态 / 浮卡）",
+          set(home_effects) <= {"GlowBorder", "AnimatedBeam", "Sparkles",
+                                "GlowingInput", "ShimmerButton", "AnimatedTooltip"},
           "主页上的光效：" + ", ".join(home_effects))
+    for band in ("home-command", "home-status", "home-strip"):
+        check(f"主控段三段齐（{band}）", f'data-test="{band}"' in home)
+    check("流水线只许一道束流（常驻动画预算：运行中走带条 1 + 流水线 1）",
+          home.count("<AnimatedBeam") == 1, f"实际 {home.count('<AnimatedBeam')} 处")
+    check("束流由 leg 决定挂哪一段，不是每段都画",
+          "v-if=\"leg >= 0" in home)
 
 
 def main() -> int:
