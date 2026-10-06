@@ -10,10 +10,14 @@
  * 亮着，另有一道束流骑在正在走的那一段上。
  *
  * **两个节点自带状态**（P8 把主页原来的三格状态折进来了）：
- *   内核 —— 在线 / 未连接；浏览器 —— 已接管 / 未接管。
+ *   内核 —— 通 / 不通；浏览器 —— 已接管 / 未接管。
+ * 状态**只用点的颜色说，不写词**（2026-10-07 用户："这里不用文字显示状态，
+ * 在线和已接管去掉"）：四个节点里只有两个承载状态，写成词就成了"两个带尾巴、
+ * 两个光秃秃"，而那条尾巴在标题栏里还占掉近百像素。颜色之外还有原生 `title`
+ * 兜着（在线 / 未接管 / 版本号都在里面），信息一点没丢。
  * 三格里的第三格「登录态」不在这儿：侧栏底部那枚账号位本来就是它的落点，
- * 同一个事实挂两处只会有一天改一处漏一处。详情（版本号、接管的含义）走原生
- * `title`，不挂 Naive 浮层 —— 标题栏是拖拽区，浮层在拖拽区里更容易出怪事。
+ * 同一个事实挂两处只会有一天改一处漏一处。详情走原生 `title`，不挂 Naive
+ * 浮层 —— 标题栏是拖拽区，浮层在拖拽区里更容易出怪事。
  *
  * 常驻动画预算：运行前 0 个。束流只在 `task.running` 时 `v-if` 上来，
  * 并且只画当前那一段（三段同时亮就等于三条常驻动画，见 docs/DESIGN.md §5）。
@@ -41,20 +45,18 @@ const version = computed(() => session.system.version || "");
 const nodes = computed(() => ({
   kernel: {
     tone: session.connected ? "ok" : "err",
-    state: session.connected ? "在线" : "未连接",
     title: session.connected
       ? `内核在线${version.value ? " · v" + version.value : ""}`
       : "内核未连接，任务发不出去",
   },
   browser: {
     tone: browser.attached ? "ok" : "idle",
-    state: browser.attached ? "已接管" : "未接管",
     title: browser.attached ? "已接管，可以驱动页面采集" : "未接管，只在采集时才接管",
   },
 }));
 
 function nodeState(key) {
-  return nodes.value[key] || { tone: "plain", state: "", title: "" };
+  return nodes.value[key] || { tone: "plain", title: "" };
 }
 
 const pipeRef = ref(null);
@@ -63,12 +65,20 @@ function setNodeEl(index, el) {
   nodeEls.value[index] = el;
 }
 
-/** 束流当前骑在哪一段（0=链接→内核，1=内核→浏览器，2=浏览器→落盘）；-1 = 没在跑。 */
+/**
+ * 束流当前骑在哪一段（0=链接→内核，1=内核→浏览器，2=浏览器→落盘）；-1 = 没在跑。
+ *
+ * 映射的是**内核真的会发的状态**（`core/ports.py` 的状态表）：`collecting` /
+ * `checking` / `waiting_login` 都是"浏览器在翻页、在等扫码"；`downloading` 才是
+ * "已经开始写盘"。`downloading` 这条以前内核根本没发过（只在测试桩里发），于是
+ * 束流永远停在第二段、"落盘"那格一次都不亮（2026-10-07 用户报的就是这个）。
+ */
 const leg = computed(() => {
   if (!task.running) return -1;
   const state = task.state;
   if (state === "downloading") return 2;
-  if (["collecting", "waiting_login", "waiting_captcha"].includes(state)) return 1;
+  if (["collecting", "checking", "waiting_login", "waiting_captcha"]
+    .includes(state)) return 1;
   return 0;
 });
 
@@ -113,9 +123,6 @@ function nodeClass(index) {
         <span class="node-dot" />
         <AppIcon :name="node.icon" :size="13" />
         <span class="node-label">{{ node.label }}</span>
-        <span v-if="nodeState(node.key).state" class="node-state">
-          {{ nodeState(node.key).state }}
-        </span>
       </div>
     </template>
   </div>
@@ -147,14 +154,6 @@ function nodeClass(index) {
   letter-spacing: var(--track-label);
   text-transform: uppercase;
   font-size: var(--fs-note);
-  white-space: nowrap;
-}
-/* 状态词（在线 / 已接管）只在宽窗出现：它是"详情"，窄窗靠点的颜色说同一件事。
-   两个词各 3 字，四个节点并排就是 24 个字，1080px 的窗口装不下。 */
-.node-state {
-  font-size: var(--fs-note);
-  line-height: var(--lh-note);
-  color: var(--text-2);
   white-space: nowrap;
 }
 .node-dot {
@@ -208,15 +207,10 @@ function nodeClass(index) {
   background: var(--line-strong);
 }
 
-/* 窄窗：先把状态词收掉，再收标签 —— 点是最后才收的，整条线的意思是"通不通"，
+/* 窄窗只收一次：标签先退，点是最后才收的 —— 整条线的意思是"通不通"，
    而那个意思由点承担。
-   1280 是量出来的：标题栏左边（品牌 + 状态胶囊 + 半句说明）约 450px、
-   右边（两个图标钮 + 三个窗口钮）约 210px，四个节点带状态词要 440px 上下。 */
-@media (max-width: 1280px) {
-  .node-state {
-    display: none;
-  }
-}
+   去掉状态词之后整条线只有"点 + 图标 + 2~3 个字"，最小窗口 1080px 也放得下
+   （标题栏中段在 1080 下约 400px），所以 1080 这一档收标签只是为了兜底。 */
 @media (max-width: 1000px) {
   .node-label {
     display: none;

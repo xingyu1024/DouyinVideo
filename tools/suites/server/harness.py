@@ -69,6 +69,9 @@ class FakeService:
         self.ctx.log("假任务开始", "info")
         time.sleep(1.0)  # 留出窗口验证"运行中的互斥"
         self.ctx.progress(1, 2, "一半")
+        # 这里发的状态必须是**真内核也会发**的那几个：桩照着"应该是什么"编一条
+        # 内核永远不发的状态，界面就会在测试里好端端、在真机上从来不亮
+        # （`downloading` 2026-10-07 前就是这个情况，见 N37 / N42）。
         self.ctx.state("downloading", "测试中")
         self.ctx.stats(total=2, done=1)
         return FakeResult()

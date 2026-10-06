@@ -262,7 +262,8 @@ class RedirectBrowser(UrlFrontBrowser):
 
 def make_service(tmp: Path, browser: FakeBrowser, fetcher: FakeFetcher,
                  ask_text: str = "", progress: Optional[List] = None,
-                 steps: Optional[List] = None) -> DownloadService:
+                 steps: Optional[List] = None,
+                 states: Optional[List] = None) -> DownloadService:
     db = ConfigDB(tmp / "test.db")
     db.init_schema()
     db.save_download_settings(save_dir=str(tmp / "video"), thread_count=3)
@@ -270,6 +271,7 @@ def make_service(tmp: Path, browser: FakeBrowser, fetcher: FakeFetcher,
     ctx = CallbackContext(
         on_log=lambda m, l: logs.append(m),
         on_ask=lambda p: ask_text,
+        on_state=(lambda s, d: states.append(s)) if states is not None else None,
         on_progress=(lambda c, t, m: progress.append((c, t))) if progress is not None else None,
         on_step=(lambda c, t, m: steps.append((c, t, m))) if steps is not None else None,
     )
@@ -287,10 +289,18 @@ def test_home() -> None:
         tmp = Path(raw)
         browser = FakeBrowser(payloads=[payload([video_aweme()])])
         fetcher = FakeFetcher()
-        service = make_service(tmp, browser, fetcher)
+        states: List[str] = []
+        service = make_service(tmp, browser, fetcher, states=states)
 
         stats = service.download_home("https://www.douyin.com/user/MS4wLjABAAAA")
 
+        # 界面顶栏那条流水线（StatusPipeline）靠这两个状态把束流从"内核 → 浏览器"
+        # 挪到"浏览器 → 落盘"。`downloading` 以前内核一次都没发过（只有测试桩在发），
+        # 于是"落盘"那一段从来没亮过（N37 的第二次）。
+        check("采集与下载两个阶段各自报了状态（顶栏流水线靠它们翻段）",
+              "collecting" in states and "downloading" in states
+              and states.index("downloading") > states.index("collecting"),
+              str(states))
         check("访问了主页链接", browser.visited and "user/MS4wLjABAAAA" in browser.visited[0])
         check("监听主页接口", browser.listened == ["/aweme/v1/web/aweme/post/"],
               str(browser.listened))

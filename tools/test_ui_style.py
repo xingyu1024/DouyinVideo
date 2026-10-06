@@ -36,6 +36,9 @@ APPLY = SRC / "theme" / "apply.js"
 NAIVE = SRC / "theme" / "naive.js"
 STYLE_ENTRY = SRC / "styles" / "index.css"
 ELECTRON_MAIN = UI / "electron" / "main.js"
+# 流水线的"落盘"那一段靠内核发 `downloading` 点亮，所以这一条守卫要读到内核源码
+# （不是 ui/ 里的东西）：两者是一件事的两头，分开两处守会各自漂。
+COLLECT_PY = ROOT / "core" / "services" / "download_service" / "collect.py"
 
 sys.path.insert(0, str(ROOT))
 
@@ -784,6 +787,16 @@ def guard_effects() -> None:
     check("三格状态折进了节点（内核 / 浏览器自带状态，登录态归侧栏账号位）",
           "session.connected" in pipe and "browser.attached" in pipe
           and "home-cell-" not in home)
+    # 2026-10-07 用户："这里不用文字显示状态，在线和已接管去掉"。
+    # 状态只留在点的颜色（tone-ok / tone-err / tone-idle）与原生 title 里 ——
+    # 四个节点里只有两个承载状态，写成词就成了"两个带尾巴、两个光秃秃"。
+    check("流水线不用文字表状态（状态由点承担，词只留在 title 里）",
+          "node-state" not in pipe and 'class="node-label"' in pipe)
+    # 「落盘」那一段的输入是 task.state === 'downloading'，而这条状态 2026-10-07
+    # 之前内核一次都没发过（只有测试桩在发）→ 束流永远停在第二段。这里钉住
+    # 内核真的会发它，别让它再退回"只在桩里存在"。
+    check("内核真的会发 downloading（流水线'落盘'那一段靠它亮）",
+          'state("downloading"' in COLLECT_PY.read_text(encoding="utf-8"))
 
 
 def main() -> int:

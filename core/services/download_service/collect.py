@@ -17,9 +17,14 @@ from ._constants import MAX_EMPTY_ROUNDS
 class CollectMixin:
     def _collect_loop(self, listen_path: str) -> None:
         """滚动采集 → 解析 → 并发下载，直到没有更多数据或被停止。"""
-        self.ctx.state("collecting", "滚动采集中")
         empty_rounds = 0
         while True:
+            # 「在采集」每一轮都要重新声明，不能只在整个循环开头发一次：
+            # 下面 `_download_items` 会把状态改成 `downloading`，一批下完之后要
+            # 回到采集，状态得跟着翻回来，否则第一次下载之后的全部时间都会停在
+            # `downloading`。这两个状态是界面顶栏那条流水线的输入（"内核 → 浏览器"
+            # 那一段 vs "浏览器 → 落盘"那一段）。
+            self.ctx.state("collecting", "滚动采集中")
             if self.token.is_cancelled():
                 self.ctx.log("收到停止信号，结束采集", "warn")
                 return
@@ -139,7 +144,16 @@ class CollectMixin:
             return BatchOutcome(record_skipped=self._skipped_aweme_count)
 
         self.ctx.log(f"本批 {len(aweme_list)} 个作品 → {len(jobs)} 个下载任务", "info")
-        results = self.pool.run(jobs, message="本批下载") if self.pool else []
+        if self.pool:
+            # 真开始写盘了。这条状态是 2026-10-07 补的：状态表（`core/ports.py`）
+            # 与终端文案（`adapters/terminal_context.py`）里一直有 `downloading`，
+            # 但**没有任何一处真的发过它** —— 只有测试桩在发（`suites/server/harness.py`），
+            # 于是界面顶栏那条流水线的"浏览器 → 落盘"一段从来没有亮过
+            # （用户报的"流水线落盘没有显示"）。桩比被测代码乐观，正是 N37。
+            self.ctx.state("downloading", "下载中")
+            results = self.pool.run(jobs, message="本批下载")
+        else:
+            results = []
         self._collect_downloaded(results)
         outcome = BatchOutcome(results=results)
         outcome.record_skipped = self._skipped_aweme_count
