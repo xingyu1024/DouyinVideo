@@ -13,6 +13,7 @@
  *     SSE 连着推两次刷新时，从 0 起跳看着像数字在抽搐。
  */
 import { onBeforeUnmount, ref, watch } from "vue";
+import { reducedMotion } from "../../theme/motion";
 
 const props = defineProps({
   value: { type: Number, default: 0 },
@@ -24,10 +25,9 @@ const props = defineProps({
 const shown = ref(props.value);
 let raf = 0;
 
-/* 关掉动效就一步到位：这是无障碍约定，不是"动画慢一点"。 */
-const reduced =
-  typeof matchMedia === "function" &&
-  matchMedia("(prefers-reduced-motion: reduce)").matches;
+/* 关掉动效就一步到位：这是无障碍约定，不是"动画慢一点"。
+   reducedMotion 来自 theme/motion.js —— 系统 prefers-reduced-motion 与设置里的
+   「减动效」合成一个答案，且是响应式的：正在滚的这一下也要立刻停在目标值上。 */
 
 function format(n) {
   return n.toFixed(props.decimals);
@@ -37,7 +37,7 @@ function rollTo(target) {
   cancelAnimationFrame(raf);
   const from = shown.value;
   const delta = target - from;
-  if (reduced || delta === 0 || !Number.isFinite(target)) {
+  if (reducedMotion.value || delta === 0 || !Number.isFinite(target)) {
     shown.value = Number.isFinite(target) ? target : 0;
     return;
   }
@@ -54,6 +54,11 @@ function rollTo(target) {
 }
 
 watch(() => props.value, rollTo, { immediate: true });
+watch(reducedMotion, (on) => {
+  if (!on) return;
+  cancelAnimationFrame(raf);
+  shown.value = props.value;
+});
 
 onBeforeUnmount(() => cancelAnimationFrame(raf));
 </script>

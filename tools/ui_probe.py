@@ -281,21 +281,37 @@ def extra_scenes(page: Any, out_dir: Path) -> List[str]:
     if not scene(page, out_dir, "settings-diagnostics", "数据与诊断", diagnostics_tab):
         missed.append("settings-diagnostics")
 
+    # P5 验收：七个分区逐组一张。贴边导航列 + Bento 的读法必须一组一组看 ——
+    # 「6 个开关两列排」「输入项跨满一行」「面板按内容收、诊断通高」这三条
+    # 只有逐组截图才看得出来，默认那张只拍到第一组。
+    for target, name, label in (
+        ("nav-group-1", "settings-collect", "采集策略"),
+        ("nav-group-2", "settings-concurrent", "并发网络"),
+        ("nav-group-3", "settings-path", "路径浏览器"),
+        ("nav-naming", "settings-naming", "文件名模板"),
+        ("nav-appearance", "settings-appearance", "外观"),
+    ):
+        def pick(key: str = target) -> None:
+            go("settings")
+            page.locator(f'[data-test="{key}"]').first.click()
+            page.wait_for_timeout(520)
+
+        if not scene(page, out_dir, name, label, pick):
+            missed.append(name)
+
     # 浅色主题：深色是默认，浅色这条路上最容易出现"深底配深字"
+    def pick_theme(value: str) -> None:
+        page.locator(f'[data-test="theme-seg"] [data-theme="{value}"]').first.click()
+        page.wait_for_timeout(680)
+
     def to_light() -> None:
         go("settings")
         page.locator('[data-test="nav-appearance"]').first.click()
         page.wait_for_timeout(420)
-        page.locator('[data-test="theme-select"]').first.click()
-        page.wait_for_timeout(360)
-        page.locator(".n-base-select-option").last.click()
-        page.wait_for_timeout(680)
+        pick_theme("light")
 
     def to_dark() -> None:
-        page.locator('[data-test="theme-select"]').first.click()
-        page.wait_for_timeout(360)
-        page.locator(".n-base-select-option").first.click()
-        page.wait_for_timeout(560)
+        pick_theme("dark")
 
     if scene(page, out_dir, "settings-light", "浅色设置", to_light):
         def light_authors() -> None:

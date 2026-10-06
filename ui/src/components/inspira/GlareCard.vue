@@ -11,7 +11,7 @@
  *      颜色走 `--sheen`（深色是极淡的白，浅色自动翻成极淡的影）。
  *   2. **侧身幅度收到 3°，且不进入减动效**。原件按指针转 ±14°，配 320px 的
  *      收藏卡可以，这张卡旁边是行高 36px 的数据表：转多了字会糊，整屏都在晃。
- *      `prefers-reduced-motion` 下高光照给（它说的是"这是一张能点开的影像"），
+ *      `prefers-reduced-motion` 与设置里的「减动效」下高光照给（它说的是"这是一张能点开的影像"），
  *      侧身与过渡取消。
  *   3. **尺寸交回宿主**。原件写死 `w-[320px] aspect-17/21`，本项目的网格是
  *      `auto-fill` 铺的，卡片宽与媒体比例由宿主定，这里只做"面"这一件事。
@@ -20,11 +20,10 @@
  * 圆角跟着宿主走（`border-radius: inherit`），所以宿主自己那层圆角就是卡的圆角。
  */
 import { computed, ref } from "vue";
+import { reducedMotion } from "../../theme/motion";
 
-const reduced =
-  typeof window !== "undefined" && typeof window.matchMedia === "function"
-    ? window.matchMedia("(prefers-reduced-motion: reduce)").matches
-    : false;
+/* 减动效走 theme/motion.js：系统 prefers-reduced-motion 与设置里的「减动效」
+   合成一个答案，而且是响应式的 —— 在设置页当场切档，还挂在屏上的格子要立刻停。 */
 
 /** 侧身上限（度）。见文件头第 2 条。 */
 const TILT = 3;
@@ -71,7 +70,7 @@ const cssVars = computed(() => ({
   <div
     ref="hostEl"
     class="glare-card"
-    :class="{ 'is-flat': reduced }"
+    :class="{ 'is-flat': reducedMotion }"
     :style="cssVars"
     @pointerenter="enter"
     @pointermove="track"

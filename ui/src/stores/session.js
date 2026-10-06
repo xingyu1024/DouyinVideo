@@ -7,6 +7,7 @@
 
 import { reactive } from "vue";
 import { applyTokens } from "../theme/apply";
+import { initMotion } from "../theme/motion";
 import { conn, get } from "./http";
 import { notify } from "./ui";
 import {
@@ -19,6 +20,7 @@ import {
 } from "./task";
 
 const THEME_KEY = "dy.ui.theme";
+const DENSITY_KEY = "dy.ui.density";
 
 export const session = reactive({
   connected: false,
@@ -29,6 +31,7 @@ export const session = reactive({
     records: 0, runs: 0, authors: 0, list: 0, cookies: 0, uptime: 0,
   },
   theme: "dark",
+  density: "compact",
 });
 
 // task.js 需要读写连接状态，但两个 store 不能互相 import（会成环），
@@ -63,6 +66,15 @@ export function readStoredTheme() {
   }
 }
 
+/** 密度只有两档，读错一律回紧凑（默认档也是令牌与 Naive 两侧的默认值）。 */
+export function readStoredDensity() {
+  try {
+    return localStorage.getItem(DENSITY_KEY) === "comfortable" ? "comfortable" : "compact";
+  } catch {
+    return "compact";
+  }
+}
+
 /** 切换主题：写偏好 + 应用令牌 + 同步 Electron 窗口底色。 */
 export function setTheme(mode) {
   session.theme = mode === "light" ? "light" : "dark";
@@ -71,8 +83,25 @@ export function setTheme(mode) {
   } catch {
     /* 隐私模式下写不进去，只影响"下次记住"，不影响本次 */
   }
-  applyTokens(session.theme);
+  applyTokens(session.theme, session.density);
   return session.theme;
+}
+
+/**
+ * 切换密度：行高 / 控制高 / 面板内距 / 列间距四件事一起动。
+ *
+ * 必须同时喂给 `applyTokens`（自绘部分）和 `buildOverrides`（Naive 组件，见 App.vue）
+ * —— 只动一边会得到"表格松了、卡片还紧"的半截密度，而这种错位在紧凑档下看不出来。
+ */
+export function setDensity(dens) {
+  session.density = dens === "comfortable" ? "comfortable" : "compact";
+  try {
+    localStorage.setItem(DENSITY_KEY, session.density);
+  } catch {
+    /* 同上 */
+  }
+  applyTokens(session.theme, session.density);
+  return session.density;
 }
 
 // 重连放弃后（task.js 的 RECONNECT_MAX_ATTEMPTS 到顶）给用户一条出路：
@@ -85,7 +114,9 @@ if (typeof window !== "undefined") {
 
 export function initTheme() {
   session.theme = readStoredTheme();
-  applyTokens(session.theme);
+  session.density = readStoredDensity();
+  initMotion();
+  applyTokens(session.theme, session.density);
   return session.theme;
 }
 

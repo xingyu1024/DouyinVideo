@@ -1,16 +1,23 @@
 <script setup>
 /**
- * 设置 —— 左侧分类导航 + 右侧表单。
+ * 设置 —— 贴边导航列 + 右侧 Bento 面板。
  *
  * 上一版把 22 项设置平铺在一页里、还显示字段名当说明；这版按用途分组，
  * 每项都写成一句人话，并给每个分类一个「恢复默认」。
  *
+ * P5（2026-10-06）改两件事：① 左侧从「飘在面板旁边的一张浮动小卡」换成贴到
+ * 内容区左沿的导航列，材质与外壳侧栏同一块（`--bg-surface` + 右侧发丝线 +
+ * 选中品牌浅底）—— 导航是这页的骨架，不该长得像一张便签；② 右侧改成 Bento：
+ * 开关项两列、输入项跨满一行。「下载内容」6 个开关竖成一列要占 600px，
+ * 两列排后省掉一半，面板下半截那块空底也跟着没了。
+ *
  * 「诊断」是从原来的独立日志页降级来的：内核版本、路径、数据库备份、
- * 日志文件与内容都在这里，属于"出问题时才看"的内容。
+ * 日志文件与内容都在这里，属于"出问题时才看"的内容。它保留通高，因为日志区
+ * 要吃掉剩余高度；其余分区按内容收（`docs/界面.md` §2 的既有约束）。
  */
-import { computed, h, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { onBeforeRouteLeave } from "vue-router";
-import { NButton, NInput, NInputNumber, NMenu, NSelect, NSwitch } from "naive-ui";
+import { NButton, NInput, NInputNumber, NSwitch } from "naive-ui";
 import AppIcon from "../components/AppIcon.vue";
 import LogStream from "../components/LogStream.vue";
 import GlowBorder from "../components/inspira/GlowBorder.vue";
@@ -25,6 +32,7 @@ import {
   data,
   dialogOpen,
   hasNews,
+  motionPref,
   notify,
   openPath,
   readLog,
@@ -34,6 +42,8 @@ import {
   refreshSystemInfo,
   runUpdateCheck,
   session,
+  setDensity,
+  setMotion,
   setSetting,
   setSettings,
   setNameRules,
@@ -46,26 +56,6 @@ const active = ref("");
 const logLines = ref([]);
 const currentLog = ref("");
 
-/**
- * 菜单项额外挂一个 data-test。n-menu 不会把任意属性透传到 DOM 上，
- * 但它提供 nodeProps 回调；而设置页的分组数由后端决定，
- * "第几个菜单项"这种定位方式会随配置变化而错位。
- */
-function menuNodeProps(option) {
-  return { "data-test": `nav-${String(option.key || "").replace(":", "-")}` };
-}
-
-const menuOptions = computed(() => [
-  ...data.settings.groups.map((group, index) => ({
-    label: group.name,
-    key: `group:${index}`,
-    icon: () => h(AppIcon, { name: groupIcon(group.name), size: 15 }),
-  })),
-  { label: "文件名模板", key: "naming", icon: () => h(AppIcon, { name: "docs", size: 15 }) },
-  { label: "外观", key: "appearance", icon: () => h(AppIcon, { name: "theme", size: 15 }) },
-  { label: "数据与诊断", key: "diagnostics", icon: () => h(AppIcon, { name: "bug", size: 15 }) },
-]);
-
 function groupIcon(name) {
   if (name.includes("内容")) return "download";
   if (name.includes("采集")) return "filter";
@@ -74,6 +64,22 @@ function groupIcon(name) {
   if (name.includes("日志")) return "terminal";
   return "settings";
 }
+
+/**
+ * 导航项。`data-test` 直接写死在按钮上：分组数由后端决定，
+ * "第几项"这种定位方式会随配置变化而错位，所以锚点跟着分区的 key 走。
+ * `rule` 标记这一项之前要断一道 —— 内核给的设置分组与界面自己的三项是两种东西。
+ */
+const navItems = computed(() => [
+  ...data.settings.groups.map((group, index) => ({
+    key: `group:${index}`,
+    label: group.name,
+    icon: groupIcon(group.name),
+  })),
+  { key: "naming", label: "文件名模板", icon: "docs", rule: true },
+  { key: "appearance", label: "外观", icon: "theme" },
+  { key: "diagnostics", label: "数据与诊断", icon: "bug" },
+]);
 
 const activeGroup = computed(() => {
   const matched = /^group:(\d+)$/.exec(active.value);
@@ -87,6 +93,24 @@ const heading = computed(() => {
     naming: "文件名模板", appearance: "外观", diagnostics: "数据与诊断",
   }[active.value] || "";
 });
+
+/* —— 外观三档 ——
+   这三项都是"点一下整屏就变了"的即时决定，与开关同一类，所以直接复用段控件
+   （`.seg`：井底 + 选中那枚抬起来），不给它们输入框和保存按钮。
+   主题与密度是令牌层的两个开关（theme/apply.js + theme/naive.js 两边同源），
+   动效那一档落在 `html[data-motion]` 上，见 theme/motion.js。 */
+const THEMES = [
+  { value: "dark", label: "深色" },
+  { value: "light", label: "浅色" },
+];
+const DENSITIES = [
+  { value: "compact", label: "紧凑" },
+  { value: "comfortable", label: "舒适" },
+];
+const MOTIONS = [
+  { value: "full", label: "完整" },
+  { value: "reduce", label: "减弱" },
+];
 
 /* —— 两类控件两种保存方式 ——
    开关：0/1 本身就是原子决定，反悔就是再切一下，所以切换立即写库生效。
@@ -501,14 +525,22 @@ onUnmounted(() => {
     </div>
 
     <div class="body">
-      <aside class="side">
-        <n-menu
-          v-model:value="active" :options="menuOptions" :indent="14"
-          :node-props="menuNodeProps" data-test="settings-menu"
-        />
-      </aside>
+      <nav class="rail" data-test="settings-menu">
+        <template v-for="item in navItems" :key="item.key">
+          <span v-if="item.rule" class="rail-rule" aria-hidden="true" />
+          <button
+            type="button" class="rail-item" :class="{ active: active === item.key }"
+            :data-test="`nav-${item.key.replace(':', '-')}`"
+            :aria-current="active === item.key ? 'true' : undefined"
+            @click="active = item.key"
+          >
+            <span class="rail-ico"><AppIcon :name="item.icon" :size="15" /></span>
+            <span class="clip">{{ item.label }}</span>
+          </button>
+        </template>
+      </nav>
 
-      <section class="panel" :class="{ compact: active !== 'diagnostics' }">
+      <section class="panel" :class="{ flush: active === 'diagnostics' }">
         <GlowBorder :duration="18" :width="1" :opacity="0.2" />
         <div class="panel-head">
           <span class="t-h3">{{ heading }}</span>
@@ -531,9 +563,12 @@ onUnmounted(() => {
         <!-- 内容区自己滚动：面板高度跟窗口走，标题栏和保存按钮永远可见。
              早年整页滚动，窗口一矮内容就顶出面板边框（用户实际反馈过）。 -->
         <div class="panel-body">
-        <!-- 普通设置分组 -->
+        <!-- 普通设置分组：Bento。开关占一格，输入项跨满一行 -->
         <div v-if="activeGroup" class="items">
-          <div v-for="item in activeGroup.items" :key="item.key" class="item" :data-key="item.key">
+          <div
+            v-for="item in activeGroup.items" :key="item.key" class="item"
+            :class="{ wide: item.type !== 'bool' }" :data-key="item.key"
+          >
             <div class="item-text">
               <span class="item-label">{{ item.label }}</span>
               <span class="item-hint">{{ item.hint || item.key }}</span>
@@ -548,14 +583,14 @@ onUnmounted(() => {
               </template>
               <n-input-number
                 v-else-if="item.type === 'integer'"
-                :value="Number(settingValue(item))" size="small" style="width: 140px"
+                :value="Number(settingValue(item))" size="small" class="ctl-num"
                 :min="item.min ?? undefined" :max="item.max ?? undefined"
                 :show-button="false"
                 @update:value="(value) => value !== null && stageSetting(item, value)"
               />
-              <div v-else-if="item.key === 'save_dir'" class="flex gap-2">
+              <div v-else-if="item.key === 'save_dir'" class="dir-row">
                 <n-input
-                  :value="String(settingValue(item) ?? '')" size="small" style="width: 300px"
+                  :value="String(settingValue(item) ?? '')" size="small" class="ctl-text"
                   :spellcheck="false"
                   @update:value="(value) => stageSetting(item, value)"
                 />
@@ -568,7 +603,7 @@ onUnmounted(() => {
               </div>
               <n-input
                 v-else
-                :value="String(settingValue(item) ?? '')" size="small" style="width: 300px"
+                :value="String(settingValue(item) ?? '')" size="small" class="ctl-text"
                 :spellcheck="false"
                 @update:value="(value) => stageSetting(item, value)"
               />
@@ -581,12 +616,12 @@ onUnmounted(() => {
           <div class="tip-box">
             模板里可用：<span class="mono">{{ data.nameRule.placeholders.join("  ") }}</span>
           </div>
-          <div v-for="item in data.nameRule.items" :key="item.key" class="item column">
+          <div v-for="item in data.nameRule.items" :key="item.key" class="item column wide">
             <div class="item-text">
               <span class="item-label">{{ item.label }}</span>
               <span class="item-hint">{{ item.hint }}</span>
             </div>
-            <div class="flex items-center gap-2">
+            <div class="dir-row">
               <n-input
                 :value="String(ruleValue(item) ?? '')" size="small" class="flex-1"
                 :status="has(ruleDraft, item.key) ? undefined
@@ -611,21 +646,59 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <!-- 外观 -->
+        <!-- 外观：三项都是"点一下整屏就变"，与开关同一类，所以用段控件、不给保存 -->
         <div v-else-if="active === 'appearance'" class="items">
           <div class="item">
             <div class="item-text">
               <span class="item-label">主题</span>
               <span class="item-hint">深色适合长时间使用，浅色适合白天或投屏</span>
             </div>
-            <div class="item-control">
-              <n-select
-                :value="session.theme" size="small" style="width: 160px"
-                :options="[{ label: '深色', value: 'dark' }, { label: '浅色', value: 'light' }]"
-                data-test="theme-select"
-                @update:value="setTheme"
-              />
+            <div class="seg" data-test="theme-seg" role="group" aria-label="主题">
+              <button
+                v-for="opt in THEMES" :key="opt.value" type="button"
+                class="seg-item" :class="{ active: session.theme === opt.value }"
+                :data-theme="opt.value" :aria-pressed="session.theme === opt.value"
+                @click="setTheme(opt.value)"
+              >
+                {{ opt.label }}
+              </button>
             </div>
+          </div>
+          <div class="item">
+            <div class="item-text">
+              <span class="item-label">密度</span>
+              <span class="item-hint">行高、控件高与面板内距一起变，表格与卡片同步</span>
+            </div>
+            <div class="seg" data-test="density-seg" role="group" aria-label="密度">
+              <button
+                v-for="opt in DENSITIES" :key="opt.value" type="button"
+                class="seg-item" :class="{ active: session.density === opt.value }"
+                :data-density="opt.value" :aria-pressed="session.density === opt.value"
+                @click="setDensity(opt.value)"
+              >
+                {{ opt.label }}
+              </button>
+            </div>
+          </div>
+          <div class="item">
+            <div class="item-text">
+              <span class="item-label">动效</span>
+              <span class="item-hint">「减弱」只停动作，不停信息：脊、进度、状态照旧</span>
+            </div>
+            <div class="seg" data-test="motion-seg" role="group" aria-label="动效">
+              <button
+                v-for="opt in MOTIONS" :key="opt.value" type="button"
+                class="seg-item" :class="{ active: motionPref === opt.value }"
+                :data-motion="opt.value" :aria-pressed="motionPref === opt.value"
+                @click="setMotion(opt.value)"
+              >
+                {{ opt.label }}
+              </button>
+            </div>
+          </div>
+          <div class="item wide band-note">
+            三项都即时生效，不用重启。「减弱」与系统里的动效偏好是「或」的关系：
+            Windows 的「设置 → 辅助功能 → 视觉效果 → 动画效果」关掉时，这里没开也会降级。
           </div>
         </div>
 
@@ -767,30 +840,73 @@ onUnmounted(() => {
   flex: 1;
   min-height: 0;
 }
-.side {
-  width: 168px;
+/* ------------------------------------------------------ 贴边导航列 */
+/* 材质与外壳侧栏同一块：--bg-surface + 右侧发丝线 + 选中品牌浅底 + 品牌色文字。
+   「贴边」是把 .page 的左 / 下内距用负外距退回去，让这一列直接接到内容区的边上。
+   负值是照 .page 的 padding 写的，两处要一起改；不能多退，退过窗口沿就会让外壳
+   那层 overflow:auto 冒出一条滚条。
+   列本身 align-items: stretch（.body 的默认），面板也通高 —— 两栏站满、
+   右侧留一条地，读起来是"外壳 + 工作面"。 */
+.rail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-xs);
+  width: 188px;
   flex: none;
-  /* 分类卡也跟内容走：整窗高时它下半截是一大块空卡片，
-     右侧面板改了之后两张卡的底边就再也对不上（见 .panel.compact）。 */
-  align-self: flex-start;
-  padding: var(--sp-xs) 0;
-  border: 1px solid var(--line);
-  border-radius: var(--r-lg);
+  min-height: 0;
+  margin: 0 0 calc(-1 * var(--sp-xl)) calc(-1 * var(--sp-xl));
+  padding: var(--sp-md) var(--sp-sm);
   background: var(--bg-surface);
+  border-right: 1px solid var(--line);
+  overflow-y: auto;
 }
-/* 选中态与侧栏导航统一：品牌色软底 + 品牌色文字，不用实心红底 */
-.side :deep(.n-menu-item-content--selected) {
-  background: var(--brand-soft) !important;
-  color: var(--brand-text) !important;
+.rail-item {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-sm);
+  min-height: var(--ctl-h);
+  padding: 0 var(--sp-sm);
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-2);
+  font-family: var(--font-family);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--mo-fast) var(--ease), color var(--mo-fast) var(--ease);
 }
-.side :deep(.n-menu-item-content--selected .n-menu-item-content__icon) {
-  color: var(--brand-text) !important;
+.rail-item:hover {
+  background: var(--bg-hover);
+  color: var(--text-1);
+}
+.rail-item.active {
+  background: var(--brand-soft);
+  color: var(--brand-text);
+}
+.rail-item:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: -2px;
+}
+.rail-ico {
+  flex: none;
+  display: inline-flex;
+}
+/* 内核给的设置分组 ↔ 界面自己的三项：断一道，读起来是"两类东西"而不是一长串。
+   只有发丝线、没有标题：分区名已经在按钮上了，再加一行小字就是抢注意力。 */
+.rail-rule {
+  flex: none;
+  height: 1px;
+  margin: var(--sp-sm) var(--sp-sm) var(--sp-xs);
+  background: var(--line);
 }
 .panel {
   position: relative;
   flex: 1;
   min-width: 0;
   min-height: 0;
+  max-width: 940px;
   display: flex;
   flex-direction: column;
   gap: var(--sp-md);
@@ -800,17 +916,19 @@ onUnmounted(() => {
   background: var(--bg-surface);
 }
 /*
-  设置分组的内容常常很少（「外观」只有一项、6 个开关的分组也就四百来像素），
-  面板一律通高的话，卡片下半截就是一整块空底（2026-10-04 的
-  docs/images/ui-settings-light.png：一整屏白卡片里躺着一条下拉）。
-  所以除「数据与诊断」外面板都改成跟着内容走。
-  max-height:100% 是安全绳：分组内容超过窗口时仍然按窗口封顶，
+  面板通高、宽度收 940：这两条都是把「一张卡片浮在空窗里」换成「两栏工作台」。
+  宽度上限量的是阅读长度 —— 1148px 的面板里，一行开关的标签与开关之间能塞进
+  一整段说明文字，「初始页面」那种输入框会被推到 1100px 之外去贴右边界。
+  收到 940 后两列各约 430px，开关回到标签右手边，输入框也不再飘。
+  高度不再跟内容走（P5 前是 `.panel.compact` 按内容收）：导航列本来就通高，
+  面板收成一截的话，窗口下半部就是一整片空底；两栏都站满、右侧留一条地，
+  读起来才是"外壳 + 工作面"，而不是"一张没填满的卡"。
   多出来的部分照旧由 .panel-body 自己滚，不会退回"整页滚动顶破边框"那版。
-  「数据与诊断」必须留着通高 —— 日志区靠 flex:1 吃剩余空间。
+  「数据与诊断」例外（`.flush`）：那一档要读的是绝对路径与命令行，宽度是刚需，
+  收到 940 会把 `D:\...\20261006_194225_ui.log` 从中间劈成两行。
 */
-.panel.compact {
-  align-self: flex-start;
-  max-height: 100%;
+.panel.flush {
+  max-width: none;
 }
 /* 内容区自己滚：标题与保存按钮固定，下面多长都不顶破面板 */
 .panel-body {
@@ -820,11 +938,91 @@ onUnmounted(() => {
   flex-direction: column;
   overflow-y: auto;
 }
+/* ------------------------------------------------------ Bento 分区 */
+/* 开关一格、输入跨满一行。为什么值得改：「下载内容」6 个开关竖着排要吃 600px，
+   面板下半截就是一整块空底（方案 §4.4 量的就是这一处）。两列后高度砍一半。
+   格子是一块"底色场"，不是卡：没有边框、没有投影 —— 面板本身已经是材质层，
+   再套一层带边的盒子，整页就读成"一格一张小海报"了。
+   不用 grid-auto-flow: dense：dense 会把后面的开关提上来填洞，视觉上等于
+   把后端给的顺序打乱，而这一页的开关与输入混排顺序是有意义的。留洞就留洞。 */
 .items {
   flex: none;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-md);
+  padding-bottom: var(--sp-xs);
+}
+.items > .tip-box,
+.items > .band-note {
+  grid-column: 1 / -1;
+}
+.item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-md);
+  min-width: 0;
+  padding: var(--sp-sm) var(--sp-md);
+  border-radius: var(--r-md);
+  background: var(--bg-hover);
+  transition: background var(--mo-fast) var(--ease);
+}
+.item.wide {
+  grid-column: 1 / -1;
+}
+/* 键盘或指针进了这一格：底色抬一档，说"改的是这儿" */
+.item:focus-within {
+  background: var(--bg-active);
+}
+.item.column {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--sp-sm);
+}
+.item-text {
   display: flex;
   flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.item-label {
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  color: var(--text-1);
+}
+.item-hint {
+  font-size: var(--fs-note);
+  line-height: var(--lh-note);
+  color: var(--text-3);
+}
+.item-control {
+  display: inline-flex;
+  align-items: center;
   gap: var(--sp-sm);
+  flex: none;
+}
+/* 跨满一行的输入项：控件那侧吃掉剩余宽度并把内容推到右端，
+   否则一个 340px 的输入框会孤零零贴在说明文字旁边。 */
+.item.wide .item-control {
+  flex: 1;
+  min-width: 0;
+  justify-content: flex-end;
+}
+.ctl-num {
+  width: 120px;
+  flex: none;
+}
+.ctl-text {
+  flex: 1;
+  min-width: 0;
+  max-width: 420px;
+}
+.dir-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-sm);
+  min-width: 0;
+  flex: 1;
 }
 .panel-head {
   display: flex;
@@ -850,45 +1048,6 @@ onUnmounted(() => {
   font-size: var(--fs-note);
   color: var(--ok);
 }
-.item-control {
-  display: inline-flex;
-  align-items: center;
-}
-.item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--sp-lg);
-  padding: var(--sp-md) 0;
-  border-bottom: 1px solid var(--line);
-}
-.item:last-child {
-  border-bottom: none;
-}
-.item.column {
-  flex-direction: column;
-  align-items: stretch;
-  gap: var(--sp-sm);
-}
-.item-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-.item-label {
-  font-size: var(--fs-body);
-  line-height: var(--lh-body);
-  color: var(--text-1);
-}
-.item-hint {
-  font-size: var(--fs-note);
-  line-height: var(--lh-note);
-  color: var(--text-3);
-}
-.item-control {
-  flex: none;
-}
 .preview {
   display: flex;
   align-items: center;
@@ -912,6 +1071,14 @@ onUnmounted(() => {
   background: var(--bg-hover);
   color: var(--text-2);
   font-size: var(--fs-aux);
+}
+/* 说明带：跟设置格同一块底，但它是"读"的、不是"改"的，所以弱一档。
+   不写这条的话它继承 .panel 的正文色，一整行满亮度的正文比开关还抢眼。 */
+.band-note {
+  align-items: flex-start;
+  color: var(--text-2);
+  font-size: var(--fs-aux);
+  line-height: var(--lh-aux);
 }
 .info-grid {
   display: grid;
@@ -1145,9 +1312,31 @@ onUnmounted(() => {
   .body {
     flex-direction: column;
   }
-  .side {
-    width: 100%;
+  /* 堆叠后"贴左边"没有意义了，改成贴着上沿横着滚一排；
+     负外距一并撤掉 —— 那组数值是按竖排的左 / 下内距算的。 */
+  .rail {
+    width: auto;
     flex: none;
+    flex-direction: row;
+    gap: var(--sp-sm);
+    margin: 0 calc(-1 * var(--sp-xl)) 0 calc(-1 * var(--sp-xl));
+    padding: var(--sp-sm) var(--sp-md);
+    border-right: none;
+    border-bottom: 1px solid var(--line);
+    overflow-x: auto;
+    overflow-y: visible;
+  }
+  .rail-item {
+    flex: none;
+  }
+  /* 横排里那道分隔会变成一截断缝，读起来像"这儿缺了个按钮"，直接不要。 */
+  .rail-rule {
+    display: none;
+  }
+  /* 窄窗没有"另一半"可以并排，Bento 退回一列：开关与输入同样宽，
+     两列排的话每格只剩 300px 出头，说明文字会挤成三行。 */
+  .items {
+    grid-template-columns: minmax(0, 1fr);
   }
   .panel {
     flex: 1;

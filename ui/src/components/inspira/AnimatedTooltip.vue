@@ -28,6 +28,7 @@
  */
 import { Motion } from "motion-v";
 import { computed, ref } from "vue";
+import { reducedMotion } from "../../theme/motion";
 
 defineProps({
   /** 主行：一般是作品标题。 */
@@ -41,10 +42,9 @@ const shown = ref(false);
 /** 指针相对宿主中心的偏移（px），用来做那一点偏转。 */
 const offset = ref(0);
 
-const reduced =
-  typeof window !== "undefined" && typeof window.matchMedia === "function"
-    ? window.matchMedia("(prefers-reduced-motion: reduce)").matches
-    : false;
+/* 减动效的两路来源（系统 prefers-reduced-motion + 设置里的「减动效」）合成在
+   theme/motion.js 的一枚 ref 上。必须是响应式而不是 setup 里读一次：读一次的话，
+   用户当场在设置页切到「减动效」时，已经挂着的浮卡还会继续弹。 */
 
 function place(event) {
   const host = hostRef.value;
@@ -59,7 +59,7 @@ function enter(event) {
 }
 
 const motionProps = computed(() =>
-  reduced
+  reducedMotion.value.value
     ? { initial: { opacity: 1 }, animate: { opacity: 1 }, transition: { duration: 0 } }
     : {
         initial: { opacity: 0, y: 12, scale: 0.94 },

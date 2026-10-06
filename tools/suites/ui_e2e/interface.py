@@ -807,22 +807,35 @@ def _check_recent(page, switch):
 
 
 def _check_settings_and_tasks(page, home_input, row_count, switch):
-    # ---- 设置：主题切换真的会改变令牌
+    # ---- 设置：外观三档真的会改变令牌
     #
     # 期望值现读 tokens.js，不写死十六进制。这几条量的是"令牌 → apply.js →
     # :root 变量"这条链在运行时通不通，写死色值等于把链路检查降级成
     # "改主题时记得同步改测试"（D97 把深色底调成深空蓝黑时，#101014 就漏在这红过一次）。
-    themes = load_tokens()["themes"]
+    tokens = load_tokens()
+    themes = tokens["themes"]
+    dens = tokens["density"]
 
     switch(page, "settings")
     page.wait_for_timeout(700)
+
+    # 贴边导航列的几何：左沿必须接到外壳图标轨的右沿。旧版是一张 168px 的浮动小卡，
+    # 左边留着 24px 页内距、四周带边框，读起来像便签而不是这页的骨架（方案 §4.4）。
+    shell = page.locator('[data-test="sidenav"]').bounding_box()
+    rail = page.locator('[data-test="settings-menu"]').bounding_box()
+    seam = (shell or {}).get("x", -99) + (shell or {}).get("width", 0)
+    check("分区导航贴到内容区左沿（与外壳侧栏接缝对齐）",
+          rail and abs(rail["x"] - seam) <= 1.5,
+          f"导航 x={rail and rail['x']:.0f}，外壳右沿 x={seam:.0f}")
+
     page.locator('[data-test="nav-appearance"]').first.click()
     page.wait_for_timeout(500)
-    check("设置里有外观分组与主题选择",
-          page.locator('[data-test="theme-select"]').count() == 1)
-    page.locator('[data-test="theme-select"]').first.click()
-    page.wait_for_timeout(400)
-    page.locator(".n-base-select-option").last.click()
+    check("外观有主题 / 密度 / 动效三控",
+          page.locator('[data-test="theme-seg"]').count() == 1
+          and page.locator('[data-test="density-seg"]').count() == 1
+          and page.locator('[data-test="motion-seg"]').count() == 1)
+
+    page.locator('[data-test="theme-seg"] [data-theme="light"]').click()
     page.wait_for_timeout(700)
     light_text = page.evaluate(
         "getComputedStyle(document.documentElement)"
@@ -837,14 +850,40 @@ def _check_settings_and_tasks(page, home_input, row_count, switch):
     check("浅色主题底色也跟着换",
           light_bg == themes["light"]["bgSurface"].lower(), f"实际 {light_bg}")
 
-    # 切回深色，避免把偏好留在浅色
-    page.locator('[data-test="theme-select"]').first.click()
+    # 密度：行高令牌与 Naive 的表体都跟着走，所以量 :root 上的 --row-h
+    page.locator('[data-test="density-seg"] [data-density="comfortable"]').click()
+    page.wait_for_timeout(500)
+    row_h = page.evaluate(
+        "getComputedStyle(document.documentElement).getPropertyValue('--row-h').trim()"
+    )
+    check("切舒适后行高令牌换成舒适档",
+          row_h == dens["comfortable"]["row"], f"实际 {row_h}")
+
+    # 减动效：偏好落在 html[data-motion]，CSS 那条把过渡压到 0.01ms。
+    # 量的是真实控件的计算值 —— 只查属性的话，规则写错选择器也能过。
+    page.locator('[data-test="motion-seg"] [data-motion="reduce"]').click()
     page.wait_for_timeout(400)
-    page.locator(".n-base-select-option").first.click()
+    motion_state = page.evaluate("document.documentElement.dataset.motion")
+    seg_time = page.evaluate(
+        "() => getComputedStyle(document.querySelector('[data-test=\"theme-seg\"] .seg-item'))"
+        ".transitionDuration"
+    )
+
+    def to_ms(value: str) -> float:
+        value = value.strip()
+        return float(value[:-2]) if value.endswith("ms") else float(value[:-1]) * 1000
+
+    ms = max((to_ms(x) for x in seg_time.split(",")), default=999)
+    check("减动效落到 html[data-motion] 并把过渡压平",
+          motion_state == "reduced" and ms <= 1, f"{motion_state} / {seg_time}")
+
+    # 逐项切回默认，免得把偏好留在"浅色 + 舒适 + 减动效"影响后面的截图
+    page.locator('[data-test="motion-seg"] [data-motion="full"]').click()
+    page.locator('[data-test="density-seg"] [data-density="compact"]').click()
+    page.locator('[data-test="theme-seg"] [data-theme="dark"]').click()
     page.wait_for_timeout(600)
     back = page.evaluate(
-        "getComputedStyle(document.documentElement)"
-        ".getPropertyValue('--bg-base').trim()"
+        "getComputedStyle(document.documentElement).getPropertyValue('--bg-base').trim()"
     ).lower()
     check("切回深色主题", back == themes["dark"]["bgBase"].lower(), f"实际 {back}")
 
@@ -878,6 +917,24 @@ def _check_settings_and_tasks(page, home_input, row_count, switch):
           page.locator('[data-test="settings-reset"]').count() == 0)
     check("纯开关分组仍是每项一个开关",
           page.locator('[data-page="settings"] .n-switch').count() == 6)
+    # Bento 的立证：前两项同一行、第三项已经换行。旧版一列排下来 6 个开关要吃
+    # 600px，面板下半截整块空底（方案 §4.4 量的就是这一处）。
+    tops = page.evaluate(
+        "() => [...document.querySelectorAll('[data-page=\"settings\"] .item')]"
+        ".slice(0, 3).map((el) => Math.round(el.getBoundingClientRect().top))"
+    )
+    check("开关两项一排（第三项换到第二行）",
+          len(tops) == 3 and tops[0] == tops[1] < tops[2], str(tops))
+
+    # 面板通高、宽度收在一栏（P5 截图复核量的两处）：不跟窗口等高就压不住
+    # 「卡片浮在空窗里」，不收宽度输入框就会飘到 1100px 外去贴右边界。
+    pane = page.evaluate(
+        "() => { const q = (s) => document.querySelector(`[data-page=\"settings\"] ${s}`)"
+        ".getBoundingClientRect(); const b = q('.body'), p = q('.panel');"
+        "return [Math.round(p.height), Math.round(b.height), Math.round(p.width)]; }"
+    )
+    check("面板通高且宽度收在一栏",
+          abs(pane[0] - pane[1]) <= 1 and pane[2] <= 940, str(pane))
 
     # ---- 两个采集入口到底发没发对请求：把 /api/tasks 拦下来只看请求体。
     #      刻意不让内核真跑起来 —— 那会联网把用户整张清单下一遍，

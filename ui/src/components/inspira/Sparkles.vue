@@ -22,7 +22,8 @@
  *
  * 用法：绝对铺满宿主（宿主 `position: relative`），纯装饰、不吃指针。
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { reducedMotion } from "../../theme/motion";
 
 const props = defineProps({
   /** 翻真撒一把；播完自动归零，再翻一次可以再撒。 */
@@ -39,9 +40,9 @@ const props = defineProps({
 const rootRef = ref(null);
 const canvasRef = ref(null);
 
-const reduceMotion = computed(
-  () => typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches
-);
+/* 减动效不撒这把星（theme/motion.js：系统 prefers-reduced-motion 或设置里的
+   「减动效」任一为真）。原来是本地 computed 包一层 matchMedia —— 计算属性没有
+   响应式依赖，第一次求值就永久定住了，当场切设置也不会跟着停。 */
 
 let ctx = null;
 let raf = null;
@@ -130,7 +131,7 @@ function frame(now) {
 }
 
 function burst() {
-  if (reduceMotion.value) return;
+  if (reducedMotion.value) return;
   const host = rootRef.value;
   const canvas = canvasRef.value;
   if (!host || !canvas) return;
@@ -147,6 +148,15 @@ watch(
     if (on) burst();
   }
 );
+
+// 切到「减动效」时这一把还在空中 —— 停表并把已画的那帧擦掉，别留一片残星。
+watch(reducedMotion, (on) => {
+  if (!on) return;
+  if (raf !== null) cancelAnimationFrame(raf);
+  raf = null;
+  const canvas = canvasRef.value;
+  if (ctx && canvas) ctx.clearRect(0, 0, canvas.width, canvas.height);
+});
 
 onMounted(() => {
   const host = rootRef.value;

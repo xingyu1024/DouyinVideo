@@ -5,6 +5,8 @@
  * 深色是默认（长时间盯屏 + 与下载工具的使用场景相符），浅色在设置里可切。
  * 主题值来自 tokens.js，通过 themeOverrides 交给 Naive UI，
  * 同时由 theme/apply.js 写进 :root 供 Tailwind 与自绘部分使用 —— 三边同源。
+ * 密度（紧凑 / 舒适）走同一条路：applyTokens 管自绘，themeOverrides 管组件，
+ * 两边必须喂同一个值，否则会出现"表格松了、卡片还紧"的半截密度。
  */
 import { computed, onMounted } from "vue";
 import {
@@ -24,7 +26,7 @@ import { buildOverrides } from "./theme/naive";
 import { connect, initUpdateChannel, session } from "./api";
 
 const theme = computed(() => (session.theme === "light" ? lightTheme : darkTheme));
-const overrides = computed(() => buildOverrides(session.theme));
+const overrides = computed(() => buildOverrides(session.theme, session.density));
 
 onMounted(() => {
   connect();

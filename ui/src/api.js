@@ -75,10 +75,12 @@ export {
   connect,
   initTheme,
   setTheme,
+  setDensity,
   refreshHealth,
   readStoredTheme,
   hasDesktop,
 } from "./stores/session";
+export { motionPref, reducedMotion, setMotion } from "./theme/motion";
 export { diagnose } from "./utils/errors";
 export {
   update,

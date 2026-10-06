@@ -124,6 +124,20 @@
       transition-duration: 0.01ms !important;
     }
   }
+
+  /* 设置里的「减动效」：与上面那条系统偏好同一段效果，走的是 `html[data-motion]`
+     （theme/motion.js 把两路来源合成一个答案后写在这个属性上）。
+     分成两条而不是合并成 `:where(...)` 选择器，是因为 @media 块没法与属性选择器
+     合并；两边规则必须一模一样，只改一处就会出现"系统里减了、设置里没减"。
+     `animation-iteration-count: 1` 是给常驻循环（边光、走带）用的：只压时长
+     会让它每 0.01ms 转一圈，等于没停。 */
+  html[data-motion="reduced"] *,
+  html[data-motion="reduced"] *::before,
+  html[data-motion="reduced"] *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }
 
 /* ------------------------------------------------------------------ 排版助手
@@ -250,7 +264,9 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    height: 26px;
+    /* 高度跟着控制高令牌减 2px：紧凑档正是 26px —— 清单页那 43px 的真实行高
+       就是按它算的（见 docs/界面.md §2 ③），舒适档要跟着长，所以不能写死。 */
+    height: calc(var(--ctl-h) - 2px);
     padding: 0 10px;
     border: none;
     border-radius: var(--r-sm);
