@@ -167,7 +167,8 @@ def _check_shell_and_home(page, views, switch):
         "getComputedStyle(document.documentElement)"
         ".getPropertyValue('--brand-text').trim()"
     ).lower()
-    check("深色主题下文字用品牌色 = 品牌主色", nested == "#fe2c55", f"实际 {nested}")
+    check("深色主题下文字用品牌色抬亮一档（浮起件底色上 #FE2C55 只剩 4.4:1）",
+          nested == "#ff4a6b", f"实际 {nested}")
 
     # ---- 逐页切换
     for key, label in views:

@@ -3,14 +3,19 @@
  *
  * 这里**只做映射，不写死色值**：任何取值都来自 tokens.js。
  * 组件外观一律通过 Naive UI 的 API（themeOverrides / size / type）调整，
- * Tailwind 只负责布局 —— 两边都去改外观就会开始抢优先级（见方案 §13）。
+ * Tailwind 负责布局与自绘件 —— 两边都去改同一个控件的长相就会开始抢优先级。
+ *
+ * v2 的材质映射：**表格体与输入件落进内凹井**（tdColor / inputColor 取 bgWell 一档），
+ * 表头与浮层取 bgElevated，面板取 bgSurface。这样 Naive 的组件和自绘外壳
+ * 用的是同一套四档材质，不会出现"卡片是新皮、表格里是旧皮"。
  */
 
-import { font, radius, shadow, themes } from "./tokens";
+import { density, font, radius, shadow, themes } from "./tokens";
 
 /** 把某套主题的令牌翻译成 Naive UI 的变量名。 */
-export function buildOverrides(mode = "dark") {
+export function buildOverrides(mode = "dark", dens = "compact") {
   const t = themes[mode] || themes.dark;
+  const d = density[dens] || density.compact;
 
   return {
     common: {
@@ -32,21 +37,22 @@ export function buildOverrides(mode = "dark") {
       errorColorHover: t.error,
       errorColorPressed: t.error,
 
-      // ---- 底色层级：页面 / 卡片 / 浮层 ----
+      // ---- 材质四档 → Naive 的底色槽 ----
       bodyColor: t.bgBase,
       cardColor: t.bgSurface,
       modalColor: t.bgElevated,
       popoverColor: t.bgElevated,
-      tableColor: t.bgSurface,
-      tableHeaderColor: t.bgSurface,
+      // 表格体是井，表头是浮起件：这两档一旦相同，整张表就塌回一块平板
+      tableColor: t.bgWell,
+      tableHeaderColor: t.bgElevated,
       inputColor: t.inputBg,
-      inputColorDisabled: t.bgHover,
+      inputColorDisabled: t.fillSoft,
       actionColor: t.bgSurface,
-      tagColor: t.bgHover,
-      codeColor: t.bgHover,
-      avatarColor: t.bgHover,
-      railColor: t.bgHover,
-      progressRailColor: t.bgHover,
+      tagColor: t.fillSoft,
+      codeColor: t.bgWell,
+      avatarColor: t.fillSoft,
+      railColor: t.fillSoft,
+      progressRailColor: t.fillSoft,
 
       // ---- 文字三级 + 占位 ----
       textColorBase: t.text1,
@@ -60,7 +66,7 @@ export function buildOverrides(mode = "dark") {
       iconColorHover: t.text1,
       iconColorPressed: t.text1,
 
-      // ---- 描边 ----
+      // ---- 描边与交互底 ----
       borderColor: t.line,
       dividerColor: t.line,
       hoverColor: t.bgHover,
@@ -82,11 +88,11 @@ export function buildOverrides(mode = "dark") {
       borderRadius: radius.md,
       borderRadiusSmall: radius.sm,
 
-      // ---- 控件尺寸：统一收敛成 32 / 28 两档 ----
+      // ---- 控件尺寸：跟着密度档走 ----
       heightMini: "24px",
       heightTiny: "26px",
-      heightSmall: "28px",
-      heightMedium: "32px",
+      heightSmall: d.control,
+      heightMedium: d.control,
       heightLarge: "38px",
       heightHuge: "44px",
       scrollbarWidth: "10px",
@@ -101,10 +107,10 @@ export function buildOverrides(mode = "dark") {
       borderRadiusSmall: radius.sm,
       borderRadiusLarge: radius.md,
       textColorGhost: t.text2,
-      paddingMedium: "0 14px",
-      paddingSmall: "0 10px",
+      paddingMedium: `0 ${d.pad}`,
+      paddingSmall: `0 ${d.gap}`,
       // 次按钮：描边不填充，避免和品牌色实心主按钮抢焦点
-      color: t.bgHover,
+      color: t.bgElevated,
       colorHover: t.bgActive,
       border: `1px solid ${t.line}`,
       borderHover: `1px solid ${t.lineStrong}`,
@@ -117,9 +123,9 @@ export function buildOverrides(mode = "dark") {
       border: `1px solid ${t.line}`,
       borderHover: `1px solid ${t.lineStrong}`,
       borderFocus: `1px solid ${t.brandBase}`,
-      // 聚焦环加宽到 3px：深色底上 2px 的品牌浅底几乎读不出来，
+      // 聚焦环加宽到 3px：石墨底上 2px 的品牌浅底几乎读不出来，
       // 而"光标在哪"是键盘操作唯一的线索。
-      boxShadowFocus: `0 0 0 3px ${t.brandSoft}, 0 0 12px ${t.brandSoft}`,
+      boxShadowFocus: `0 0 0 3px ${t.brandSoft}, 0 0 12px ${t.glowBrand}`,
       color: t.inputBg,
       placeholderColor: t.text3,
     },
@@ -128,24 +134,23 @@ export function buildOverrides(mode = "dark") {
       borderRadius: radius.lg,
       color: t.bgSurface,
       borderColor: t.line,
-      paddingMedium: "16px",
+      paddingMedium: d.pad,
       titleFontSizeMedium: font.size.h3,
     },
 
     DataTable: {
       borderRadius: radius.lg,
-      // 表头比表体抬一档底色：原来 th/td 同为 bgSurface，整张表就是一块平板，
-      // 只有 1px 线分隔——层级全靠描边撑，是"死板"的另一半来源。
+      // 表头抬一档、表体压进井里：层级由材质给，不再只靠 1px 线撑
       thColor: t.bgElevated,
-      thTextColor: t.text2,
+      thTextColor: t.text3,
       thFontWeight: font.weight.medium,
-      tdColor: t.bgSurface,
+      tdColor: t.bgWell,
       tdColorHover: t.bgHover,
       borderColor: t.line,
-      thPaddingSmall: "8px 12px",
-      tdPaddingSmall: "8px 12px",
-      thPaddingMedium: "10px 12px",
-      tdPaddingMedium: "10px 12px",
+      thPaddingSmall: `${d.gap} ${d.pad}`,
+      tdPaddingSmall: `${d.gap} ${d.pad}`,
+      thPaddingMedium: `${d.pad} ${d.pad}`,
+      tdPaddingMedium: `${d.pad} ${d.pad}`,
       fontSizeSmall: font.size.body,
       fontSizeMedium: font.size.body,
     },
@@ -176,6 +181,7 @@ export function buildOverrides(mode = "dark") {
 
     Drawer: {
       color: t.bgSurface,
+      // 通高停靠件贴着窗口边，圆角会露出后面那层底色 —— 保持 0
       borderRadius: "0",
       titleFontSize: font.size.h3,
     },
@@ -190,14 +196,14 @@ export function buildOverrides(mode = "dark") {
       color: t.bgElevated,
       borderRadius: radius.md,
       fontSize: font.size.aux,
-      padding: "8px 10px",
+      padding: `${d.gap} 10px`,
       boxShadow: shadow.heavy,
     },
 
     Message: {
       borderRadius: radius.md,
       fontSize: font.size.body,
-      padding: "10px 14px",
+      padding: `10px ${d.pad}`,
       boxShadow: shadow.heavy,
     },
 
@@ -208,7 +214,7 @@ export function buildOverrides(mode = "dark") {
     },
 
     Menu: {
-      itemHeight: "34px",
+      itemHeight: d.row,
       itemBorderRadius: radius.md,
       itemTextColor: t.text2,
       itemTextColorHover: t.text1,
@@ -229,14 +235,14 @@ export function buildOverrides(mode = "dark") {
     },
 
     Progress: {
-      railColor: t.bgHover,
+      railColor: t.fillSoft,
       fillColor: t.brandBase,
       textColorLineInner: t.text1,
     },
 
     Switch: {
       railColorActive: t.brandBase,
-      railColor: t.bgActive,
+      railColor: t.fillSoft,
     },
 
     Select: {
@@ -247,8 +253,8 @@ export function buildOverrides(mode = "dark") {
           borderHover: `1px solid ${t.lineStrong}`,
           borderFocus: `1px solid ${t.brandBase}`,
           borderActive: `1px solid ${t.brandBase}`,
-          boxShadowFocus: `0 0 0 3px ${t.brandSoft}, 0 0 12px ${t.brandSoft}`,
-          boxShadowActive: `0 0 0 3px ${t.brandSoft}, 0 0 12px ${t.brandSoft}`,
+          boxShadowFocus: `0 0 0 3px ${t.brandSoft}, 0 0 12px ${t.glowBrand}`,
+          boxShadowActive: `0 0 0 3px ${t.brandSoft}, 0 0 12px ${t.glowBrand}`,
         },
         InternalSelectMenu: {
           borderRadius: radius.md,
@@ -270,10 +276,10 @@ export function buildOverrides(mode = "dark") {
     Spin: { color: t.brandBase },
     Alert: { borderRadius: radius.md, fontSize: font.size.body },
     Tooltip: { color: t.bgElevated, borderRadius: radius.sm, fontSize: font.size.aux },
-    Skeleton: { color: t.bgHover, colorEnd: t.bgActive, borderRadius: radius.sm },
+    Skeleton: { color: t.fillSoft, colorEnd: t.bgActive, borderRadius: radius.sm },
     Collapse: { titleFontSize: font.size.body, fontSize: font.size.body },
     Form: { labelFontSizeTopMedium: font.size.aux, labelTextColor: t.text2 },
     Descriptions: { thFontSizeMedium: font.size.aux, tdFontSizeMedium: font.size.body },
-    Log: { fontSize: font.size.aux, lineHeight: "1.5" },
+    Log: { fontSize: font.size.aux, lineHeight: "1.6" },
   };
 }

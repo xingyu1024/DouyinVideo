@@ -80,7 +80,8 @@ def main() -> int:
     check("冻结 exe 文件名与外壳期望一致", kernel_exe == "douyin-kernel.exe", kernel_exe)
     # M5 起外壳有一个运行期 npm 依赖（electron-updater），所以 node_modules
     # **不能**再整棵排除。61.8MB 死重改成靠"依赖归类"压住：
-    # 前端四包是 vite 的构建期依赖，只许待在 devDependencies 里。
+    # 前端所有包（含 Inspira 用到的 motion-v / @vueuse）都是 vite 的构建期依赖，
+    # 只许待在 devDependencies 里。
     check("files 不再排除 node_modules（asar 里要留 electron-updater）",
           "!node_modules/**" not in files, files.strip()[:200])
 
@@ -211,11 +212,13 @@ def main() -> int:
           set(deps) == {"electron-updater"}, str(sorted(deps)))
     check("electron-updater 钉死版本（和 electron-builder 同理：装到哪版由这里说了算）",
           not str(deps.get("electron-updater", "")).startswith(("^", "~", ">=")), str(deps))
-    build_only = ("vue", "vue-router", "naive-ui", "@vicons/ionicons5")
-    check("前端四包都在 devDependencies（打进 ui-dist，随包一份就是死重）",
+    build_only = ("vue", "vue-router", "naive-ui", "@vicons/ionicons5",
+                  "motion-v", "@vueuse/core")
+    check(f"前端 {len(build_only)} 包都在 devDependencies（打进 ui-dist，随包一份就是死重）",
           all(p in pkg.get("devDependencies", {}) for p in build_only),
           str(sorted(pkg.get("devDependencies", {}))))
-    check("前端四包不在 dependencies", not any(p in deps for p in build_only), str(sorted(deps)))
+    check(f"前端 {len(build_only)} 包不在 dependencies",
+          not any(p in deps for p in build_only), str(sorted(deps)))
     # M5 已接上真实远端：publish 指向 xingyu1024/DouyinVideo，builder 才会落
     # app-update.yml / latest.yml。owner 写错比不写更糟——安装版会去别人的 Release
     # 拉更新，所以这里逐字钉住 owner/repo，而不是只认 "publish 存在"。

@@ -302,14 +302,26 @@ def contrast(fg: Tuple[float, float, float, float],
 # 阈值取值依据 WCAG 2.1：正文 4.5:1；弱化文字/占位属非文本或大字，取 3:1；
 # 品牌色实心按钮上的白字取 3:1 —— #FE2C55 对白字本来就只有 3.7:1，
 # 压暗到 4.5:1 会明显偏离抖音的品牌色，这是一处**有意为之**的取舍。
+#
+# v2（播控台材质）把背景从三档换成四档，所以井（bgWell）与浮起件（bgElevated）
+# 这两档新背景必须各自过一遍正文/次级/弱化三档 —— 表格体现在落在井里，
+# 只测 bgSurface 等于把整张表的文字对比度放养。
+# 辅助青在 v2 只表「正在运行」，多是进度与短标签，不是正文，故对井取 3:1。
 CONTRAST_RULES: Sequence[Tuple[str, str, float, str]] = (
-    ("text1", "bgBase", 7.0, "正文 / 页面底色"),
-    ("text1", "bgSurface", 7.0, "正文 / 卡片"),
-    ("text2", "bgSurface", 4.5, "次级文字 / 卡片"),
-    ("text3", "bgSurface", 3.0, "弱化文字与占位"),
+    ("text1", "bgBase", 7.0, "正文 / 外壳底"),
+    ("text1", "bgSurface", 7.0, "正文 / 面板"),
+    ("text1", "bgElevated", 7.0, "正文 / 浮起件（表头、弹层）"),
+    ("text1", "bgWell", 7.0, "正文 / 内凹井（表格体）"),
+    ("text1", "inputBg", 7.0, "输入内容 / 输入井"),
+    ("text2", "bgSurface", 4.5, "次级文字 / 面板"),
+    ("text2", "bgWell", 4.5, "次级文字 / 井"),
+    ("text3", "bgSurface", 3.0, "弱化文字与占位 / 面板"),
+    ("text3", "bgWell", 3.0, "弱化文字与占位 / 井"),
     ("brandText", "bgSurface", 4.5, "品牌色当文字（导航选中、筛选标签）"),
+    ("brandText", "bgElevated", 4.5, "品牌色文字 / 浮起件"),
     ("brandText", "brandSoft::bgSurface", 4.0, "品牌色文字 / 品牌浅底"),
-    ("brandAlt", "bgSurface", 4.5, "辅助青当文字（进度、成功点缀）"),
+    ("brandAlt", "bgSurface", 4.5, "辅助青当文字 / 面板"),
+    ("brandAlt", "bgWell", 3.0, "辅助青 / 井（进度与运行标签，非正文）"),
     ("success", "bgSurface", 4.5, "成功态文字"),
     ("warning", "bgSurface", 4.5, "警告态文字"),
     ("error", "bgSurface", 4.5, "失败态文字"),

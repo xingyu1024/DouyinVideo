@@ -6,11 +6,22 @@
  * 换一套变量值就等于换了一整套皮肤，不需要重新构建。
  */
 
-import { font, layout, light, motion, radius, shadow, space, themes } from "./tokens";
+import {
+  density,
+  font,
+  layout,
+  light,
+  motion,
+  radius,
+  shadow,
+  space,
+  themes,
+} from "./tokens";
 
 /** 把令牌摊平成 CSS 变量表。键名就是变量名（含 -- 前缀）。 */
-export function themeVars(mode = "dark") {
+export function themeVars(mode = "dark", dens = "compact") {
   const t = themes[mode] || light;
+  const d = density[dens] || density.compact;
   const vars = {
     "--brand": t.brandBase,
     "--brand-hover": t.brandHover,
@@ -19,9 +30,14 @@ export function themeVars(mode = "dark") {
     "--brand-soft": t.brandSoft,
     "--alt": t.brandAlt,
     "--alt-soft": t.brandAltSoft,
+
+    // 材质四档：外壳 / 面板 / 浮起 / 内凹井。edge-top 与 well-depth 才是"材质"本身。
     "--bg-base": t.bgBase,
     "--bg-surface": t.bgSurface,
     "--bg-elevated": t.bgElevated,
+    "--bg-well": t.bgWell,
+    "--edge-top": t.edgeTop,
+    "--well-depth": t.wellDepth,
     "--bg-hover": t.bgHover,
     "--bg-active": t.bgActive,
     "--fill-soft": t.fillSoft,
@@ -47,7 +63,7 @@ export function themeVars(mode = "dark") {
     "--err-soft": t.errorSoft,
     "--info-soft": t.infoSoft,
 
-    // 科技感光效：背景网格、追光、流光都只认这几个变量
+    // 光效：只在承担语义时出现（主操作、运行中、走带、网格）
     "--glow-brand": t.glowBrand,
     "--glow-alt": t.glowAlt,
     "--grid-line": t.gridLine,
@@ -59,21 +75,32 @@ export function themeVars(mode = "dark") {
     "--vignette": t.vignette,
 
     "--font-family": font.family,
+    "--font-display": font.display,
     "--font-mono": font.mono,
     "--fw-regular": font.weight.regular,
     "--fw-medium": font.weight.medium,
     "--fw-semibold": font.weight.semibold,
+    "--track-label": font.track.label,
+    "--track-numeral": font.track.numeral,
 
     "--sp-xs": space.xs,
     "--sp-sm": space.sm,
     "--sp-md": space.md,
     "--sp-lg": space.lg,
     "--sp-xl": space.xl,
+    "--sp-2xl": space["2xl"],
+
+    // 密度档：行高 / 控制高 / 面板内距 / 列间距一起动，见 tokens.js 的 density
+    "--row-h": d.row,
+    "--ctl-h": d.control,
+    "--pad-panel": d.pad,
+    "--gap-row": d.gap,
 
     "--r-none": radius.none,
     "--r-sm": radius.sm,
     "--r-md": radius.md,
     "--r-lg": radius.lg,
+    "--r-pill": radius.pill,
 
     "--sh-light": shadow.light,
     "--sh-heavy": shadow.heavy,
@@ -103,13 +130,14 @@ export function themeVars(mode = "dark") {
  * 除了写变量，还要把 Electron 窗口底色一起换掉 —— 无边框窗口在缩放、
  * 最大化、还原的瞬间会露出窗口底色，不同步就会闪一下另一种颜色。
  */
-export function applyTokens(mode = "dark") {
-  const { mode: name, vars } = themeVars(mode);
+export function applyTokens(mode = "dark", dens = "compact") {
+  const { mode: name, vars } = themeVars(mode, dens);
   const root = document.documentElement;
   for (const [key, value] of Object.entries(vars)) {
     root.style.setProperty(key, value);
   }
   root.dataset.theme = name;
+  root.dataset.density = density[dens] ? dens : "compact";
   root.style.colorScheme = name;
   try {
     window.desktopAPI?.setBackgroundColor?.(vars["--bg-base"]);
