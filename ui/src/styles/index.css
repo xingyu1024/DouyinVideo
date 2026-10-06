@@ -361,11 +361,17 @@
 :hover > .glow-border,
 :focus-within > .glow-border {
   opacity: var(--gb-hot) !important;
+  /* 转起来也只在这两刻（P7）：面板描边平时停着，见 GlowBorder.vue 的注释。
+     `--gb-play` 由组件声明缺省值 paused，这里只负责在指针/键盘到位时放行。 */
+  --gb-play: running;
 }
 
 /* 常驻动画的预算是"运行前 0 个"（方案 §6.3）：背景层那两张是静态的渐变与网格，
-   其余一律"指针经过才动"。这条口径现在由各组件自己在 scoped 块里守住——
-   `GlowingInput` 的 focus-within 才亮、`ShimmerButton` 把动画停在 paused。
+   其余一律"指针经过 / 出现那一下才动"。这条口径由各组件自己在 scoped 块里守住，
+   守卫【6】按文件逐条验：
+   `GlowingInput` 的 focus-within 才亮、`ShimmerButton` 把动画停在 paused、
+   `GlowBorder` 同样停在 paused（上面那条全局规则放行）、`TextShimmer` 扫一次就停
+   （`animation-iteration-count: 1` + `animationend` 摘掉渐变）。
    旧的 `.sheen` 全局规则与 `SheenSweep` 组件已于 2026-10-06 一并删除。 */
 
 /* ------------------------------------------------------------------ 页面切换淡入 */

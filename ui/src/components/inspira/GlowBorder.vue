@@ -18,6 +18,11 @@
  *
  * 悬浮点亮靠一条全局规则（styles/index.css）：覆盖层恒为宿主的直接子元素，
  * `:hover > .glow-border` 就够了，不必让组件知道宿主叫什么、也不必 JS 监听。
+ *
+ * 3. **平时不转**（P7）：锥形渐变默认停在 `paused`，指针进宿主或键盘聚焦才转。
+ * 按方案 §6.3 的口径，"运行前常驻动画 = 0 个"——面板描边在三页各转一根，
+ * 那是三份白烧的合成帧，而它静止时本来也只是一道很淡的边（idle 0.2），
+ * 转与不转读不出差别；真需要它的时刻恰恰是指针停在面板上那一下。
  */
 import { computed } from "vue";
 
@@ -82,6 +87,10 @@ const cssVars = computed(() => ({
     var(--gb-a)
   );
   animation: gb-spin var(--gb-duration) linear infinite;
+  /* 默认停住。`infinite` 只是"转起来时一直转"，真跑不跑看这条 ——
+     宿主 hover / focus-within 时由 index.css 的全局规则把它改成 running
+     （跨文件规则必须带 !important，SFC scoped 样式是无分层的，见那条注释）。 */
+  animation-play-state: var(--gb-play, paused);
 }
 
 @keyframes gb-spin {

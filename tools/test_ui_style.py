@@ -561,10 +561,12 @@ RELATIVE_HOSTS = (
 # 允许"不靠交互就一直跑"的文件。超出这个集合就多烧一份合成帧 ——
 # 窗口里还开着数据表和内置浏览器，常驻动画的数量是性能预算，不是审美偏好。
 # 背景层不在这里：网格是静态的，收暗是一张渐变，运行前常驻动画必须是 0 个。
+# 名单里这几个都是**声明着 `infinite` 但自己停在 `paused`** 的（主按钮扫光、
+# 面板描边），真跑不跑由上面对应的检查逐条验；`TextShimmer` 自 P7 起改成
+# "扫一次就停"，连 `infinite` 都没有了，所以不在这里。
 AMBIENT_ANIMATION = {
     "components/inspira/BorderBeam.vue",
     "components/inspira/GlowBorder.vue",
-    "components/inspira/TextShimmer.vue",
     "components/inspira/ShimmerButton.vue",  # 声明着 infinite，组件自己停在 paused
     "layouts/AppShell.vue",                  # 更新入口那颗呼吸点
 }
@@ -701,7 +703,7 @@ def guard_effects() -> None:
         if re.search(r"animation\s*:[^;]*\binfinite\b", text):
             ambient.append(path.relative_to(SRC).as_posix())
     extra = sorted(set(ambient) - AMBIENT_ANIMATION)
-    check("无限循环的动画只在预算内那几处（边光 + 标题流光 + 呼吸点，背景层不在内）",
+    check("无限循环的动画只在预算内那几处（边光 + 主按钮扫光 + 更新呼吸点，背景层不在内）",
           not extra, "多出来的：" + ", ".join(extra))
     # 常驻动画的预算由各组件自己在 scoped 块里守住：主按钮的扫光默认 paused、
     # 指针经过才 running。旧的全局 `.sheen` 规则已连着 SheenSweep 组件一起删掉
@@ -710,6 +712,18 @@ def guard_effects() -> None:
     check("扫光默认停住、只在指针经过时跑（否则每个宿主都在白烧帧）",
           "animation-play-state: paused" in shimmer
           and "animation-play-state: running" in shimmer)
+
+    # 面板描边与标题流光同上（P7 收尾）。这三条合起来才是方案 §6.3 那句
+    # "运行前常驻动画 = 0 个"的可执行形态：静态截图验不出来，只能按源码钉。
+    glow = src_text("components/inspira/GlowBorder.vue")
+    check("面板描边平时不转（GlowBorder 停在 paused，由宿主 hover / 聚焦放行）",
+          "animation-play-state: var(--gb-play, paused)" in glow
+          and "--gb-play: running" in entry)
+    text_shimmer = src_text("components/inspira/TextShimmer.vue")
+    check("标题流光只扫一次（扫完摘掉渐变，字回到实色）",
+          not re.search(r"animation\s*:[^;]*\binfinite\b", text_shimmer)
+          and "animationend" in text_shimmer
+          and ".text-shimmer.is-done" in text_shimmer)
     # SFC 的 scoped 样式是**无分层**的独立文件，@layer 里的规则抢不过它，
     # 所以 hover 点亮这种跨文件规则必须带 !important，否则是死代码。
     check("hover 点亮规则带 !important（SFC scoped 样式无分层，抢不过就是死代码）",

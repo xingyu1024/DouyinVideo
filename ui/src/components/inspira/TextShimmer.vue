@@ -12,8 +12,13 @@
  * 基色默认吃 var(--text-1)：标题是整屏最亮的一档字，弱化反而把层级做反了
  * （第一版默认 --text-3，截图里"主页清单"比它旁边的说明文字还淡）。
  * 真要弱化一档的场景（状态行）在调用处显式传 base。
+ *
+ * **扫一次就停**（P7）：`infinite` 换成一次，`animationend` 之后摘掉渐变、字回到实色。
+ * 方案 §6.3 的口径是"运行前常驻动画 = 0 个"，而这道流光原先在三页标题上一直扫 ——
+ * 静态截图看不出差别，代价却是三份永不停止的合成帧。改成"进页面扫一道"，读起来
+ * 正好是"这一屏刚到位"，也不再有"标题一直在闪"的观感。
  */
-import { computed } from "vue";
+import { computed, ref } from "vue";
 
 const props = defineProps({
   /** 扫一次的秒数。标题是常驻元素，节奏必须慢，2~3s 会像霓虹灯牌。 */
@@ -29,10 +34,16 @@ const cssVars = computed(() => ({
   "--ts-base": props.base,
   "--ts-highlight": props.highlight,
 }));
+
+/** 扫完了。见 `.is-done` 那条：末帧的高光压在最后一个字上，留着不好看。 */
+const done = ref(false);
 </script>
 
 <template>
-  <span class="text-shimmer" :style="cssVars"><slot /></span>
+  <span
+    class="text-shimmer" :class="{ 'is-done': done }" :style="cssVars"
+    @animationend="done = true"
+  ><slot /></span>
 </template>
 
 <style scoped>
@@ -55,7 +66,18 @@ const cssVars = computed(() => ({
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
-  animation: text-shimmer-sweep var(--ts-duration) linear infinite;
+  animation: text-shimmer-sweep var(--ts-duration) linear 1;
+}
+
+/* 扫完把渐变摘掉，字回到实色。
+   为什么不靠 `animation-fill-mode` 停在末帧：末帧的 `background-position` 是 0%，
+   而图宽 200%、可见区间只到 [0, 0.5]，高光（图内 50%）此刻正好压在最右边那个字上
+   —— 留着等于给标题末尾挂一道永久的高光。也不能再把位置往前推：渐变整块滑出字面时
+   `background-repeat: no-repeat` 没有背景可裁，`color: transparent` 会把字整段吃掉
+   （D97 记的就是这个，最后一个字截断消失）。摘掉渐变是最干净的收法。 */
+.text-shimmer.is-done {
+  background-image: none;
+  color: var(--ts-base);
 }
 
 @keyframes text-shimmer-sweep {

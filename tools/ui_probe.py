@@ -10,6 +10,8 @@
 
 用法：
     python tools/ui_probe.py            # 逐页截图到 docs/images/
+    DY_PROBE_WIN=1080x700 python tools/ui_probe.py
+                                        # 窄窗那一轮：截到 build/probe-narrow/（不进 git）
 """
 
 from __future__ import annotations
@@ -27,6 +29,12 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from tools.netutil import clear_proxy_env  # noqa: E402
+
+# 截图尺寸。**默认那一轮是正式产物**（1440×900 → docs/images，随提交进 git）；
+# 窄窗那一轮（`DY_PROBE_WIN=1080x700`）落到 gitignore 的 build/probe-narrow/ ——
+# 它验的是"最小窗口下有没有元素溢出"，是复核工件不是文档附件，塞 27 张进仓库不值得。
+DEFAULT_WIN: Tuple[int, int] = (1440, 900)
+PROBE_WIN: List[int] = list(DEFAULT_WIN)
 
 # 与 AppShell.vue 的 NAV 对应（四个页面，日志已并入设置的诊断区）
 VIEWS: List[Tuple[str, str]] = [
@@ -208,7 +216,10 @@ def switch(page: Any, key: str, settle: int = 320) -> bool:
     return page.locator(f'[data-page="{key}"]').count() > 0
 
 
-def snapshot(page: Any, path: Path, width: int = 1440, height: int = 900) -> None:
+def snapshot(page: Any, path: Path, width: Optional[int] = None,
+             height: Optional[int] = None) -> None:
+    width = width or PROBE_WIN[0]
+    height = height or PROBE_WIN[1]
     # 尺寸没变就别重设：set_viewport_size 会逼一次重排，把悬停出来的 tooltip 关掉
     # （「失败原因」那张图第一次就是这么拍空的）。
     if tuple(page.evaluate("() => [innerWidth, innerHeight]")) != (width, height):
@@ -361,11 +372,15 @@ def extra_scenes(page: Any, out_dir: Path) -> List[str]:
             row["file_path"] = row.get("file_path") or "video/主页/预览样张.jpg"
             route.fulfill(
                 status=200, content_type="application/json; charset=utf-8",
+                headers={"cache-control": "no-store"},
                 body=json.dumps(body, ensure_ascii=False))
 
         def svg_media(route: Any) -> None:
+            # no-store 不是可选项：这张 SVG 的地址与真记录算出来的 `mediaSrc()` 完全一致，
+            # 一旦进了 Chromium 的启发式缓存，后面每一张图都会照着它画那个红圈
+            # （封面网格那张图第一版就中过招——屏幕上多出一张只有探针见过的"预览样张"）。
             route.fulfill(status=200, content_type="image/svg+xml; charset=utf-8",
-                          body=PREVIEW_SVG)
+                          headers={"cache-control": "no-store"}, body=PREVIEW_SVG)
 
         page.route(RECORDS_API, patch_records)
         page.route(MEDIA_API, svg_media)
@@ -397,6 +412,16 @@ def extra_scenes(page: Any, out_dir: Path) -> List[str]:
             page.wait_for_timeout(380)
         except Exception:  # noqa: BLE001
             pass
+        # 撤桩还不够：这一页的 store 里还压着那行被抹真过的记录（`file_exists=true`、
+        # `media_type=image`），后面封面网格那张图会照着它去要 `/api/media` —— 屏幕上
+        # 于是多出一张只有探针见过的"预览样张"，而真机这里应该是一枚安静的文件夹图标。
+        # 重载一次让 store 从真内核重新取数（"先接线再重载"的同一招，反向用）。
+        try:
+            page.reload(wait_until="domcontentloaded")
+            page.wait_for_selector('[data-page]', timeout=10000)
+            page.wait_for_timeout(1200)
+        except Exception as exc:  # noqa: BLE001
+            print(f"  [注意] 预览那一步的桩没清干净：{exc}")
 
     # 作品记录的封面视图（P4）：切的只是摆法，取数与表格同一份。
     # 默认停在表格，所以这张图不补，网格这一支就永远没人看过；最后一格悬停，
@@ -620,7 +645,21 @@ def main() -> int:
     sys.path.insert(0, str(ROOT))
     from tools.test_ui_e2e import Desktop  # noqa: E402
 
-    out_dir = ROOT / "docs" / "images"
+    # 窄窗那一轮：`DY_PROBE_WIN=WxH`。尺寸改了就把产物挪到 build/ 下 ——
+    # 正式那套（1440×900 到 docs/images）必须来自同一条命令、同一个尺寸，
+    # 否则"哪张图是哪一版"要翻日志才知道。
+    win_env = os.environ.get("DY_PROBE_WIN", "").strip()
+    narrow = False
+    if win_env:
+        match = re.fullmatch(r"(\d{3,4})x(\d{3,4})", win_env)
+        if not match:
+            print(f"DY_PROBE_WIN 要写成 WxH（收到 {win_env!r}）")
+            return 2
+        PROBE_WIN[:] = [int(match.group(1)), int(match.group(2))]
+        narrow = True
+    out_dir = ROOT / "build" / "probe-narrow" if narrow else ROOT / "docs" / "images"
+    print(f"截图尺寸：{PROBE_WIN[0]}×{PROBE_WIN[1]}  →  {out_dir.relative_to(ROOT).as_posix()}")
+
     desktop = Desktop()
     print("启动 Electron…")
     desktop.start()
@@ -647,7 +686,8 @@ def main() -> int:
             print(f"  [OK] {label:<8} ui-{key}.png  {size} bytes")
 
         # 顺手截一张整窗（含标题栏），用来核对窗口外观
-        snapshot(page, out_dir / "ui-preview.png", width=1440, height=900)
+        snapshot(page, out_dir / "ui-preview.png",
+                 width=PROBE_WIN[0], height=PROBE_WIN[1])
 
         print("\n关键交互态：")
         missed = extra_scenes(page, out_dir)
