@@ -14,7 +14,9 @@
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any, List, Optional, Tuple
@@ -43,6 +45,36 @@ IGNORED_CONSOLE = (
     "Electron Security Warning",
     "Download the Vue Devtools",
 )
+
+# 失败行的小红点只能桩出来：开发库这批主播没一个报过错（`last_error` 全 NULL），
+# 所以「失败原因」这一步永远在 30s 超时里被跳过 —— 那颗点从没进过一张图。
+# 形状照 `/api/authors?` 的真响应（`total` 跟着 WHERE 走、人数在 counts.all）。
+def _author(rid, nickname, **kw):
+    base = {
+        "id": rid, "nickname": nickname, "sec_uid": f"S{rid}", "user_id": "",
+        "homepage_url": f"https://www.douyin.com/user/MS4wLjABAAAA{rid}",
+        "total_works": 100, "video_count": 100, "image_count": 0,
+        "downloaded_count": 100, "last_collect_at": "2026-10-06 12:00:00",
+        "enabled": 1, "last_error": None, "remark": "", "save_dir": "",
+        "folder_name": nickname, "avatar_url": "", "dir": f"video/主页/{nickname}",
+    }
+    base.update(kw)
+    return base
+
+
+ERR_ROWS = [
+    _author(901, "请你吃西瓜", total_works=22, video_count=21, downloaded_count=22,
+            last_error="主页翻页时浏览器被风控拦下：等待 30s 后重试仍失败"),
+    _author(902, "土豆（重生版）", total_works=82, video_count=40, image_count=40,
+            downloaded_count=40, enabled=0),
+]
+AUTHORS_API = re.compile(r"/api/authors\?")
+AUTHORS_ERR_BODY = json.dumps({
+    "rows": ERR_ROWS, "count": len(ERR_ROWS), "total": len(ERR_ROWS),
+    "page": 1, "pages": 1, "page_size": 20, "status": "all",
+    "keyword": "", "sort": "default",
+    "counts": {"all": 2, "complete": 0, "incomplete": 2, "failed": 1, "disabled": 1},
+}, ensure_ascii=False)
 
 
 def attach(cdp_port: int, api_base: str):
@@ -92,8 +124,11 @@ def switch(page: Any, key: str, settle: int = 320) -> bool:
 
 
 def snapshot(page: Any, path: Path, width: int = 1440, height: int = 900) -> None:
-    page.set_viewport_size({"width": width, "height": height})
-    page.wait_for_timeout(320)
+    # 尺寸没变就别重设：set_viewport_size 会逼一次重排，把悬停出来的 tooltip 关掉
+    # （「失败原因」那张图第一次就是这么拍空的）。
+    if tuple(page.evaluate("() => [innerWidth, innerHeight]")) != (width, height):
+        page.set_viewport_size({"width": width, "height": height})
+        page.wait_for_timeout(320)
     path.parent.mkdir(parents=True, exist_ok=True)
     page.screenshot(path=str(path))
 
@@ -134,18 +169,37 @@ def extra_scenes(page: Any, out_dir: Path) -> List[str]:
     if not scene(page, out_dir, "authors-rows", "清单行", authors_with_rows):
         missed.append("authors-rows")
 
-    # 筛选到「失败」：这是唯一会出现小红点 + 悬停原因的态
+    # 筛选到「失败」：真库里这一档通常是空的，看到的正是"这一档没有"那句空态
     def authors_failed() -> None:
         page.locator('[data-filter="failed"]').first.click()
         page.wait_for_timeout(520)
 
-    if scene(page, out_dir, "authors-failed", "失败筛选", authors_failed):
-        scene(page, out_dir, "authors-tip", "失败原因", lambda: (
-            page.locator('[data-test="err-dot"]').first.hover(),
-            page.wait_for_timeout(760),
-        ))
+    scene(page, out_dir, "authors-failed", "失败筛选", authors_failed)
+
+    # 失败行编号前那颗小红点 + 悬停出来的原因全文：桩一行带 last_error 的数据演。
+    # 桩上先点「全部」再截图 —— 上一档已经是「失败」时 setStatus 会直接 return，
+    # 不发请求，桩就永远套不到真页面上（这一步原来因此一直超时）。
+    def authors_tip() -> None:
+        page.route(AUTHORS_API, lambda route: route.fulfill(
+            status=200, content_type="application/json", body=AUTHORS_ERR_BODY))
+        try:
+            page.locator('[data-filter="all"]').first.click()
+            page.wait_for_timeout(620)
+            page.locator('[data-test="err-dot"]').first.hover()
+            page.wait_for_timeout(760)
+        finally:
+            page.unroute(AUTHORS_API)
+
+    scene(page, out_dir, "authors-tip", "失败原因", authors_tip)
+
+    # 桩撤了之后要真发一次请求把表刷回来，否则后面几张图还站在桩上
+    try:
+        page.locator('[data-filter="incomplete"]').first.click()
+        page.wait_for_timeout(420)
         page.locator('[data-filter="all"]').first.click()
         page.wait_for_timeout(420)
+    except Exception as exc:  # noqa: BLE001
+        print(f"  [注意] 没清掉失败原因那一步的桩：{exc}")
 
     # 修改对话框：只允许三个字段，且必须盖住原生浏览器视图（靠遮罩计数而不是 z-index）
     def edit_dialog() -> None:

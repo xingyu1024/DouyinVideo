@@ -289,7 +289,10 @@ function renderIndex(row) {
     );
   }
   children.push(h("span", { class: "num t-aux t-dim", "data-test": "row-id" }, String(row.id)));
-  return h("div", { class: "flex items-center gap-2" }, children);
+  // gap-1 + 不换行：编号前那颗小红点会吃掉 6px，用 gap-2 时三位数就被挤成两行
+  // （开发库编号都是一两位，只有桩出失败行才暴露 —— 见 tools/ui_probe.py 的
+  // 「失败原因」那一步）。
+  return h("div", { class: "flex items-center gap-1 whitespace-nowrap" }, children);
 }
 
 /** 链接列：去掉 https://www. 前缀，一眼看出是抖音链接。 */
