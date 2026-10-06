@@ -113,7 +113,7 @@ Bahnschrift 是 Windows 10+ 自带的 DIN 血统可变字体 —— 零网络、
 
 | 层 | 组件 | 表什么 | 触发 | 落在哪 |
 |---|---|---|---|---|
-| 背景层 | `ParticlesBackground` | 留白不再是一片死平 | **常驻**（P12 起；全站唯一会自己跑帧的装饰，必须自证停得住） | `AppBackground.vue`（五页共用） |
+| 背景层 | `ParticlesBackground` | 留白不再是一片死平 | **常驻**（P12 起；全站唯一会自己跑帧的装饰 —— 必须自证**停得住也跑得省**：不可见就停 / 减动效只画一帧 / 密度·分辨率·帧率三处封顶） | `AppBackground.vue`（五页共用） |
 | 面板层 | `GlowBorder` | 这块面板可用 | 指针进 / 键盘聚焦 | 清单表卡、记录表卡、设置面板 |
 | 元素层 | `BorderBeam` | 这台机器正在干活 | `task.running` | 走带条 |
 | | `TextShimmer` | 这一屏刚到位 | 进页面扫一道 | 四页 h1 |
@@ -130,9 +130,12 @@ Bahnschrift 是 Windows 10+ 自带的 DIN 血统可变字体 —— 零网络、
 **P12 起背景层那张粒子场是唯一一处显式豁免**（"留白不许是一片死平"这条需求的直接代价，
 口径见 §5 表格背景层那行）。落地方式各不相同，守卫【6】逐条验：
 
-- 背景层那张粒子场是**唯一会自己跑帧**的装饰，所以它必须自证停得住：`visibilitychange`
-  停、减动效只画一帧静帧、粒子数按面积封顶。它是 rAF 不是 CSS `infinite`，`AMBIENT_ANIMATION`
-  那张表扫不到它，守卫另有一条**源码级**断言单钉这三件事。同层的 `--vignette` 收暗仍是静态的；
+- 背景层那张粒子场是**唯一会自己跑帧**的装饰，所以它必须自证停得住、也跑得省：`visibilitychange`
+  停、减动效只画一帧静帧、粒子数按面积封顶，**再加 P13 的两条 —— 内部绘制分辨率封顶
+  （`MAX_PIXELS`：4K + HiDPI 下不再每帧清上千万设备像素，超了按面积等比缩再交给 CSS 拉伸）
+  与帧率 30fps（`FRAME_GAP`：用时间步长补偿漂移，肉眼无差）**。它是 rAF 不是 CSS `infinite`，
+  `AMBIENT_ANIMATION` 那张表扫不到它，守卫另有一条**源码级**断言单钉这几件事。
+  同层的 `--vignette` 收暗仍是静态的；
 - `GlowBorder` 声明着 `infinite` 但默认 `animation-play-state: paused`，由 index.css 那条
   `:hover / :focus-within > .glow-border` 放行；
 - `ShimmerButton` 的扫光同样默认 `paused`，hover / focus-visible 才 `running`；
