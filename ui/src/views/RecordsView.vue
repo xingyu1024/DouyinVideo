@@ -18,7 +18,7 @@
  *     网格能直接看出它拍的是什么。默认仍是表格（老用户的手感不动）。
  */
 import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { NButton, NDataTable, NSelect, NTabPane, NTabs, NTag, NTooltip } from "naive-ui";
+import { NButton, NDataTable, NSelect, NTabPane, NTabs, NTooltip } from "naive-ui";
 import AppIcon from "../components/AppIcon.vue";
 import MediaGrid from "../components/MediaGrid.vue";
 import MediaPreview from "../components/MediaPreview.vue";
@@ -76,19 +76,38 @@ const TYPE_LABELS = {
 const TRIGGER_LABELS = { manual: "界面", cli: "命令行" };
 
 const STATUS_META = {
-  running: { label: "进行中", tone: "info" },
-  completed: { label: "已完成", tone: "success" },
-  cancelled: { label: "已取消", tone: "warning" },
-  failed: { label: "失败", tone: "error" },
-  success: { label: "成功", tone: "success" },
-  skipped: { label: "已跳过", tone: "default" },
-  partial: { label: "部分成功", tone: "warning" },
+  running: { label: "进行中" },
+  completed: { label: "已完成" },
+  cancelled: { label: "已取消" },
+  failed: { label: "失败" },
+  success: { label: "成功" },
+  skipped: { label: "已跳过" },
+  partial: { label: "部分成功" },
 };
 
-function statusTag(row) {
-  const meta = STATUS_META[row.status] || { label: row.status || "—", tone: "default" };
-  return h(NTag, { size: "small", bordered: true, type: meta.tone },
-           { default: () => meta.label });
+/**
+ * 状态 → 语义档。与任务流水那颗点是同一套（`runTone` 也走这四个 + idle）：
+ * 全站只有一种"状态靠颜色说"的语言，界面才不会一处一色。
+ */
+const STATUS_TONE = {
+  running: "live", completed: "ok", success: "ok",
+  failed: "err", partial: "warn", cancelled: "warn", skipped: "idle",
+};
+
+/**
+ * 状态格：一颗点 + 一个词。
+ *
+ * 原来是 Naive 的圆角 Tag —— 一列十行看下来是十个彩色胶囊，整张表的重量
+ * 全压在这一列上；而这台机器上"点"才是通用的状态语言（顶栏流水线的节点、
+ * 任务流水、走带条都是点）。点承担颜色、词承担说清，两件事各归各位。
+ * 样式在文件末尾的无分层块里（单元格由 n-data-table 渲染，scoped 选不中）。
+ */
+function statusCell(row) {
+  const meta = STATUS_META[row.status] || { label: row.status || "—" };
+  return h("span", { class: "st", "data-tone": STATUS_TONE[row.status] || "idle" }, [
+    h("i", { class: "st-dot" }),
+    h("span", { class: "st-text" }, meta.label),
+  ]);
 }
 
 /** 行内图标按钮 + tooltip。testId 给端到端测试定位（不许按文案找元素）。 */
@@ -345,9 +364,15 @@ function measureTableMax() {
   const paneStyle = getComputedStyle(card.parentElement || page);
   const gap = parseFloat(paneStyle.rowGap) || 0;
   const footH = footEl.value ? footEl.value.getBoundingClientRect().height : 0;
-  const cardOuter =
+  /* 卡片这一版是**铺满**的（`flex: 1 1 auto`），高度就是页面剩下的空间 ——
+     直接读卡片自己的盒子，比"页面高减去上面那一串"稳：串算里任何一项变了
+     （页头换行、控制带折行、说明长了一行）都要等一次 ResizeObserver 才追上，
+     而卡片盒子永远是当下的真值。取两者较小值，串算留着当上限。 */
+  const cardOuter = Math.min(
+    cardRect.height,
     pageRect.height - (parseFloat(pageStyle.paddingBottom) || 0) - gap - footH -
-    (cardRect.top - pageRect.top);
+      (cardRect.top - pageRect.top)
+  );
   const cardStyle = getComputedStyle(card);
   const inner =
     cardOuter -
@@ -357,7 +382,13 @@ function measureTableMax() {
     (parseFloat(cardStyle.borderBottomWidth) || 0);
   const head = card.querySelector("thead");
   const headerH = head ? head.getBoundingClientRect().height : 0;
-  const next = Math.max(160, Math.floor(inner - headerH));
+  let next = Math.max(160, Math.floor(inner - headerH));
+  /* 对齐到整行：不对齐时表格体的下边界会从某一行中间切过去，屏幕上留一条
+     "半行"（2026-10-07 铺满之后才暴露 —— 按内容收的时候卡片高恒等于内容高，
+     量出来必然正好够，一旦改成铺满就会差几十像素）。 */
+  const rowEl = card.querySelector("tbody tr");
+  const rowH = rowEl ? rowEl.getBoundingClientRect().height : 0;
+  if (rowH > 1) next = Math.round(Math.floor(next / rowH) * rowH);
   if (Math.abs(next - tableMax.value) > 2) tableMax.value = next;
 }
 
@@ -370,62 +401,105 @@ function watchLayout() {
   nextTick(measureTableMax);
 }
 
+/* 数据这一路也要盯一次：ResizeObserver 管的是"盒子变了"，管不到"内容变了但盒子
+   没变"那一档 —— 翻页时行数一样多、卡片高度一寸没动，可表格体上限该重算了。 */
+watch(() => data.records.rows, () => nextTick(measureTableMax));
+
+/* 卡片是 `v-if` 挂的：进页面时默认停在「任务历史」，这块卡片那一帧还没进 DOM，
+   `watchLayout` 那次接线就落空了（`el.value` 是 null，直接跳过）。所以 ref 一有值
+   就重新接一遍；标签一变也接一遍（naive 的 pane 用显示/隐藏切换，元素还在、
+   盒子从 0 变正，而观察器不一定会报这一下）。
+   不补这一步的症状很具体：表格体上限永远停在初值 320，屏幕上留一条切一半的行
+   （2026-10-07 用户截图之外自查发现的）。 */
+watch(cardEl, (el) => {
+  if (el) nextTick(watchLayout);
+});
+watch(tab, () => nextTick(watchLayout));
+
 /* 封面视图的懒挂载、缺文件三态、点击分流都不在这儿了 ——
    整块搬进 components/MediaGrid.vue，与「媒体库」页共用一份。
    那边自己管观察器与占位符，这边只把 rows 递进去、接住 open 事件。 */
 
 /* 列宽合计要容得下默认窗口（1320×880 的可视区约 1060）：一超，右侧固定列就会
-   盖住「下载时间」的尾巴，鼠标悬浮时那列文字还会从半透明的固定列底下透出来。
-   宽度按实测内容定：时间列 134、分辨率 64、大小 43、主播 70，余量给标题换行。 */
+   盖住邻居的尾巴，鼠标悬浮时那列文字还会从半透明的固定列底下透出来。
+   这一版把「大小 + 分辨率」并成一列规格、两列时间各收窄 42px —— 合计 962，
+   比上一版还少 70，多出来的全给标题列（`minWidth` 那格会自己吃掉剩余宽度）。 */
 
 /**
- * 「有就写、没有就是一条破折号」的格子（分辨率 / 发布时间 / 下载时间）。
- * 占位统一压到最暗一档：以前它跟真值同一档灰，一整列「—」比旁边真有的内容还亮，
- * 十行看下来满屏都是破折号（2026-10-04 记录页截图）。
+ * 时间列：`2026-10-04 22:21:31` → `10-04 22:21`。
+ *
+ * 年份与秒在这张表里没有用：同一屏里年份一定相同、秒永远读不到，而它们
+ * 把两列各撑到 160px —— 那是从标题手里抢来的宽度（用户 2026-10-07 的原话：
+ * 「标题可以不用显示全，放在上面有 tooltip 就行」，反过来也成立：
+ * 时间不该占掉标题的地方）。完整值留在原生 title 里，问的时候它一定在。
  */
-function renderFaint(value) {
-  const text = String(value ?? "").trim();
+function stampCell(value) {
+  const text = String(value || "").trim();
+  if (!text) return h("span", { class: "num t-aux t-dim" }, "—");
   return h(
     "span",
-    { class: text ? "mono t-aux t-mute" : "mono t-aux t-dim" },
-    text || "—"
+    { class: "num t-aux t-mute stamp", title: text },
+    text.length >= 16 ? text.slice(5, 16) : text
   );
 }
 
+/**
+ * 规格格：`2160×3840 · 1.4 MB`。
+ *
+ * 分辨率与体积回答的是同一个问题（这个文件多大多清楚），拆成两列等于问两遍，
+ * 还各占 80~96px。合成一格之后只剩一个右对齐的读数，扫起来是一列数字。
+ * 缺分辨率的照样把体积写出来 —— 不整格消失（那会让整行看起来断了一截）。
+ */
+function specCell(row) {
+  const size = fmt.fmtBytes(row.file_size);
+  const res = row.width && row.height ? `${row.width}×${row.height}` : "";
+  if (!res) return h("span", { class: "num t-aux t-dim", title: size }, size);
+  return h("span", { class: "spec" }, [
+    h("span", { class: "num t-aux t-mute", title: "分辨率" }, res),
+    h("span", { class: "spec-sep" }, "·"),
+    h("span", { class: "num t-aux t-mute", title: "文件体积" }, size),
+  ]);
+}
+
+/**
+ * 行状态：给整行挂一个 `tone-*`，由它给首个单元格画一道 2px 的脊。
+ *
+ * 状态列在右起第六格，十行扫下来眼睛要横着走一遍；脊把同一件事写在行的入口，
+ * 竖着扫一眼就知道这一批里有几条红的。与顶栏流水线、任务流水是同一套颜色。
+ */
+function rowProps(row) {
+  return { class: `rec-row tone-${STATUS_TONE[row.status] || "idle"}` };
+}
+
 const recordColumns = [
-  { title: "标题", key: "title", minWidth: 180, ellipsis: { tooltip: true } },
   {
-    title: "主播", key: "author_name", width: 112,
+    title: "标题", key: "title", minWidth: 200,
+    ellipsis: { tooltip: true },
+    render: (row) => h("span", { class: "cell-title" }, row.title || "（无标题）"),
+  },
+  {
+    title: "主播", key: "author_name", width: 108,
     ellipsis: { tooltip: true },
     // 按一次任务筛完常常只剩一位主播，十行同名是常态；它再跟标题一样亮，
-    // 整张表就成了同一句话重复十遍。降到编号/时间那档次级字号（12px + --text-2）：
-    // 信息还在，只是不再跟标题抢。ellipsis 仍是对象形式，naive 会把这段渲染
-    // 包进它自己的 Ellipsis 组件，截断与 tooltip 都不受影响。
+    // 整张表就成了同一句话重复十遍。降到次级字号与色（理由见 2026-10-04 那版）。
     render: (row) => h("span", { class: "t-aux t-mute" }, row.author_name || "—"),
   },
   {
-    title: "类型", key: "media_type", width: 64,
-    render: (row) => mediaLabel(row, "—"),
+    title: "类型", key: "media_type", width: 58,
+    render: (row) => h("span", { class: "t-aux t-mute" }, mediaLabel(row, "—")),
   },
-  { title: "状态", key: "status", width: 76, render: statusTag },
+  { title: "状态", key: "status", width: 92, render: statusCell },
+  { title: "规格", key: "spec", width: 172, align: "right", render: specCell },
   {
-    title: "大小", key: "file_size", width: 80, align: "right",
-    render: (row) => h("span", { class: "mono t-aux" }, fmt.fmtBytes(row.file_size)),
-  },
-  {
-    title: "分辨率", key: "width", width: 96, align: "right",
-    render: (row) => renderFaint(row.width && row.height ? `${row.width}×${row.height}` : ""),
+    title: "发布", key: "published_at", width: 118, align: "right",
+    render: (row) => stampCell(row.published_at),
   },
   {
-    title: "发布时间", key: "published_at", width: 160,
-    render: (row) => renderFaint(row.published_at),
+    title: "下载", key: "downloaded_at", width: 118, align: "right",
+    render: (row) => stampCell(row.downloaded_at),
   },
   {
-    title: "下载时间", key: "downloaded_at", width: 160,
-    render: (row) => renderFaint(row.downloaded_at),
-  },
-  {
-    title: "操作", key: "actions", width: 104, align: "right", fixed: "right",
+    title: "操作", key: "actions", width: 96, align: "right", fixed: "right",
     render: (row) => rowOps(
       iconButton("image", "预览", () => openPreview(row), "record-preview", !canPreview(row)),
       iconButton("openFolder", "打开文件所在位置", () => openPath(row.file_path),
@@ -473,6 +547,15 @@ const recordsTabLabel = computed(() =>
   anyFilter.value ? `作品记录（筛出 ${data.records.count}）` : `作品记录（${data.records.count}）`
 );
 
+/**
+ * 本页体积。页头那条读数要回答的是"眼下这一屏搬了多少东西"，不是"库里一共多少"
+ * —— 后者得再开一个聚合查询，而记录页每翻一次页就要重取一次，不值当。
+ * 十行相加是这个页面已经拿到的数据，不额外发请求。
+ */
+const pageBytes = computed(() =>
+  data.records.rows.reduce((sum, row) => sum + (Number(row.file_size) || 0), 0)
+);
+
 onMounted(() => {
   refreshRuns({ page: 1 });
   refreshRecords({ page: 1 });
@@ -490,21 +573,37 @@ onBeforeUnmount(() => {
 <template>
   <div class="page" ref="pageEl" data-page="records">
     <div class="head" ref="headEl">
-      <div class="flex items-baseline gap-3">
+      <div class="head-id">
         <h1 class="t-h2"><TextShimmer>下载记录</TextShimmer></h1>
-        <span class="t-aux t-dim">
-          <NumberTicker :value="data.runs.count" /> 次任务 ·
-          <template v-if="anyFilter">筛出</template>
-          <NumberTicker :value="data.records.count" /> 条作品
-        </span>
+        <p class="head-sub">每次任务的去向，每个作品的落点。</p>
       </div>
 
-      <div class="head-ops">
+      <!-- 读数条：这台机器的三个数。原来是"4 次任务 · 68 条作品"一句灰字，
+           跟标题挤在一行、谁都没把话说清；现在是三个"数字在上、标签在下"的
+           仪表位，走 display 字体（数字有专门的字，见 DESIGN.md §4）。 -->
+      <div class="head-meta">
+        <div class="readout" data-test="records-readout">
+          <span class="rv">
+            <b class="rv-num num"><NumberTicker :value="data.runs.count" /></b>
+            <i>任务</i>
+          </span>
+          <span class="rv">
+            <b class="rv-num num"><NumberTicker :value="data.records.count" /></b>
+            <i>{{ anyFilter ? "筛出" : "作品" }}</i>
+          </span>
+          <span class="rv">
+            <b class="rv-num num">{{ fmt.fmtBytes(pageBytes) }}</b>
+            <i>本页</i>
+          </span>
+        </div>
+
         <n-select
-          :value="data.records.page_size" size="small" style="width: 120px"
+          :value="data.records.page_size" size="small" style="width: 116px"
           :options="PAGE_SIZES" data-test="page-size" @update:value="onPageSize"
         />
-        <n-button quaternary size="small" circle @click="reloadAll">
+        <n-button
+          quaternary size="small" circle data-test="records-reload" @click="reloadAll"
+        >
           <template #icon><AppIcon name="refresh" :size="15" /></template>
         </n-button>
       </div>
@@ -641,22 +740,11 @@ onBeforeUnmount(() => {
 
       <!-- ============ 作品记录：表格 / 封面 ============ -->
       <n-tab-pane name="records" :tab="recordsTabLabel">
-        <div class="record-ops" ref="opsEl">
-          <div v-if="filtered" class="filter-bar" data-test="run-filter">
-            <AppIcon name="filter" :size="14" />
-            <span class="clip">只看任务 #{{ data.records.run_id }} 下的作品</span>
-            <n-button quaternary size="tiny" @click="clearRunFilter">显示全部</n-button>
-          </div>
-          <div v-if="authorFiltered" class="filter-bar" data-test="author-filter">
-            <AppIcon name="filter" :size="14" />
-            <span class="clip">
-              只看「{{ data.records.author_name || data.records.author_uid }}」
-            </span>
-            <n-button quaternary size="tiny" @click="clearAuthorFilter">清掉</n-button>
-          </div>
-          <span v-if="!anyFilter"></span>
-
-          <div class="ops-right">
+        <!-- 控制带：左边"看什么"（视图 + 生效中的筛选），右边"怎么排"（主播、排序）。
+             上一条版式把两件控件都堆在右边、左边空着一大片（用户截图上最刺眼的一处），
+             于是这一行看上去像"工具栏忘了做完"。 -->
+        <div class="control" ref="opsEl">
+          <div class="control-left">
             <div class="seg" data-test="record-views">
               <button
                 v-for="item in VIEWS" :key="item.value"
@@ -671,14 +759,40 @@ onBeforeUnmount(() => {
                 {{ item.label }}
               </button>
             </div>
+
+            <!-- 筛选芯片：生效中的条件就贴在视图切换旁边，点一下那个叉就撤销。
+                 原来是一块带边框的提示条，读起来像"出错了"。 -->
+            <div v-if="filtered" class="chip" data-test="run-filter">
+              <AppIcon name="filter" :size="12" />
+              <span class="clip">任务 #{{ data.records.run_id }}</span>
+              <button
+                type="button" class="chip-x" title="显示全部作品"
+                aria-label="清除任务筛选" @click="clearRunFilter"
+              >✕</button>
+            </div>
+            <div v-if="authorFiltered" class="chip" data-test="author-filter">
+              <AppIcon name="filter" :size="12" />
+              <span class="clip">
+                {{ data.records.author_name || data.records.author_uid }}
+              </span>
+              <button
+                type="button" class="chip-x" title="清除主播筛选"
+                aria-label="清除主播筛选" @click="clearAuthorFilter"
+              >✕</button>
+            </div>
+
+            <span v-if="!anyFilter" class="control-note">全部作品</span>
+          </div>
+
+          <div class="control-right">
             <n-select
               :value="authorValue" size="small" filterable clearable
-              style="width: 176px" :options="authorOptions"
+              style="width: 168px" :options="authorOptions"
               placeholder="按主播筛选" data-test="record-author"
               @update:value="onAuthorFilter"
             />
             <n-select
-              :value="sortValue" size="small" style="width: 152px"
+              :value="sortValue" size="small" style="width: 148px"
               :options="RECORD_SORTS" data-test="record-sort"
               @update:value="onSortChange"
             />
@@ -690,6 +804,7 @@ onBeforeUnmount(() => {
           <n-data-table
             :columns="recordColumns" :data="data.records.rows" :bordered="false"
             :single-line="false" :row-key="(row) => row.id" size="small"
+            :row-props="rowProps"
             :scroll-x="RECORD_TABLE_X" :max-height="tableMax"
             data-test="records-table"
           >
@@ -744,19 +859,26 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="foot" ref="footEl" data-test="records-foot">
-          <n-button
-            v-if="data.records.count" quaternary size="small" @click="askClearRecords"
-            data-test="records-clear"
-          >
-            <template #icon><AppIcon name="delete" :size="14" /></template>
-            清空下载记录
-          </n-button>
-          <span v-else class="t-aux t-dim">{{ RECORDS_EMPTY.title }}</span>
-          <Pager
-            v-if="data.records.pages > 1"
-            :page="data.records.page" :pages="data.records.pages"
-            :count="data.records.count" @change="onRecordsPage"
-          />
+          <div class="foot-left">
+            <n-button
+              v-if="data.records.count" quaternary size="small" @click="askClearRecords"
+              data-test="records-clear"
+            >
+              <template #icon><AppIcon name="delete" :size="14" /></template>
+              清空下载记录
+            </n-button>
+            <span v-else class="t-aux t-dim">{{ RECORDS_EMPTY.title }}</span>
+          </div>
+          <div class="foot-right">
+            <span v-if="data.records.rows.length" class="foot-note num">
+              本页 {{ data.records.rows.length }} 条 · {{ fmt.fmtBytes(pageBytes) }}
+            </span>
+            <Pager
+              v-if="data.records.pages > 1"
+              :page="data.records.page" :pages="data.records.pages"
+              :count="data.records.count" @change="onRecordsPage"
+            />
+          </div>
         </div>
       </n-tab-pane>
     </n-tabs>
@@ -784,15 +906,63 @@ onBeforeUnmount(() => {
 .head {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-end;
   justify-content: space-between;
   gap: var(--sp-md);
   flex: none;
 }
-.head-ops {
+.head-id {
   display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.head-sub {
+  margin: 0;
+  color: var(--text-3);
+  font-size: var(--fs-aux);
+  line-height: var(--lh-aux);
+}
+.head-meta {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--sp-sm);
+  gap: var(--sp-md);
+  flex: none;
+}
+/* 读数条：三个"数字在上、标签在下"的仪表位。
+   底色用井（比面板暗一档 + 井口内阴影）—— 它是"读"的东西，不是可点的控件，
+   井的读法正好说这件事；三个位之间一道发丝线，读起来是仪表盘上的一排窗口。 */
+.readout {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px var(--sp-md);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--bg-well);
+  box-shadow: inset 0 2px 6px var(--well-depth);
+}
+.rv {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+}
+.rv + .rv {
+  margin-left: var(--sp-md);
+  padding-left: var(--sp-md);
+  border-left: 1px solid var(--line);
+}
+.rv-num {
+  font-size: var(--fs-h3);
+  line-height: var(--lh-h3);
+  font-weight: var(--fw-medium);
+  color: var(--text-1);
+}
+.rv i {
+  font-style: normal;
+  font-size: var(--fs-note);
+  line-height: var(--lh-note);
+  color: var(--text-3);
 }
 /* tabs 必须能收缩：flex-1 + min-h-0 让它填满剩余空间，
    内部的表格/网格才会自己滚 */
@@ -814,33 +984,76 @@ onBeforeUnmount(() => {
   min-height: 0;
   gap: var(--sp-sm);
 }
-/* 作品记录页的控件行：左边是筛选条，右边是视图切换 + 两个下拉 */
-.record-ops {
+/* 控制带：左边"看什么"（视图切换 + 生效中的筛选），右边"怎么排"（主播、排序）。
+   不包成卡片 —— 一行控件外面再套一个盒子，整页就成了"盒子套盒子"；一道
+   下沿发丝线把它跟表格分开就够了。 */
+.control {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-sm);
   flex: none;
+  padding-bottom: var(--sp-sm);
+  border-bottom: 1px solid var(--line);
 }
-.ops-right {
+.control-left {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-sm);
+  min-width: 0;
+}
+.control-right {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-sm);
   margin-left: auto;
 }
-.filter-bar {
-  display: flex;
-  flex-wrap: wrap;
+.control-note {
+  color: var(--text-3);
+  font-size: var(--fs-aux);
+  line-height: var(--lh-aux);
+}
+/* 筛选芯片：生效中的条件贴在视图切换旁边，点尾巴那个叉就撤销。
+   高度与段控件对齐，读起来是同一排里的东西（原来是带边框的提示条，
+   位置在整行最左边、样式像个警告）。 */
+.chip {
+  display: inline-flex;
   align-items: center;
-  gap: var(--sp-sm);
-  padding: 6px 10px;
+  gap: 6px;
+  max-width: 240px;
+  height: calc(var(--ctl-h) - 2px);
+  padding: 0 4px 0 9px;
   border: 1px solid var(--brand);
   border-radius: var(--r-sm);
   background: var(--brand-soft);
-  color: var(--text-1);
+  color: var(--brand-text);
   font-size: var(--fs-aux);
+  line-height: var(--lh-aux);
+}
+.chip-x {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
   flex: none;
-  max-width: 320px;
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: inherit;
+  font-family: var(--font-family);
+  font-size: var(--fs-note);
+  line-height: 1;
+  cursor: pointer;
+  transition: background var(--mo-fast) var(--ease);
+}
+.chip-x:hover {
+  background: var(--bg-hover);
+}
+.chip-x:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 1px;
 }
 
 /* ------------------------------------------------------------------ 任务历史
@@ -866,9 +1079,10 @@ onBeforeUnmount(() => {
 }
 .tl-card {
   position: relative;
-  flex: 0 1 auto;
-  /* 四条任务不配拥有一个通高的空盒（清单页同一条口径：卡片按内容收）。
-     窗口一矮时它收缩、自己在里面滚；极矮才由整页滚动兜底。 */
+  /* 铺满（与「作品记录」那张表同一条口径，2026-10-07 统一）：按内容收的时候，
+     四条任务上面、下面各留一大片页底色，整页读起来像没画完。铺满之后这一栏的
+     边界从标签行一直交代到表尾，多出来的是流水自己的滚动区（在里面滚，不动整页）。 */
+  flex: 1 1 auto;
   min-height: 160px;
   padding: var(--sp-sm) var(--sp-md);
   border: 1px solid var(--line);
@@ -1022,13 +1236,15 @@ onBeforeUnmount(() => {
 }
 
 /* ------------------------------------------------------------------ 作品记录
-   卡片按内容收（表格）/ 吃满剩余高度（封面）：
-   · 表格里 10 行放不满一屏时，让卡片收缩、把空处留给页底，比撑成一个通高空盒好读；
-   · 封面网格反过来 —— 它就是那一排影像，band 空着是"这一批还没下"的意思，
-     所以井底铺满，格子在里面对齐自己的轨道。 */
+   两种视图都吃满剩余高度（表格 / 封面）：
+   · 表格这一版改成**铺满**（2026-10-07 重构）：卡片按内容收的时候，十行数据
+     下面是一整片页底色，而分页被 `margin-top: auto` 推到窗口下沿 —— 中间那段
+     空白既不是内容也不是边距，读起来像页面没加载完。铺满之后表格区域的边界
+     从表头一直交代到分页条，多出来的部分是表格体自己的井底留白。
+   · 封面网格本来就是井底铺满，格子在里面对齐自己的轨道。 */
 .table-card {
   position: relative;
-  flex: 0 1 auto;
+  flex: 1 1 auto;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -1054,7 +1270,7 @@ onBeforeUnmount(() => {
 /* 封面网格自己的样式（.tile-grid / .tile* / .is-missing / .clip2）跟着组件
    一起搬到了 components/MediaGrid.vue —— 两个页面共用一份，谁都不许再抄。 */
 
-/* 表尾：左边是清空，右边是分页，两个动作挨在一起才认得出是一组 */
+/* 表尾：左边是清空，右边是页码与本页读数 */
 .foot {
   display: flex;
   flex-wrap: wrap;
@@ -1063,13 +1279,29 @@ onBeforeUnmount(() => {
   gap: var(--sp-sm);
   padding-top: var(--sp-xs);
   flex: none;
-  /* 卡片按内容收（见 .table-card 的说明），收下去之后表尾与分页始终贴着窗口下沿：
-     这一段空白是它们的。清单页一直是这么写的，记录页漏了 —— 表现是大屏下表格下面
-     空出一大片、分页却紧贴着表格（2026-10-07 用户「全屏后太丑」一并收拾时对齐）。 */
+  /* 卡片铺满之后这条多数时候用不上，留着是防"一条记录都没有"那一档：
+     空态卡片收下去时，表尾仍要能贴住下沿（清单页一直是这么写的）。 */
   margin-top: auto;
 }
+.foot-left,
+.foot-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-md);
+}
+.foot-note {
+  color: var(--text-3);
+  font-size: var(--fs-note);
+  line-height: var(--lh-note);
+}
+/* 分页的数字换成 display 字体：与表头、读数条同一套字，翻页时字宽不跳 */
+.foot :deep(.n-pagination-item) {
+  font-family: var(--font-display);
+  font-variant-numeric: tabular-nums;
+}
 
-/* 窄窗：头部、控件行、表尾改成上下堆叠，主从列收成一列 */
+/* 窄窗：头部、控制带、表尾改成上下堆叠，主从列收成一列 */
 @media (max-width: 1120px) {
   .split {
     grid-template-columns: minmax(0, 1fr);
@@ -1084,13 +1316,12 @@ onBeforeUnmount(() => {
   }
   .head,
   .foot,
-  .record-ops {
+  .control {
     align-items: flex-start;
     flex-direction: column;
   }
-  .ops-right {
+  .control-right {
     margin-left: 0;
-    flex-wrap: wrap;
   }
 }
 </style>
@@ -1102,6 +1333,72 @@ onBeforeUnmount(() => {
 .res-err { color: var(--err); }
 .res-skip { color: var(--text-3); }
 .res-none { color: var(--text-3); }
+
+/* —— 记录表的"仪表化" ——
+   这一批全部挂在 `.table-card` 前缀下：单元格是 n-data-table 渲染的，组件
+   scoped 样式的 `[data-v-x]` 选不中（同 N23）；而无分层 <style> 是全局注入的，
+   不限定作用域就会漂到清单页与媒体库那两张表上。 */
+
+/* 表头：小字号 + 松开的字距，读起来是刻度标签，不再是又一行正文 */
+.table-card .n-data-table-th {
+  font-size: var(--fs-note);
+  letter-spacing: var(--track-label);
+  color: var(--text-3);
+  font-weight: var(--fw-medium);
+}
+
+/* 行首状态脊：状态在行的入口就说清，竖着扫一眼就知道这一批里几条是红的。
+   走 `box-shadow: inset` 而不是 `border-left` —— 后者会把这一格撑宽 2px，
+   八列加起来正好让右侧固定列盖住邻居的尾巴（那条老毛病见 index.css 末尾）。 */
+.table-card .rec-row > .n-data-table-td:first-child {
+  box-shadow: inset 2px 0 0 transparent;
+}
+.table-card .rec-row.tone-ok > .n-data-table-td:first-child { box-shadow: inset 2px 0 0 var(--ok); }
+.table-card .rec-row.tone-err > .n-data-table-td:first-child { box-shadow: inset 2px 0 0 var(--err); }
+.table-card .rec-row.tone-warn > .n-data-table-td:first-child { box-shadow: inset 2px 0 0 var(--warn); }
+.table-card .rec-row.tone-live > .n-data-table-td:first-child { box-shadow: inset 2px 0 0 var(--alt); }
+.table-card .rec-row.tone-idle > .n-data-table-td:first-child { box-shadow: inset 2px 0 0 var(--fill-soft); }
+
+/* 状态格：一颗点 + 一个词。点承担颜色（与顶栏流水线、任务流水同一套），
+   词承担说清 —— 全站只有一种"状态靠颜色说"的语言。 */
+.st {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.st-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: var(--r-pill);
+  background: var(--text-3);
+}
+.st[data-tone="ok"] .st-dot { background: var(--ok); }
+.st[data-tone="err"] .st-dot { background: var(--err); }
+.st[data-tone="warn"] .st-dot { background: var(--warn); }
+.st[data-tone="live"] .st-dot { background: var(--alt); }
+.st[data-tone="idle"] .st-dot { background: var(--fill-soft); }
+.st-text {
+  color: var(--text-2);
+  font-size: var(--fs-aux);
+  line-height: var(--lh-aux);
+}
+
+/* 规格格：一个右对齐的读数（分辨率 · 体积） */
+.spec {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.spec-sep {
+  color: var(--text-3);
+}
+.stamp {
+  letter-spacing: 0;
+}
+.cell-title {
+  color: var(--text-1);
+}
 
 /* —— 空状态 ——
    规则搬进了 styles/index.css 的 @layer components：清单页、记录页、媒体库

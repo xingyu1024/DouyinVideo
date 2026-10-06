@@ -624,8 +624,8 @@ def _check_records(page, switch):
         "els => els.map(e => e.innerText.trim())",
     )
     # 两个时间各一列：作品什么时候发的、什么时候下的，是两件不同的事
-    check("作品记录把「发布时间」与「下载时间」分成两列",
-          "发布时间" in record_heads and "下载时间" in record_heads,
+    check("作品记录把「发布」与「下载」两个时间分成两列",
+          "发布" in record_heads and "下载" in record_heads,
           str(record_heads))
     # 行内删除按钮：每行操作列都有（有数据才查得到行）
     row_delete = page.locator('[data-test="record-delete"]').count()

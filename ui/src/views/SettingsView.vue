@@ -94,6 +94,32 @@ const heading = computed(() => {
   }[active.value] || "";
 });
 
+/**
+ * 分区副标题：一句人话，说这个分区管什么。
+ *
+ * 与 `groupIcon` 同一套匹配法（后端给的分组名只保证"是中文"，不保证是哪个词），
+ * 匹配不上就不写 —— 副标题是多给一句，缺了不影响任何事。
+ */
+const GROUP_SUBS = [
+  ["内容", "决定哪些作品会落进库里"],
+  ["采集", "决定怎么滚、滚多久"],
+  ["网络", "端口、并发与调试开关"],
+  ["路径", "文件落到哪个盘、哪个目录"],
+  ["日志", "留多详细、留多久"],
+];
+
+const panelSub = computed(() => {
+  if (activeGroup.value) {
+    const hit = GROUP_SUBS.find(([key]) => activeGroup.value.name.includes(key));
+    return hit ? hit[1] : "";
+  }
+  return {
+    naming: "下载文件的名字怎么拼",
+    appearance: "主题、密度与动效",
+    diagnostics: "内核版本、路径、备份与日志",
+  }[active.value] || "";
+});
+
 /* —— 外观三档 ——
    这三项都是"点一下整屏就变了"的即时决定，与开关同一类，所以直接复用段控件
    （`.seg`：井底 + 选中那枚抬起来），不给它们输入框和保存按钮。
@@ -167,6 +193,41 @@ const canReset = computed(() => Boolean(activeGroup.value) && groupHasInputs.val
 const hasDirty = computed(() =>
   activeGroup.value ? groupDirty.value.length > 0 : ruleDirty.value.length > 0
 );
+
+/**
+ * 面板下沿那条读数。
+ *
+ * 设置页天生"内容少、面板高"：这一档只排得下几行，底下必然空出一大截。
+ * 这条读数把下沿交代清楚（这个分区眼下是什么状态），让那块空白有个落点 ——
+ * 它是机架上的铭牌，不是装饰：每一项都是这个分区自己算出来的数。
+ * 「改动过」按"与默认值不同"数，一眼能看出这个分区被调过哪几项。
+ */
+const footStats = computed(() => {
+  const group = activeGroup.value;
+  if (group) {
+    const changed = group.items.filter((item) => !sameValue(item.value, item.default)).length;
+    return [
+      { k: "项数", v: group.items.length },
+      { k: "改动过", v: changed },
+      { k: "未保存", v: groupDirty.value.length },
+    ];
+  }
+  if (active.value === "naming") {
+    return [
+      { k: "模板项", v: data.nameRule.items.length },
+      { k: "未保存", v: ruleDirty.value.length },
+    ];
+  }
+  if (active.value === "appearance") {
+    return [
+      { k: "主题", v: session.theme === "dark" ? "深色" : "浅色" },
+      { k: "密度", v: session.density === "compact" ? "紧凑" : "舒适" },
+      { k: "动效", v: motionPref.value === "reduce" ? "减弱" : "完整" },
+    ];
+  }
+  // 「数据与诊断」不给读数条：它自己的面板里已经有一整条运行摘要
+  return [];
+});
 
 function dropGroupDraft(group) {
   for (const item of group.items) delete settingDraft[item.key];
@@ -544,7 +605,10 @@ onUnmounted(() => {
                :class="{ flush: active === 'diagnostics' }">
         <GlowBorder :duration="18" :width="1" :opacity="0.2" />
         <div class="panel-head">
-          <span class="t-h3">{{ heading }}</span>
+          <div class="panel-id">
+            <span class="t-h3">{{ heading }}</span>
+            <span v-if="panelSub" class="panel-sub">{{ panelSub }}</span>
+          </div>
           <div class="head-ops">
             <span v-if="hasDirty" class="dirty-hint">有未保存的改动</span>
             <n-button
@@ -564,142 +628,168 @@ onUnmounted(() => {
         <!-- 内容区自己滚动：面板高度跟窗口走，标题栏和保存按钮永远可见。
              早年整页滚动，窗口一矮内容就顶出面板边框（用户实际反馈过）。 -->
         <div class="panel-body">
-        <!-- 普通设置分组：Bento。开关占一格，输入项跨满一行 -->
-        <div v-if="activeGroup" class="items">
-          <div
-            v-for="item in activeGroup.items" :key="item.key" class="item"
-            :class="{ wide: item.type !== 'bool' }" :data-key="item.key"
-          >
-            <div class="item-text">
-              <span class="item-label">{{ item.label }}</span>
-              <span class="item-hint">{{ item.hint || item.key }}</span>
-            </div>
-            <div class="item-control">
-              <template v-if="item.type === 'bool'">
-                <span v-if="flashedKey === item.key" class="applied-hint">已生效</span>
-                <n-switch
-                  :value="Boolean(item.value)" size="small"
-                  @update:value="(value) => saveSwitch(item, value)"
+        <!-- 普通设置分组：机架单元。分组头横贯一条，下面是一行行参数 -->
+        <div v-if="activeGroup" class="rack">
+          <div class="rack-head">
+            <AppIcon :name="groupIcon(activeGroup.name)" :size="14" />
+            <span class="rack-line" aria-hidden="true" />
+            <span class="rack-count">
+              {{ activeGroup.items.length }} 项 ·
+              {{ groupHasInputs ? "输入项要点保存" : "改完即时生效" }}
+            </span>
+          </div>
+          <div class="items">
+            <div
+              v-for="item in activeGroup.items" :key="item.key" class="item"
+              :class="{ wide: item.type !== 'bool' }" :data-key="item.key"
+            >
+              <div class="item-text">
+                <span class="item-label">{{ item.label }}</span>
+                <span class="item-hint">{{ item.hint || item.key }}</span>
+              </div>
+              <div class="item-control">
+                <template v-if="item.type === 'bool'">
+                  <span v-if="flashedKey === item.key" class="applied-hint">已生效</span>
+                  <n-switch
+                    :value="Boolean(item.value)" size="small"
+                    @update:value="(value) => saveSwitch(item, value)"
+                  />
+                </template>
+                <n-input-number
+                  v-else-if="item.type === 'integer'"
+                  :value="Number(settingValue(item))" size="small" class="ctl-num"
+                  :min="item.min ?? undefined" :max="item.max ?? undefined"
+                  :show-button="false"
+                  @update:value="(value) => value !== null && stageSetting(item, value)"
                 />
-              </template>
-              <n-input-number
-                v-else-if="item.type === 'integer'"
-                :value="Number(settingValue(item))" size="small" class="ctl-num"
-                :min="item.min ?? undefined" :max="item.max ?? undefined"
-                :show-button="false"
-                @update:value="(value) => value !== null && stageSetting(item, value)"
-              />
-              <div v-else-if="item.key === 'save_dir'" class="dir-row">
+                <div v-else-if="item.key === 'save_dir'" class="dir-row">
+                  <n-input
+                    :value="String(settingValue(item) ?? '')" size="small" class="ctl-text"
+                    :spellcheck="false"
+                    @update:value="(value) => stageSetting(item, value)"
+                  />
+                  <n-button
+                    size="small"
+                    @click="async () => { const p = await pickDirectory(); if (p) stageSetting(item, p); }"
+                  >
+                    选择
+                  </n-button>
+                </div>
                 <n-input
+                  v-else
                   :value="String(settingValue(item) ?? '')" size="small" class="ctl-text"
                   :spellcheck="false"
                   @update:value="(value) => stageSetting(item, value)"
                 />
-                <n-button
-                  size="small"
-                  @click="async () => { const p = await pickDirectory(); if (p) stageSetting(item, p); }"
-                >
-                  选择
-                </n-button>
               </div>
-              <n-input
-                v-else
-                :value="String(settingValue(item) ?? '')" size="small" class="ctl-text"
-                :spellcheck="false"
-                @update:value="(value) => stageSetting(item, value)"
-              />
             </div>
           </div>
         </div>
 
-        <!-- 文件名模板 -->
-        <div v-else-if="active === 'naming'" class="items">
-          <div class="tip-box">
-            模板里可用：<span class="mono">{{ data.nameRule.placeholders.join("  ") }}</span>
+        <!-- 文件名模板：同一个机架单元版式，只是每一行要竖着放（标签 / 输入 / 预览） -->
+        <div v-else-if="active === 'naming'" class="rack">
+          <div class="rack-head">
+            <AppIcon name="docs" :size="14" />
+            <span class="rack-line" aria-hidden="true" />
+            <span class="rack-count">
+              {{ data.nameRule.items.length }} 项 · 输入项要点保存
+            </span>
           </div>
-          <div v-for="item in data.nameRule.items" :key="item.key" class="item column wide">
-            <div class="item-text">
-              <span class="item-label">{{ item.label }}</span>
-              <span class="item-hint">{{ item.hint }}</span>
+          <div class="items">
+            <div class="tip-box">
+              模板里可用：<span class="mono">{{ data.nameRule.placeholders.join("  ") }}</span>
             </div>
-            <div class="dir-row">
-              <n-input
-                :value="String(ruleValue(item) ?? '')" size="small" class="flex-1"
-                :status="has(ruleDraft, item.key) ? undefined
-                  : item.error ? 'error' : item.warning ? 'warning' : undefined"
-                :spellcheck="false"
-                @update:value="(value) => stageRule(item, value)"
-              />
-              <n-button size="small" quaternary @click="stageRule(item, item.default)">
-                恢复默认
-              </n-button>
+            <div v-for="item in data.nameRule.items" :key="item.key" class="item column wide">
+              <div class="item-text">
+                <span class="item-label">{{ item.label }}</span>
+                <span class="item-hint">{{ item.hint }}</span>
+              </div>
+              <div class="dir-row">
+                <n-input
+                  :value="String(ruleValue(item) ?? '')" size="small" class="flex-1"
+                  :status="has(ruleDraft, item.key) ? undefined
+                    : item.error ? 'error' : item.warning ? 'warning' : undefined"
+                  :spellcheck="false"
+                  @update:value="(value) => stageRule(item, value)"
+                />
+                <n-button size="small" quaternary @click="stageRule(item, item.default)">
+                  恢复默认
+                </n-button>
+              </div>
+              <div class="preview">
+                <span class="t-dim">效果预览</span>
+                <span class="mono">{{ item.preview || "—" }}</span>
+              </div>
+              <!-- 校验与预览都在服务端，草稿态下这两样都还是"上次保存的结果" -->
+              <div v-if="has(ruleDraft, item.key)" class="msg warn">
+                改动还没保存，上面的预览与校验要等保存后才更新
+              </div>
+              <div v-else-if="item.error" class="msg err">{{ item.error }}</div>
+              <div v-else-if="item.warning" class="msg warn">{{ item.warning }}</div>
             </div>
-            <div class="preview">
-              <span class="t-dim">效果预览</span>
-              <span class="mono">{{ item.preview || "—" }}</span>
-            </div>
-            <!-- 校验与预览都在服务端，草稿态下这两样都还是"上次保存的结果" -->
-            <div v-if="has(ruleDraft, item.key)" class="msg warn">
-              改动还没保存，上面的预览与校验要等保存后才更新
-            </div>
-            <div v-else-if="item.error" class="msg err">{{ item.error }}</div>
-            <div v-else-if="item.warning" class="msg warn">{{ item.warning }}</div>
           </div>
         </div>
 
         <!-- 外观：三项都是"点一下整屏就变"，与开关同一类，所以用段控件、不给保存 -->
-        <div v-else-if="active === 'appearance'" class="items">
-          <div class="item">
-            <div class="item-text">
-              <span class="item-label">主题</span>
-              <span class="item-hint">深色适合长时间使用，浅色适合白天或投屏</span>
-            </div>
-            <div class="seg" data-test="theme-seg" role="group" aria-label="主题">
-              <button
-                v-for="opt in THEMES" :key="opt.value" type="button"
-                class="seg-item" :class="{ active: session.theme === opt.value }"
-                :data-theme="opt.value" :aria-pressed="session.theme === opt.value"
-                @click="setTheme(opt.value)"
-              >
-                {{ opt.label }}
-              </button>
-            </div>
+        <div v-else-if="active === 'appearance'" class="rack">
+          <div class="rack-head">
+            <AppIcon name="theme" :size="14" />
+            <span class="rack-line" aria-hidden="true" />
+            <span class="rack-count">3 项 · 改完即时生效</span>
           </div>
-          <div class="item">
-            <div class="item-text">
-              <span class="item-label">密度</span>
-              <span class="item-hint">行高、控件高与面板内距一起变，表格与卡片同步</span>
+          <div class="items">
+            <div class="item">
+              <div class="item-text">
+                <span class="item-label">主题</span>
+                <span class="item-hint">深色适合长时间使用，浅色适合白天或投屏</span>
+              </div>
+              <div class="seg" data-test="theme-seg" role="group" aria-label="主题">
+                <button
+                  v-for="opt in THEMES" :key="opt.value" type="button"
+                  class="seg-item" :class="{ active: session.theme === opt.value }"
+                  :data-theme="opt.value" :aria-pressed="session.theme === opt.value"
+                  @click="setTheme(opt.value)"
+                >
+                  {{ opt.label }}
+                </button>
+              </div>
             </div>
-            <div class="seg" data-test="density-seg" role="group" aria-label="密度">
-              <button
-                v-for="opt in DENSITIES" :key="opt.value" type="button"
-                class="seg-item" :class="{ active: session.density === opt.value }"
-                :data-density="opt.value" :aria-pressed="session.density === opt.value"
-                @click="setDensity(opt.value)"
-              >
-                {{ opt.label }}
-              </button>
+            <div class="item">
+              <div class="item-text">
+                <span class="item-label">密度</span>
+                <span class="item-hint">行高、控件高与面板内距一起变，表格与卡片同步</span>
+              </div>
+              <div class="seg" data-test="density-seg" role="group" aria-label="密度">
+                <button
+                  v-for="opt in DENSITIES" :key="opt.value" type="button"
+                  class="seg-item" :class="{ active: session.density === opt.value }"
+                  :data-density="opt.value" :aria-pressed="session.density === opt.value"
+                  @click="setDensity(opt.value)"
+                >
+                  {{ opt.label }}
+                </button>
+              </div>
             </div>
-          </div>
-          <div class="item">
-            <div class="item-text">
-              <span class="item-label">动效</span>
-              <span class="item-hint">「减弱」只停动作，不停信息：脊、进度、状态照旧</span>
+            <div class="item">
+              <div class="item-text">
+                <span class="item-label">动效</span>
+                <span class="item-hint">「减弱」只停动作，不停信息：脊、进度、状态照旧</span>
+              </div>
+              <div class="seg" data-test="motion-seg" role="group" aria-label="动效">
+                <button
+                  v-for="opt in MOTIONS" :key="opt.value" type="button"
+                  class="seg-item" :class="{ active: motionPref === opt.value }"
+                  :data-motion="opt.value" :aria-pressed="motionPref === opt.value"
+                  @click="setMotion(opt.value)"
+                >
+                  {{ opt.label }}
+                </button>
+              </div>
             </div>
-            <div class="seg" data-test="motion-seg" role="group" aria-label="动效">
-              <button
-                v-for="opt in MOTIONS" :key="opt.value" type="button"
-                class="seg-item" :class="{ active: motionPref === opt.value }"
-                :data-motion="opt.value" :aria-pressed="motionPref === opt.value"
-                @click="setMotion(opt.value)"
-              >
-                {{ opt.label }}
-              </button>
+            <div class="item wide band-note">
+              三项都即时生效，不用重启。「减弱」与系统里的动效偏好是「或」的关系：
+              Windows 的「设置 → 辅助功能 → 视觉效果 → 动画效果」关掉时，这里没开也会降级。
             </div>
-          </div>
-          <div class="item wide band-note">
-            三项都即时生效，不用重启。「减弱」与系统里的动效偏好是「或」的关系：
-            Windows 的「设置 → 辅助功能 → 视觉效果 → 动画效果」关掉时，这里没开也会降级。
           </div>
         </div>
 
@@ -811,6 +901,15 @@ onUnmounted(() => {
           </div>
         </div>
         </div>
+
+        <!-- 下沿读数条：这个分区眼下的状态。
+             面板通高、参数行按自身高度排，底下必然空出一截；这条钉在下沿，
+             把那段空白交代成"机架的下半部分"，而不是一张没填满的卡。 -->
+        <footer v-if="footStats.length" class="rack-foot" data-test="settings-readout">
+          <span v-for="stat in footStats" :key="stat.k" class="rk">
+            <i>{{ stat.k }}</i><b class="num">{{ stat.v }}</b>
+          </span>
+        </footer>
       </section>
     </div>
   </div>
@@ -939,18 +1038,68 @@ onUnmounted(() => {
   flex-direction: column;
   overflow-y: auto;
 }
-/* ------------------------------------------------------ Bento 分区 */
-/* 开关一格、输入跨满一行。为什么值得改：「下载内容」6 个开关竖着排要吃 600px，
-   面板下半截就是一整块空底（方案 §4.4 量的就是这一处）。两列后高度砍一半。
-   格子是一块"底色场"，不是卡：没有边框、没有投影 —— 面板本身已经是材质层，
-   再套一层带边的盒子，整页就读成"一格一张小海报"了。
-   不用 grid-auto-flow: dense：dense 会把后面的开关提上来填洞，视觉上等于
-   把后端给的顺序打乱，而这一页的开关与输入混排顺序是有意义的。留洞就留洞。 */
+/* ------------------------------------------------------ 机架分区
+   一个分区 = 一个机架单元：横贯的分组头（图标 + 名 + 项数 + 一道延伸到底的
+   发丝线），下面是一行行参数。分区的名字在外层 rail 上已经选过一次，这里再写
+   一遍是因为面板可能被单独截出去看（截图、投屏），那时它得知道自己是谁。 */
+.rack {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+}
+.rack-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-sm);
+  padding-bottom: var(--sp-sm);
+  color: var(--text-3);
+}
+.rack-line {
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+.rack-count {
+  color: var(--text-3);
+  font-size: var(--fs-note);
+  line-height: var(--lh-note);
+}
+/* 下沿读数条：这个分区眼下的状态。它是机架上的铭牌，不是装饰 —— 每一项都是
+   这个分区自己算出来的数（项数 / 改动过的 / 还没保存的）。 */
+.rack-foot {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px var(--sp-lg);
+  padding-top: var(--sp-sm);
+  border-top: 1px solid var(--line);
+}
+.rk {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  font-size: var(--fs-aux);
+  line-height: var(--lh-aux);
+}
+.rk i {
+  font-style: normal;
+  color: var(--text-3);
+}
+.rk b {
+  font-weight: var(--fw-medium);
+  color: var(--text-1);
+}
+
+/* ------------------------------------------------------ 参数行 */
+/* 行间距交给每一行自己的下沿发丝线：两列的行必须**同一行高**，行与行之间再留
+   一块 grid gap，那条线就断成两截、读不成"参数表"了。 */
 .items {
   flex: none;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--sp-md);
+  column-gap: var(--sp-lg);
+  row-gap: 0;
   padding-bottom: var(--sp-xs);
 }
 .items > .tip-box,
@@ -963,15 +1112,21 @@ onUnmounted(() => {
   justify-content: space-between;
   gap: var(--sp-md);
   min-width: 0;
-  padding: var(--sp-sm) var(--sp-md);
-  border-radius: var(--r-md);
-  background: var(--bg-hover);
+  /* 参数行不是卡片：没有底色、没有圆角，一行就是"一条发丝线隔开的参数"。
+     六块灰色圆角砖一摆，"这一页有六张便签"的读法会盖过"这台机器有六项设置"；
+     而机架面板上的参数本来就该是一条一条读下来的。 */
+  padding: var(--sp-sm) var(--sp-xs);
+  border-bottom: 1px solid var(--line);
+  background: transparent;
   transition: background var(--mo-fast) var(--ease);
 }
 .item.wide {
   grid-column: 1 / -1;
 }
-/* 键盘或指针进了这一格：底色抬一档，说"改的是这儿" */
+/* 指针或键盘进了这一行：底色抬一档，说"改的是这儿" */
+.item:hover {
+  background: var(--bg-hover);
+}
 .item:focus-within {
   background: var(--bg-active);
 }
@@ -1032,6 +1187,18 @@ onUnmounted(() => {
   gap: var(--sp-md);
   padding-bottom: var(--sp-sm);
   border-bottom: 1px solid var(--line);
+}
+.panel-id {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+/* 分区副标题：一句人话。分组名本身是后端给的标签（"下载内容"），读完不知道它管什么 */
+.panel-sub {
+  color: var(--text-3);
+  font-size: var(--fs-note);
+  line-height: var(--lh-note);
 }
 .head-ops {
   display: flex;
