@@ -36,9 +36,10 @@ from tools.netutil import clear_proxy_env  # noqa: E402
 DEFAULT_WIN: Tuple[int, int] = (1440, 900)
 PROBE_WIN: List[int] = list(DEFAULT_WIN)
 
-# 与 AppShell.vue 的 NAV 对应（四个页面，日志已并入设置的诊断区）
+# 与 AppShell.vue 的 NAV 对应（五个页面，日志已并入设置的诊断区）
 VIEWS: List[Tuple[str, str]] = [
     ("home", "主页"),
+    ("media", "媒体库"),
     ("authors", "主页清单"),
     ("records", "下载记录"),
     ("settings", "设置"),
@@ -46,6 +47,15 @@ VIEWS: List[Tuple[str, str]] = [
 
 # 首页是 hash 路由的默认页，切回去要用「点导航」以外的方式时备用
 HOME_VIEW = "home"
+
+# 每页一个"数据到位"的信号。切页只等固定时长的话，媒体库那一页会翻车 ——
+# 它一次要取 60 行、每行还要算 file_exists，是本项目里最慢的一条请求，
+# 320ms 常常不够，截出来就是一张"共 0 个文件 + 空态"的假图（2026-10-07 真踩到）。
+# MediaView 为此在根上给了 `data-ready`（它本来也需要这一位，否则每次进页面
+# 都先闪一下空态），这里等它；其余四页的数据轻，固定时长够用。
+READY_SELECTOR: Dict[str, str] = {
+    "media": '[data-page="media"][data-ready="true"]',
+}
 
 # 控制台里这些不算问题（Chromium 在 Electron 里常见的噪音）
 IGNORED_CONSOLE = (
@@ -94,6 +104,7 @@ EVENTS_API = re.compile(r"/api/events")
 # 与 /api/media（回一张画得出来的 SVG）。见 media_preview 的说明。
 # 用 `/api/records?` 精确匹配，别把 /api/records/filters、/api/records/clear 也吃进来。
 RECORDS_API = re.compile(r"/api/records\?")
+RECORDS_FILTERS_API = re.compile(r"/api/records/filters")
 MEDIA_API = re.compile(r"/api/media\?")
 
 # 预览弹窗里那份"文件"：一张画得出来的 SVG。取数、行渲染、弹窗、按钮态全走真内核，
@@ -230,7 +241,7 @@ def snapshot(page: Any, path: Path, width: Optional[int] = None,
 
 
 # --------------------------------------------------------------------------
-# 关键交互态：只看四个页面的默认样子是不够的，下面这些状态才是容易出问题的地方
+# 关键交互态：只看五个页面的默认样子是不够的，下面这些状态才是容易出问题的地方
 # （弹窗在原生浏览器视图之上、筛选后的空行、浅色主题下的对比度……）。
 # 每一项都是「做一步 → 截一张 → 还原」，跑完界面状态跟跑之前一致。
 # --------------------------------------------------------------------------
@@ -455,6 +466,69 @@ def extra_scenes(page: Any, out_dir: Path) -> List[str]:
         back_to_table()
     except Exception as exc:  # noqa: BLE001
         print(f"  [注意] 没把作品记录切回表格：{exc}")
+
+    # ---- 媒体库（P8）：库里所有文件的一面墙 ----
+    # 默认那一张由 VIEWS 循环拍（ui-media.png）。这里补两种"走一步才看得到"的状态：
+    # 按类型收窄之后的样子、以及库空着的时候。
+    def media_kinds() -> None:
+        go("media")
+        page.wait_for_selector(READY_SELECTOR["media"], timeout=8000)
+        page.wait_for_timeout(760)
+        # 段控件里挑一个**有东西**的档 —— 不按文案找（文案会改），
+        # 按"这一档带着计数"找；空档点下去只是同一张空态，读不出筛过之后是什么样。
+        picked = page.evaluate("""() => {
+          const items = [...document.querySelectorAll('[data-test="media-kinds"] .seg-item')]
+            .filter((el) => el.querySelector('.seg-count'));
+          const target = items.find((el) => el.dataset.kind !== 'all') || items[0];
+          if (!target) return '';
+          target.click();
+          return target.dataset.kind || '';
+        }""")
+        if not picked:
+            raise RuntimeError("类型段控件里没有一个带计数的档")
+        page.wait_for_timeout(820)
+
+    if not scene(page, out_dir, "media-kinds", "媒体库分类", media_kinds):
+        missed.append("media-kinds")
+
+    # 库空着的样子。开发库里总有记录，只能把两条接口都桩空；桩上有 store 会缓存，
+    # 所以照老规矩 **先接线、再重载**（这一页刚取过数，直接切过去不会重发请求）。
+    def media_empty() -> None:
+        empty = json.dumps({"rows": [], "count": 0, "total": 0, "page": 1, "pages": 1,
+                            "page_size": 60, "media_type": "all",
+                            "sort": "published:desc"}, ensure_ascii=False)
+        filters = json.dumps({"authors": [], "types": {}}, ensure_ascii=False)
+
+        def wire() -> None:
+            page.route(RECORDS_API, lambda route: route.fulfill(
+                status=200, content_type="application/json; charset=utf-8", body=empty))
+            page.route(RECORDS_FILTERS_API, lambda route: route.fulfill(
+                status=200, content_type="application/json; charset=utf-8", body=filters))
+
+        def unwire() -> None:
+            page.unroute(RECORDS_API)
+            page.unroute(RECORDS_FILTERS_API)
+
+        wire()
+        try:
+            page.reload(wait_until="domcontentloaded")
+            page.wait_for_selector("[data-page]", timeout=10000)
+            page.wait_for_timeout(1300)
+            go("media")
+            page.wait_for_timeout(900)
+        finally:
+            unwire()
+
+    if not scene(page, out_dir, "media-empty", "媒体库空态", media_empty):
+        missed.append("media-empty")
+    # 桩撤了还不够：store 里还压着那份空数据，后面几张图会照着它画空态。
+    # 重载一次让 store 从真内核重新取（"先接线再重载"的同一招，反向用）。
+    try:
+        page.reload(wait_until="domcontentloaded")
+        page.wait_for_selector("[data-page]", timeout=10000)
+        page.wait_for_timeout(1300)
+    except Exception as exc:  # noqa: BLE001
+        print(f"  [注意] 媒体库空态的桩没清干净：{exc}")
 
     # 设置 → 数据与诊断：出问题时才看的分区，信息密度最高、最容易乱
     def diagnostics_tab() -> None:
@@ -681,6 +755,14 @@ def main() -> int:
             if not switch(page, key):
                 failed.append(f"{label}({key})")
                 continue
+            # 媒体库要等它自己报"数据到位"，别拿固定时长赌（见 READY_SELECTOR）
+            wait_for = READY_SELECTOR.get(key)
+            if wait_for:
+                try:
+                    page.wait_for_selector(wait_for, timeout=8000)
+                    page.wait_for_timeout(420)  # 等计数动画落地（NumberTicker 从 0 滚上去）
+                except Exception as exc:  # noqa: BLE001
+                    print(f"  [注意] {label}没等到数据到位：{type(exc).__name__}")
             snapshot(page, out_dir / f"ui-{key}.png")
             size = (out_dir / f"ui-{key}.png").stat().st_size
             print(f"  [OK] {label:<8} ui-{key}.png  {size} bytes")

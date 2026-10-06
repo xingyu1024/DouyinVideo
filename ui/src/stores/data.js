@@ -24,11 +24,21 @@ export const data = reactive({
     // 筛选与排序档位。后端会原样回显，翻页后选中态不会丢
     author_uid: "", author_name: "", order: "published", dir: "desc",
   },
-  /** 「按主播筛选」下拉的选项（含每人条数）。单独取数，不跟着翻页重算 */
+  /** 「按主播筛选」下拉的选项（含每人条数）+ 每种媒体类型的全库条数。
+   * 单独取数，不跟着翻页重算。 */
   recordAuthors: [],
-  /** 主页「最近下载」预览：独立取数，不许污染 records 的分页状态
-   *（曾经共用一个 store，主页拿 3 条把下载记录页的每页条数也改成了 3）。 */
-  recent: { rows: [], count: 0 },
+  /** 每种媒体类型各有多少条（媒体库页头那句「共 409 个 · 视频 336…」）。
+   * 键是后端的六种 media_type，界面再并成四档显示。 */
+  recordTypes: {},
+  /** 媒体库（P8 新增页）：**独立 slice**。
+   *
+   * 不复用 `records`：两个页面的每页条数、筛选项、排序档互相独立，
+   * 共用一份 state 就是当年那次事故的重演 —— 主页「最近下载」拿 3 条
+   * 把下载记录页的每页条数也改成了 3，用户进记录页只看得到 3 条（见 N25）。 */
+  media: {
+    rows: [], count: 0, page: 1, pages: 1, page_size: 60,
+    media_type: "all", sort: "published:desc",
+  },
   runs: { rows: [], count: 0, page: 1, pages: 1, page_size: 10 },
   logs: { rows: [], dir: "", current: "" },
   /** 待办清单（download_list）。它不再单独成页，"清单批量"任务仍读它。 */
@@ -74,7 +84,7 @@ export const RECORD_SORTS = [
  * 覆盖回旧关键词的；快速翻页同理（页码连点时尤其明显）。每个资源一个自增号，
  * 响应回来时对不上就丢弃 —— 只丢状态写入，返回值照旧给调用方。
  */
-const requestSeq = { authors: 0, records: 0, runs: 0, recent: 0, recordFilters: 0 };
+const requestSeq = { authors: 0, records: 0, runs: 0, media: 0, recordFilters: 0 };
 
 function nextSeq(name) {
   requestSeq[name] += 1;
@@ -172,45 +182,73 @@ export async function refreshRecords(patch = {}) {
 }
 
 /**
- * 「按主播筛选」下拉的选项（每位主播 + 条数）。
+ * 「按主播筛选」下拉的选项 + 每种媒体类型的全库条数。
  *
- * 独立于 refreshRecords：选项只在进页面、以及删/清空记录之后才需要重算，
- * 跟着每次翻页拉一遍等于白跑一次 GROUP BY。
+ * 独立于 refreshRecords / refreshMedia：选项与总览只在进页面、以及删/清空记录
+ * 之后才需要重算，跟着每次翻页拉一遍等于白跑两次 GROUP BY。
+ *
+ * 两个页面共这一条请求：它本来就返回同一份东西（`/api/records/filters`），
+ * 拆成两条只是让内核多算一遍。
  */
 export async function refreshRecordFilters() {
   const seq = nextSeq("recordFilters");
   const result = await get("/api/records/filters");
   if (isStale("recordFilters", seq)) return result;
   if (Array.isArray(result.authors)) data.recordAuthors = result.authors;
+  if (result.types && typeof result.types === "object") data.recordTypes = result.types;
   return result;
 }
 
 /**
- * 主页「最近下载」一次拉多少条（展开「查看全部」后显示这么多）。
+ * 媒体库的四档类型。
  *
- * 放在 store 里当**默认值**，而不是让调用方各传各的：任务结束时 task.js 会
- * 不带参数地刷新一次「最近下载」，过去那个默认值是 3，于是主页展开的列表
- * 被悄悄截回 3 条 —— 而标签还写着「查看全部 N 条」。
+ * `value` 是界面上的档名，`types` 是发给后端的**一组** media_type。
+ * 「图片」一档必须同时盖 `image_album` 与 `image`：前者是图集的代表行
+ * （落库的是图集目录内第一张图），后者是同一图集里第 2 张起 —— 界面上它们
+ * 都是"图片"，拆成两档没人分得清该点哪个。
+ *
+ * 后端不认识档名，只认 `types` 里那几个白名单字面量（见 core/storage.RECORD_MEDIA_TYPES），
+ * 所以这张表是**界面词汇与数据词汇之间唯一的一层翻译**。
  */
-export const RECENT_LIMIT = 20;
+export const MEDIA_KINDS = [
+  { value: "all", label: "全部", types: [] },
+  { value: "video", label: "视频", types: ["video"] },
+  { value: "image", label: "图片", types: ["image_album", "image"] },
+  { value: "audio", label: "音频", types: ["music"] },
+  { value: "other", label: "其他", types: ["cover", "avatar"] },
+];
+
+/** 媒体库每页多少张。固定值而不是下拉：409 个文件翻 7 页就到底，
+ * 多一个旋钮只是多一处要验的交互。 */
+export const MEDIA_PAGE_SIZE = 60;
 
 /**
- * 主页「最近下载」预览：独立取数，不写进 records store。
- * 早年共用一个 store，主页拿 3 条把下载记录页的每页条数一起改成了 3 ——
- * 用户一进记录页只看得到 3 条，就是这个原因。
+ * 媒体库取数：服务端分页 + 按类型收窄。
+ *
+ * 默认按**发布时间**倒序 —— 媒体库的分工是"看东西"（作品自己的时间线），
+ * 而下载记录页按下载时间排（"查哪一次下的"）。两者刻意分开，别互相借口径。
  */
-export async function refreshRecent(limit = RECENT_LIMIT) {
-  const size = Math.max(1, Number(limit) || RECENT_LIMIT);
+export async function refreshMedia(patch = {}) {
+  const query = Object.assign(
+    { page: data.media.page, media_type: data.media.media_type, sort: data.media.sort },
+    patch
+  );
+  const kind = MEDIA_KINDS.find((k) => k.value === query.media_type) || MEDIA_KINDS[0];
+  const [field, way] = String(query.sort || "published:desc").split(":");
   const params = new URLSearchParams({
-    page: "1", page_size: String(size), run_id: "0",
-    // 「最近下载」说的就是刚下下来的东西，别跟着作品记录页改成按发布时间排
-    order: "downloaded",
+    page: String(query.page),
+    page_size: String(MEDIA_PAGE_SIZE),
+    media_type: kind.types.join(","),
+    order: field || "published",
+    dir: way || "desc",
   });
-  const seq = nextSeq("recent");
+  const seq = nextSeq("media");
   const result = await get(`/api/records?${params.toString()}`);
-  if (isStale("recent", seq)) return result;
+  if (isStale("media", seq)) return result;
   if (result.rows) {
-    data.recent = { rows: result.rows, count: result.count || result.rows.length };
+    // 排序档也要留在 slice 里：任务结束时 task.js 会空调用一次 refreshMedia()，
+    // 档位只活在组件局部 ref 的话，那一次会静默把列表按默认序重排一遍。
+    data.media = { ...result, media_type: kind.value, sort: query.sort || "published:desc" };
   }
   return result;
 }

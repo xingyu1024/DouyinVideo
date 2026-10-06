@@ -162,6 +162,32 @@ def scenario_misc(client: Client, app: ApiApp) -> None:
     _, data = client.request("POST", "/api/records/clear")
     check("可以清空下载记录", data.get("ok") is True, str(data)[:160])
 
+    # 媒体库：按类型筛。参数是**一组**类型（界面上「图片」一档要同时盖
+    # image_album 与 image），白名单外的值丢掉、一个不剩就等于不筛；
+    # 页面靠回显的 media_type 才能在翻页后保住选中的档。
+    for aweme_id, kind in (("API-MT-1", "video"), ("API-MT-2", "image_album"),
+                           ("API-MT-3", "music")):
+        app.db.add_download_record(aweme_id=aweme_id, media_type=kind,
+                                   file_path=f"video/x/{aweme_id}.bin")
+    _, data = client.request("GET", "/api/records?media_type=image_album,image")
+    check("按一组类型筛只出那一档",
+          [r.get("aweme_id") for r in data.get("rows", [])] == ["API-MT-2"],
+          str(data)[:200])
+    check("选中的类型档回显给界面（翻页不丢）",
+          data.get("media_type") == "image_album,image", repr(data.get("media_type")))
+    check("筛选后 count 跟着变",
+          data.get("count") == 1, str(data.get("count")))
+    _, data = client.request("GET", "/api/records?media_type=exe,%20/")
+    check("非法类型回落成不筛（不报错、也不是空表）",
+          data.get("media_type") == "" and len(data.get("rows", [])) == 3,
+          str(data)[:200])
+    _, data = client.request("GET", "/api/records/filters")
+    check("类型总览是全库计数，不跟着筛走",
+          data.get("types", {}).get("video") == 1
+          and data.get("types", {}).get("image_album") == 1
+          and data.get("types", {}).get("music") == 1, str(data)[:200])
+    client.request("POST", "/api/records/clear")
+
 
 def scenario_path_guard(client: Client, app: ApiApp, tmp: Path) -> None:
     """三条读接口的路径护栏：越界一律拒绝，兄弟目录不能靠字符串前缀蒙混过关。

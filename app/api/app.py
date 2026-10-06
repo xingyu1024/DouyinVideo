@@ -17,7 +17,13 @@ from core.naming import PLACEHOLDERS, SAMPLE_VARIABLES, TEMPLATE_SPECS
 from core.naming import check_template, preview_template
 from core.paths import DATA_ROOT
 from core.services.author_service import effective_dir, find_record_by_url, records_as_rows
-from core.storage import LIST_TYPES, SETTING_GROUPS, SETTING_LABELS, SETTING_SPECS
+from core.storage import (
+    LIST_TYPES,
+    RECORD_MEDIA_TYPES,
+    SETTING_GROUPS,
+    SETTING_LABELS,
+    SETTING_SPECS,
+)
 from core.url_parser import (
     LinkKind,
     canonical_url,
@@ -391,11 +397,24 @@ class ApiApp:
                 pass
         return roots
 
+    @staticmethod
+    def _media_types(raw: str) -> List[str]:
+        """`media_type=video,image_album` → 白名单里那几个。
+
+        与 `authors_payload` 的 `status` 同一套规矩：认不出的值直接丢掉，
+        一个都不剩就等于不筛（脏值回落，不报错也不猜）。收的是**一组**而不是
+        单值，因为界面把六种类型并成了四档，「图片」一档要同时盖
+        `image_album`（图集代表行）与 `image`（图集内第 2 张起）。
+        """
+        want = [t.strip() for t in str(raw or "").split(",") if t.strip()]
+        return [t for t in want if t in RECORD_MEDIA_TYPES]
+
     def records_payload(self, limit: int = 200,
                         task_run_id: Optional[int] = None,
                         page: int = 1, page_size: int = 0,
                         order: str = "downloaded", direction: str = "desc",
-                        author_uid: str = "", author_name: str = "") -> Dict[str, Any]:
+                        author_uid: str = "", author_name: str = "",
+                        media_type: str = "") -> Dict[str, Any]:
         """下载记录：哪个作品、下到了哪、多大。
 
         分页在 SQL 里做（`download_record` 是全局去重表，只会越来越长）；
@@ -403,6 +422,8 @@ class ApiApp:
         `order` / `direction` 是排序档位（白名单见 `ConfigDB.RECORD_SORT_FIELDS`）：
         作品记录页按发布时间倒序，主页「最近下载」按下载时间倒序，脏值一律回落。
         `author_uid` / `author_name` 是「按主播筛选」，与 task_run_id 可以同时生效。
+        `media_type` 是媒体库页「按类型筛」用的，逗号分隔的一**组**类型
+        （界面上「图片」一档要同时盖 image_album 与 image）。
 
         分页时把生效中的筛选与排序**回显**出去：界面 store 是整份替换
         `data.records = result` 的，不回显就等于每翻一次页把用户选的档位清掉。
@@ -412,6 +433,7 @@ class ApiApp:
         """
         # 一页只解析一次允许预览的根目录：逐行重算会把整张 author 表扫 N 遍。
         roots = self._save_roots()
+        kinds = self._media_types(media_type)
 
         def rows_of(chunk: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             for item in chunk:
@@ -419,11 +441,12 @@ class ApiApp:
             return chunk
 
         filters = {"task_run_id": task_run_id, "author_uid": author_uid,
-                   "author_name": author_name}
+                   "author_name": author_name, "media_types": kinds}
         echo = {
             "run_id": task_run_id or 0,
             "author_uid": author_uid or "",
             "author_name": author_name or "",
+            "media_type": ",".join(kinds),
             "order": order if order in self.db.RECORD_SORT_FIELDS else "downloaded",
             "dir": direction if (direction or "").lower() in self.db.RECORD_SORT_DIRS else "desc",
         }
@@ -449,12 +472,17 @@ class ApiApp:
         }
 
     def record_filters_payload(self) -> Dict[str, Any]:
-        """作品记录页「按主播筛选」下拉的选项。
+        """作品记录页「按主播筛选」下拉的选项，兼媒体库页头的类型总览。
 
         单独一条接口，不并进 records_payload：选项只在进页面和记录变动后才需要，
         跟着每次翻页重算等于白扫一遍 GROUP BY。
+
+        `types` 是每种媒体类型的条数（媒体库页头那句「共 409 个 · 视频 336…」）。
+        与下拉选项同理，它是**全库**计数、不跟着当前筛选走；界面负责把六种类型
+        并成「视频 / 图片 / 音频 / 其他」四档再显示。
         """
-        return {"authors": self.db.list_record_authors()}
+        return {"authors": self.db.list_record_authors(),
+                "types": self.db.record_type_counts()}
 
     def runs_payload(self, limit: int = 50, page: int = 1,
                      page_size: int = 0) -> Dict[str, Any]:

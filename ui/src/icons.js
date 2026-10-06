@@ -27,6 +27,7 @@ import {
   FolderOutline,
   FunnelOutline,
   GlobeOutline,
+  GridOutline,
   HeartOutline,
   HomeOutline,
   ImageOutline,
@@ -56,6 +57,8 @@ export const icons = {
   list: ListOutline,
   history: TimeOutline,
   settings: SettingsOutline,
+  // 媒体库：四宫格，一眼区别于「图集」（album 是相册）、「封面」（image 是单张）
+  gallery: GridOutline,
   // 动作
   download: CloudDownloadOutline,
   downloadFile: DownloadOutline,

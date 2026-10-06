@@ -529,6 +529,83 @@ def scenario_record_filters() -> None:
             db.close()
 
 
+def scenario_media_types() -> None:
+    """[11] 媒体库：按类型筛（参数是一组）与类型总览计数。
+
+    三件事要守住：
+
+    1. `media_types` 收的是**一组**而不是一个值。界面把六种类型并成
+       「视频 / 图片 / 音频 / 其他」四档，其中「图片」要同时盖 `image_album`
+       （图集代表行）与 `image`（图集内第 2 张起）—— 单值参数做不出这件事。
+    2. 白名单在**存储层再滤一遍**。接口层已经滤过，但这里拼进 SQL 的只许是
+       白名单里的字面量（界面传来的键绝不进拼接）；全部非法时等于不筛，
+       与 `authors_payload` 的 `status` 同一套「脏值回落」规矩。
+    3. 类型计数是**全库** GROUP BY，不跟着当前筛的那一档走 —— 跟着筛就永远只
+       显示选中那一档的数字，页头那句「共 409 个」立刻变成一句废话。
+    """
+    section("[11] 媒体库：按类型筛（一组值）+ 类型总览")
+    with tempfile.TemporaryDirectory() as raw:
+        db = ConfigDB(Path(raw) / "c.db")
+        db.init_schema()
+        try:
+            plan = [
+                ("M-1", "video"),
+                ("M-2", "video"),
+                ("M-3", "video"),
+                ("M-4", "image_album"),
+                ("M-5", "image"),
+                ("M-6", "music"),
+                ("M-7", "cover"),
+            ]
+            for aweme_id, kind in plan:
+                db.add_download_record(aweme_id=aweme_id, media_type=kind,
+                                       file_path=f"video/x/{aweme_id}.bin")
+
+            ids = lambda **kw: sorted(r["aweme_id"] for r in  # noqa: E731
+                                      db.get_download_records(limit=100, **kw))
+
+            check("不筛就是全部", len(ids()) == 7, str(ids()))
+            check("单类型筛",
+                  ids(media_types=["video"]) == ["M-1", "M-2", "M-3"],
+                  str(ids(media_types=["video"])))
+            check("一组类型并成一个档（图集 = image_album + image）",
+                  ids(media_types=["image_album", "image"]) == ["M-4", "M-5"],
+                  str(ids(media_types=["image_album", "image"])))
+            check("白名单外的值被丢掉，剩一个照样筛",
+                  ids(media_types=["music", "exe"]) == ["M-6"],
+                  str(ids(media_types=["music", "exe"])))
+            check("一个合法值都不剩就等于不筛",
+                  len(ids(media_types=["exe", "' OR 1=1 --"])) == 7,
+                  str(ids(media_types=["exe", "' OR 1=1 --"])))
+            check("空列表等于不筛", len(ids(media_types=[])) == 7, str(ids(media_types=[])))
+
+            # 计数必须跟行数同一套条件，否则界面按它算出来的页数跟实际翻不到
+            for label, kw in [("不筛", {}), ("video", {"media_types": ["video"]}),
+                              ("图片档", {"media_types": ["image_album", "image"]}),
+                              ("非法值", {"media_types": ["exe"]})]:
+                check(f"筛选下计数与行数一致（{label}）",
+                      db.download_record_count(**kw) == len(ids(**kw)),
+                      f"{db.download_record_count(**kw)} vs {len(ids(**kw))}")
+
+            counts = db.record_type_counts()
+            check("类型计数是全库 GROUP BY（各档加回总数）",
+                  sum(counts.values()) == 7 and counts.get("video") == 3
+                  and counts.get("image_album") == 1 and counts.get("image") == 1
+                  and counts.get("music") == 1 and counts.get("cover") == 1,
+                  str(counts))
+        finally:
+            db.close()
+
+        # 一条记录都没有时不能抛异常：媒体库页头照样要渲染
+        empty = ConfigDB(Path(raw) / "empty.db")
+        empty.init_schema()
+        try:
+            check("空库的类型计数是空字典", empty.record_type_counts() == {},
+                  str(empty.record_type_counts()))
+        finally:
+            empty.close()
+
+
 if __name__ == "__main__":
     print("=" * 62)
     print("下载记录与任务历史测试（P2 数据层，写操作都在临时库）")
@@ -543,5 +620,6 @@ if __name__ == "__main__":
     scenario_publish_time()
     scenario_kind_whitelist()
     scenario_record_filters()
+    scenario_media_types()
 
     finish()

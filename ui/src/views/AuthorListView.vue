@@ -808,28 +808,9 @@ const tableScrollX = columns.reduce(
   --row-tint: var(--bg-hover);
 }
 
-/* —— 空状态 —— */
-.empty-state {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 40px var(--sp-md);
-}
-.empty-icon {
-  color: var(--text-3);
-  opacity: 0.5;
-}
-.empty-title {
-  color: var(--text-2);
-  font-size: var(--fs-body);
-  font-weight: 500;
-}
-.empty-desc {
-  color: var(--text-3);
-  font-size: var(--fs-aux);
-}
+/* —— 空状态 ——
+   规则本身在 styles/index.css 的 @layer components 里（三页共用一份），
+   这里只留页面自己的上下文。 */
 
 /* 表格单元格里的链接：悬停才亮成辅助青，不整列刷色 —— 辅助青的面积要有上限 */
 .link-cell {

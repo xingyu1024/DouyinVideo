@@ -20,14 +20,14 @@
 import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { NButton, NDataTable, NSelect, NTabPane, NTabs, NTag, NTooltip } from "naive-ui";
 import AppIcon from "../components/AppIcon.vue";
+import MediaGrid from "../components/MediaGrid.vue";
 import MediaPreview from "../components/MediaPreview.vue";
 import Pager from "../components/Pager.vue";
-import GlareCard from "../components/inspira/GlareCard.vue";
 import GlowBorder from "../components/inspira/GlowBorder.vue";
 import NumberTicker from "../components/inspira/NumberTicker.vue";
 import TextShimmer from "../components/inspira/TextShimmer.vue";
 import Timeline from "../components/inspira/Timeline.vue";
-import { canPreview, mediaLabel, previewTag } from "../utils/media";
+import { canPreview, mediaLabel } from "../utils/media";
 import {
   clearRecords,
   clearRuns,
@@ -36,7 +36,6 @@ import {
   deleteRecord,
   deleteRun,
   fmt,
-  mediaSrc,
   notify,
   openPath,
   RECORD_SORTS,
@@ -371,60 +370,9 @@ function watchLayout() {
   nextTick(measureTableMax);
 }
 
-/* —— 封面视图的懒挂载 ——
-   一页最多 100 格，每格都可能是一个 mp4。100 个 `<video preload="metadata">`
-   同时起来 = 100 次 Range 请求一起砸向本机内核（每张封面的首帧都要读文件头），
-   界面会在这一屏上卡住手。所以只挂载滚到附近的：其余格子留一枚占位符，
-   类型和"不在"照样写在上面，不至于读成空白。 */
-const gridEl = ref(null);
-const seenIds = ref(new Set());
-let tileWatch = null;
-
-function mountTiles() {
-  if (view.value !== "grid" || tab.value !== "records") return;
-  const root = gridEl.value;
-  seenIds.value = new Set();
-  if (!root) return;
-  if (tileWatch) tileWatch.disconnect();
-  tileWatch = new IntersectionObserver(
-    (entries) => {
-      const added = entries.filter((entry) => entry.isIntersecting);
-      if (!added.length) return;
-      for (const entry of added) tileWatch.unobserve(entry.target);
-      // Set 换整份新对象再赋值：往响应式 Set 里 add 不会惊动模板
-      const next = new Set(seenIds.value);
-      for (const entry of added) next.add(entry.target.dataset.tile);
-      seenIds.value = next;
-    },
-    { root, rootMargin: "240px" }
-  );
-  for (const el of root.querySelectorAll("[data-tile]")) tileWatch.observe(el);
-}
-
-watch([view, tab, () => data.records.rows], () => nextTick(mountTiles));
-
-function tileReady(row) {
-  return seenIds.value.has(String(row.id)) && canPreview(row);
-}
-
-/** 没挂载 or 文件不在：给一枚安静的类型符，而不是一片黑或一个红三角。 */
-function tileFallbackIcon(row) {
-  if (row.file_exists === false) return "folder";
-  const tag = previewTag(row);
-  if (tag === "video") return "play";
-  if (tag === "audio") return "album";
-  if (tag === "img") return "image";
-  return "download";
-}
-
-function onTileOpen(row) {
-  if (canPreview(row)) {
-    openPreview(row);
-    return;
-  }
-  // 与主页横带同一条分流：文件已不在时不去开资源管理器，也不弹空预览
-  if (row.file_exists !== false && row.file_path) openPath(row.file_path);
-}
+/* 封面视图的懒挂载、缺文件三态、点击分流都不在这儿了 ——
+   整块搬进 components/MediaGrid.vue，与「媒体库」页共用一份。
+   那边自己管观察器与占位符，这边只把 rows 递进去、接住 open 事件。 */
 
 /* 列宽合计要容得下默认窗口（1320×880 的可视区约 1060）：一超，右侧固定列就会
    盖住「下载时间」的尾巴，鼠标悬浮时那列文字还会从半透明的固定列底下透出来。
@@ -536,8 +484,6 @@ onMounted(() => {
 onBeforeUnmount(() => {
   if (resizeWatch) resizeWatch.disconnect();
   resizeWatch = null;
-  if (tileWatch) tileWatch.disconnect();
-  tileWatch = null;
 });
 </script>
 
@@ -758,68 +704,38 @@ onBeforeUnmount(() => {
           </n-data-table>
         </div>
 
-        <div v-else class="grid-card" ref="gridEl" data-test="records-grid">
-          <div v-if="data.records.rows.length" class="tile-grid">
-            <GlareCard v-for="row in data.records.rows" :key="row.id" class="tile-shell">
-              <div
-                class="tile"
-                :class="{ 'is-missing': row.file_exists === false }"
-                :data-tile="row.id"
-                :data-media="row.media_type || ''"
-                :data-file-exists="row.file_exists === false ? 'false' : 'true'"
-                :title="row.title || ''"
-                data-test="grid-item"
-                tabindex="0"
-                @click="onTileOpen(row)"
-                @keydown.enter.prevent="onTileOpen(row)"
+        <div v-else class="grid-card" data-test="records-grid">
+          <!-- 网格本体与「媒体库」页共用一份（components/MediaGrid.vue）：
+               懒加载、缺文件三态、角标文案、点击分流都在那儿，这边只负责
+               多挂三个操作钮。 -->
+          <MediaGrid
+            v-if="data.records.rows.length"
+            :rows="data.records.rows"
+            test-id="grid-item"
+            label="作品"
+            @open="openPreview"
+          >
+            <template #ops="{ row }">
+              <n-button
+                quaternary circle size="tiny" :disabled="!canPreview(row)"
+                data-test="grid-preview" @click.stop="openPreview(row)"
               >
-                <div class="tile-stage">
-                  <video
-                    v-if="tileReady(row) && previewTag(row) === 'video'"
-                    :src="mediaSrc(row)" class="tile-media" preload="metadata" muted playsinline
-                  />
-                  <img
-                    v-else-if="tileReady(row)"
-                    :src="mediaSrc(row)" class="tile-media" alt="" loading="lazy"
-                  />
-                  <div v-else class="tile-fallback">
-                    <AppIcon :name="tileFallbackIcon(row)" :size="20" />
-                  </div>
-                  <span class="tile-tag num">
-                    {{ mediaLabel(row, "作品") }}
-                    <template v-if="row.file_exists === false">· 不在</template>
-                  </span>
-                  <div class="tile-ops">
-                    <n-button
-                      quaternary circle size="tiny" :disabled="!canPreview(row)"
-                      data-test="grid-preview" @click.stop="openPreview(row)"
-                    >
-                      <template #icon><AppIcon name="view" :size="14" /></template>
-                    </n-button>
-                    <n-button
-                      quaternary circle size="tiny" :disabled="!row.file_path"
-                      data-test="grid-open" @click.stop="openPath(row.file_path)"
-                    >
-                      <template #icon><AppIcon name="openFolder" :size="14" /></template>
-                    </n-button>
-                    <n-button
-                      quaternary circle size="tiny"
-                      data-test="grid-delete" @click.stop="onDeleteRecord(row)"
-                    >
-                      <template #icon><AppIcon name="delete" :size="14" /></template>
-                    </n-button>
-                  </div>
-                </div>
-                <div class="tile-info">
-                  <div class="tile-title clip2">{{ row.title || "（无标题）" }}</div>
-                  <div class="tile-meta">
-                    <span class="t-aux t-mute clip">{{ row.author_name || "—" }}</span>
-                    <span class="num t-aux t-dim">{{ fmt.fmtBytes(row.file_size) }}</span>
-                  </div>
-                </div>
-              </div>
-            </GlareCard>
-          </div>
+                <template #icon><AppIcon name="view" :size="14" /></template>
+              </n-button>
+              <n-button
+                quaternary circle size="tiny" :disabled="!row.file_path"
+                data-test="grid-open" @click.stop="openPath(row.file_path)"
+              >
+                <template #icon><AppIcon name="openFolder" :size="14" /></template>
+              </n-button>
+              <n-button
+                quaternary circle size="tiny"
+                data-test="grid-delete" @click.stop="onDeleteRecord(row)"
+              >
+                <template #icon><AppIcon name="delete" :size="14" /></template>
+              </n-button>
+            </template>
+          </MediaGrid>
           <div v-else class="empty-state" data-test="records-empty">
             <div class="empty-icon"><AppIcon :name="RECORDS_EMPTY.icon" :size="32" /></div>
             <div class="empty-title">{{ RECORDS_EMPTY.title }}</div>
@@ -827,7 +743,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <div class="foot" ref="footEl">
+        <div class="foot" ref="footEl" data-test="records-foot">
           <n-button
             v-if="data.records.count" quaternary size="small" @click="askClearRecords"
             data-test="records-clear"
@@ -1135,112 +1051,8 @@ onBeforeUnmount(() => {
   overflow-y: auto;
   overflow-x: hidden;
 }
-.tile-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(188px, 1fr));
-  gap: var(--sp-md);
-  align-content: start;
-}
-.tile-shell {
-  border-radius: var(--r-md);
-}
-.tile {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  background: var(--bg-surface);
-  cursor: pointer;
-  overflow: hidden;
-}
-.tile:focus-visible {
-  outline: 2px solid var(--brand);
-  outline-offset: 2px;
-}
-.tile-stage {
-  position: relative;
-  aspect-ratio: 16 / 10;
-  background: var(--media-bg);
-  overflow: hidden;
-}
-.tile-media {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-}
-.tile-fallback {
-  display: grid;
-  place-items: center;
-  width: 100%;
-  height: 100%;
-  color: var(--text-3);
-  background: var(--fill-soft);
-}
-.tile-tag {
-  position: absolute;
-  right: 6px;
-  bottom: 6px;
-  padding: 1px 6px;
-  border-radius: var(--r-pill);
-  background: var(--scrim);
-  color: var(--text-1);
-  font-size: var(--fs-note);
-  line-height: var(--lh-note);
-}
-/* 操作浮在封面上：默认不占视线，指针或键盘落到这一格才出现 */
-.tile-ops {
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  display: flex;
-  gap: 2px;
-  opacity: 0;
-  transition: opacity var(--mo-fast) var(--ease);
-}
-.tile:hover .tile-ops,
-.tile:focus-within .tile-ops,
-.tile:focus-visible .tile-ops {
-  opacity: 1;
-}
-.tile-info {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 6px 8px 8px;
-  min-width: 0;
-}
-/* 两行的省略号：抖音作品标题常常是一整句话，一行截断会把关键词切掉；
-   单行的 `.clip`（全局那条）管的是表格里那种必须一行的列。 */
-.clip2 {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  overflow: hidden;
-  word-break: break-word;
-}
-.tile-title {
-  font-size: var(--fs-aux);
-  line-height: var(--lh-aux);
-  color: var(--text-1);
-}
-.tile-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--sp-sm);
-  min-width: 0;
-}
-/* 文件不在：虚线边 + 角标那句"不在"，跟主页横带同一套说法（不是一片黄） */
-.is-missing {
-  border-style: dashed;
-}
-.is-missing .tile-tag {
-  color: var(--text-3);
-}
+/* 封面网格自己的样式（.tile-grid / .tile* / .is-missing / .clip2）跟着组件
+   一起搬到了 components/MediaGrid.vue —— 两个页面共用一份，谁都不许再抄。 */
 
 /* 表尾：左边是清空，右边是分页，两个动作挨在一起才认得出是一组 */
 .foot {
@@ -1249,7 +1061,12 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-sm);
+  padding-top: var(--sp-xs);
   flex: none;
+  /* 卡片按内容收（见 .table-card 的说明），收下去之后表尾与分页始终贴着窗口下沿：
+     这一段空白是它们的。清单页一直是这么写的，记录页漏了 —— 表现是大屏下表格下面
+     空出一大片、分页却紧贴着表格（2026-10-07 用户「全屏后太丑」一并收拾时对齐）。 */
+  margin-top: auto;
 }
 
 /* 窄窗：头部、控件行、表尾改成上下堆叠，主从列收成一列 */
@@ -1286,26 +1103,8 @@ onBeforeUnmount(() => {
 .res-skip { color: var(--text-3); }
 .res-none { color: var(--text-3); }
 
-/* —— 空状态 —— */
-.empty-state {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 40px var(--sp-md);
-}
-.empty-icon {
-  color: var(--text-3);
-  opacity: 0.5;
-}
-.empty-title {
-  color: var(--text-2);
-  font-size: var(--fs-body);
-  font-weight: 500;
-}
-.empty-desc {
-  color: var(--text-3);
-  font-size: var(--fs-aux);
-}
+/* —— 空状态 ——
+   规则搬进了 styles/index.css 的 @layer components：清单页、记录页、媒体库
+   三处同一个形状，而且无分层 <style> 只有在访问过本页之后才注入 ——
+   先进媒体库的人会看到一段没样式的裸字。 */
 </style>

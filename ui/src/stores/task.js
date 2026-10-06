@@ -12,7 +12,7 @@ import { computed, markRaw, reactive } from "vue";
 import { conn, get, post } from "./http";
 import { notify } from "./ui";
 import {
-  data, refreshAuthors, refreshRecent, refreshRecords, refreshRuns,
+  data, refreshAuthors, refreshMedia, refreshRecordFilters, refreshRecords, refreshRuns,
 } from "./data";
 
 // health：内核的登录态/账号变了会主动推一条（外壳同步 cookie 后触发），
@@ -288,9 +288,11 @@ function handleEvent(kind, payload) {
       refreshRuns();
       refreshAuthors();
       refreshSystemInfo();
-      // 主页「最近下载」也要跟着变：它只在 onMounted 里拉过一次，任务结束时
-      // 不刷的话，用户停在主页时新下的作品不会出现，得切走再切回来。
-      refreshRecent();
+      // 媒体库也要跟着变：它只在进页面时拉过一次，任务结束时不刷的话，
+      // 用户停在媒体库时新下的作品不会出现，得切走再切回来。
+      // 带 patch 的话会覆盖用户当前选的类型档，所以这里空调用（沿用现状）。
+      refreshMedia();
+      refreshRecordFilters();
     }
     return;
   }

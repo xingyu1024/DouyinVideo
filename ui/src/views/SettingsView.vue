@@ -540,7 +540,8 @@ onUnmounted(() => {
         </template>
       </nav>
 
-      <section class="panel" :class="{ flush: active === 'diagnostics' }">
+      <section class="panel" data-test="settings-panel"
+               :class="{ flush: active === 'diagnostics' }">
         <GlowBorder :duration="18" :width="1" :opacity="0.2" />
         <div class="panel-head">
           <span class="t-h3">{{ heading }}</span>
@@ -1308,8 +1309,7 @@ onUnmounted(() => {
 }
 
 /* -------------------------------------------------- 响应式：窄窗堆叠 */
-@media (max-width: 820px) {
-  .body {
+@media (max-width: 820px) {  .body {
     flex-direction: column;
   }
   /* 堆叠后"贴左边"没有意义了，改成贴着上沿横着滚一排；
@@ -1353,6 +1353,24 @@ onUnmounted(() => {
   }
   .path-row {
     flex-wrap: wrap;
+  }
+}
+
+/* -------------------------------------------------- 响应式：大屏放宽
+   940px 那条上限是**阅读长度**的约束（理由见 .panel 的说明），但到 1800px 以上的
+   窗口上它就变成"左边一块、右边一大片空"：2560 的窗口里内容区 2496，面板只占
+   940，剩下一千三百多像素全是空的。
+   放宽的办法是**加一列**而不是把格子拉宽 —— 列数 2→3、面板 940→1420 之后，
+   每格仍是 (1372 - 32) / 3 ≈ 446px，与 1440 窗口下那 447px 一模一样：
+   读起来还是同一张表，只是大屏能横着多看一栏。
+   写成断点而不是直接改成自适应，是为了让 1440 这个基准尺寸**一个像素都不动**
+   （既有截图、docs/DESIGN.md 里那条 940 都仍然成立）。 */
+@media (min-width: 1800px) {
+  .panel {
+    max-width: 1420px;
+  }
+  .items {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 </style>

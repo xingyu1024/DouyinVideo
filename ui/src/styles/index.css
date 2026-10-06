@@ -346,6 +346,33 @@
   .seg-item.empty .seg-count {
     opacity: 0.6;
   }
+
+  /* ---------------------------------------------------------- 空状态
+     「这一屏什么都没有」三件套：一枚淡图标 + 一句标题 + 一句说明。
+     清单页、记录页、媒体库三处都是这个形状，此前各抄了一份（清单页在 scoped、
+     记录页在无分层 <style>），而后者只有在访问过记录页之后才被注入 ——
+     先进媒体库的人会看到一段没样式的裸字。收在这里就与访问顺序无关了。 */
+  .empty-state {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 40px var(--sp-md);
+  }
+  .empty-icon {
+    color: var(--text-3);
+    opacity: 0.5;
+  }
+  .empty-title {
+    color: var(--text-2);
+    font-size: var(--fs-body);
+    font-weight: var(--fw-medium);
+  }
+  .empty-desc {
+    color: var(--text-3);
+    font-size: var(--fs-aux);
+  }
 }
 
 /* ------------------------------------------------------------------ 光效覆盖层

@@ -200,13 +200,19 @@ class RecordsMixin:
     @staticmethod
     def _record_filters(task_run_id: Optional[int] = None,
                         author_uid: str = "",
-                        author_name: str = "") -> tuple:
+                        author_name: str = "",
+                        media_types: Iterable[str] = ()) -> tuple:
         """拼 WHERE 片段与绑定参数：这里只出列名，值全走 ? 绑定。
 
         主播维度以 sec_uid 为准（昵称改过也算同一个人）。但早期建档失败那批
         老数据的 author_sec_uid 是空串，只能退化成按昵称认 —— 两条路必须**分开**
         写：uid 为空时若还写成 `author_sec_uid = '' OR …`，这一项会把库里所有
         老数据一锅端，而不是只挑出这位主播的。
+
+        media_types 是**一组**类型而不是单个：媒体库页头分的是「视频 / 图片 /
+        音频 / 其他」四档，其中「图片」同时盖 `image_album` 与 `image`（图集的
+        代表行与图集内的第 2 张起，界面上都是图片）。白名单外的值在这里再滤一遍
+        —— 调用方（接口层）已经滤过，但这里是最后一道，SQL 只认白名单里的字面量。
         """
         clauses: List[str] = []
         args: List[Any] = []
@@ -219,6 +225,10 @@ class RecordsMixin:
         elif author_name:
             clauses.append("(author_sec_uid = '' AND author_name = ?)")
             args.append(author_name)
+        kinds = [k for k in (media_types or ()) if k in RECORD_MEDIA_TYPES]
+        if kinds:
+            clauses.append(f"media_type IN ({','.join('?' * len(kinds))})")
+            args.extend(kinds)
         where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
         return where, tuple(args)
 
@@ -229,10 +239,12 @@ class RecordsMixin:
                              order: str = "downloaded",
                              direction: str = "desc",
                              author_uid: str = "",
-                             author_name: str = "") -> List[Dict[str, Any]]:
+                             author_name: str = "",
+                             media_types: Iterable[str] = ()) -> List[Dict[str, Any]]:
         """下载记录。task_run_id 是给界面「从任务历史跳到该次明细」用的，
-        author_uid / author_name 是作品记录页「按主播筛选」用的 —— 两者可以同时
-        生效（跳进某次任务后再按主播收窄）。
+        author_uid / author_name 是作品记录页「按主播筛选」用的，
+        media_types 是媒体库页「按类型筛」用的 —— 三者可以同时生效
+        （跳进某次任务后再按主播、再按类型收窄）。
 
         offset 是界面分页翻页用的：只取当页那几行，别把几百上千条一次拉进内存。
         """
@@ -246,7 +258,7 @@ class RecordsMixin:
             ).fetchall()
             return [dict(r) for r in rows]
 
-        where, bound = self._record_filters(task_run_id, author_uid, author_name)
+        where, bound = self._record_filters(task_run_id, author_uid, author_name, media_types)
         order_by = self._record_order_by(order, direction)
         args = bound + ((limit, offset) if offset else (limit,))
         rows = self.conn.execute(
@@ -255,13 +267,26 @@ class RecordsMixin:
         return [dict(r) for r in rows]
 
     def download_record_count(self, task_run_id: Optional[int] = None,
-                              author_uid: str = "", author_name: str = "") -> int:
+                              author_uid: str = "", author_name: str = "",
+                              media_types: Iterable[str] = ()) -> int:
         """记录总数。过滤条件必须和 get_download_records 是同一套，
         否则界面按它算出来的页数跟实际能翻到的行数对不上。"""
-        where, args = self._record_filters(task_run_id, author_uid, author_name)
+        where, args = self._record_filters(task_run_id, author_uid, author_name, media_types)
         return self.conn.execute(
             f"SELECT COUNT(*) FROM download_record{where}", args
         ).fetchone()[0]
+
+    def record_type_counts(self) -> Dict[str, int]:
+        """每种媒体类型各有多少条（媒体库页头那句「视频 336 · 图片 71 · 音频 2」）。
+
+        走 GROUP BY 而不筛任何条件：那行总览说的是"库里有什么"，不跟着当前
+        选中的类型档走 —— 跟着筛就永远只显示选中那一档的数字，读起来像总数变了。
+        认不出的类型照样成键（历史上可能写进过别的值），由调用方决定要不要显示。
+        """
+        rows = self.conn.execute(
+            "SELECT media_type, COUNT(*) AS n FROM download_record GROUP BY media_type"
+        ).fetchall()
+        return {str(r["media_type"] or ""): int(r["n"]) for r in rows}
 
     def list_record_authors(self) -> List[Dict[str, Any]]:
         """作品记录里出现过的主播，给界面「按主播筛选」下拉当选项。

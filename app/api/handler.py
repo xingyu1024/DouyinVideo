@@ -271,6 +271,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                     direction=self._query_text("dir", "desc"),
                     author_uid=self._query_text("author_uid", ""),
                     author_name=self._query_text("author_name", ""),
+                    media_type=self._query_text("media_type", ""),
                 ))
             # 「按主播筛选」下拉的选项。放在 /api/records 旁边免得被当成子资源找不着
             if path == "/api/records/filters":

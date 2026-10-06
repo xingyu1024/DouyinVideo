@@ -11,28 +11,58 @@ from tools.testkit import check, section
 from tools.test_ui_style import load_tokens
 
 
-# 主页 = 播控台的主控段。旧口径"字面极简：只许一个输入框加一颗按钮"于
-# 2026-10-06 被推翻（docs/UI重构方案.md 决策点 2、D98），换成三段：
-#   命令带（粘贴/识别/发射）、状态带（三格 + 四节点流水线）、封面带（刚刚下好）。
-# 仍然不许的：假标题、表格、免链接入口、以及去站外取图 —— 封面格的画面
-# 只能来自内核的 /api/media（file:// 会被 CSP 拦，站外地址等于让首页联网）。
+# 主页 = 一行发射台。旧口径"三段式主控段（命令带 + 状态带 + 封面带）"于
+# 2026-10-07 拆开（用户："主页还是保持简洁吧，只需要粘贴链接的那一行就行"）：
+#   状态带（三格 + 四节点流水线）→ **标题栏**（那条线说的是"这台机器的通路通不通"，
+#       跟当前在哪一页无关，塞在主页里等于其余四页全都看不到它）；
+#   封面带（刚刚下好）→ 独立的**媒体库**页（它要分页、要按类型收窄、要大屏铺开）。
+# 仍然不许的：假标题、表格、免链接入口、以及去站外取图 —— 主页现在一帧画面都不画，
+# 流水线也不许留一份在这里。
 HOME_CONSOLE_JS = """
 () => {
   const home = document.querySelector('[data-page="home"]');
   if (!home) return { error: '主页没挂载' };
-  const media = [...home.querySelectorAll('.tile-media')];
+  const box = home.querySelector('[data-test="home-command"]');
+  const hr = home.getBoundingClientRect();
+  const br = box ? box.getBoundingClientRect() : null;
   return {
-    bands: ['home-command', 'home-status', 'home-strip']
-      .filter((n) => home.querySelector('[data-test="' + n + '"]')).length,
-    cells: home.querySelectorAll('[data-test^="home-cell-"]').length,
-    nodes: home.querySelectorAll('[data-test^="home-node-"]').length,
+    launchers: home.querySelectorAll('[data-test="home-command"]').length,
+    leftovers: ['home-status', 'home-strip']
+      .filter((n) => home.querySelector('[data-test="' + n + '"]')),
     inputs: home.querySelectorAll('input').length,
     headings: home.querySelectorAll('h1,h2,h3').length,
     tables: home.querySelectorAll('table').length,
     chips: home.querySelectorAll('[data-test="chip-like"],[data-test="chip-favorite"]').length,
-    tiles: home.querySelectorAll('[data-test="recent-item"]').length,
-    bad: media.filter((el) => !el.src.includes('/api/media?')).map((el) => el.src.slice(0, 60)),
-    beams: home.querySelectorAll('.beam').length,
+    tiles: home.querySelectorAll('[data-test="tile-wall"],[data-test="media-item"]').length,
+    // 流水线搬去了标题栏，主页里连一个节点都不该剩
+    nodes: home.querySelectorAll('[data-test="pipeline"]').length,
+    // 发射台居中：中心偏差（px），左右与上下各一条
+    offsetX: br ? Math.round(br.left + br.width / 2 - (hr.left + hr.width / 2)) : 999,
+    offsetY: br ? Math.round(br.top + br.height / 2 - (hr.top + hr.height / 2)) : 999,
+    // 发射台的实宽（px）：它是"一行"，铺满窗口就是又摊成了一整块
+    width: br ? Math.round(br.width) : -1,
+  };
+}
+"""
+
+# 顶栏整机仪表条：四个节点恒在，跑起来时只亮当前那一段（束流也只有一个）。
+# 它挂在标题栏上、在所有页面之上，所以这里从 document 取，不从某一页里取。
+PIPELINE_JS = """
+() => {
+  const pipe = document.querySelector('[data-test="pipeline"]');
+  if (!pipe) return { error: '标题栏里没有流水线' };
+  const nodes = [...pipe.querySelectorAll('[data-test^="pipe-node-"]')];
+  return {
+    nodes: nodes.length,
+    keys: nodes.map((el) => el.dataset.test.replace('pipe-node-', '')),
+    running: pipe.dataset.running,
+    leg: Number(pipe.dataset.leg),
+    beams: pipe.querySelectorAll('.beam').length,
+    // 被标成"正在走"的节点数：应当恰好是这一段的两头
+    now: pipe.querySelectorAll('.node.now').length,
+    inPage: document.querySelector('[data-page] [data-test="pipeline"]') ? 1 : 0,
+    inTitlebar: document.querySelector('[data-test="titlebar"] [data-test="pipeline"]')
+      ? 1 : 0,
   };
 }
 """
@@ -90,35 +120,42 @@ TABLE_CARD_FIT = """
 }
 """
 
-# 封面横带：一格一格铺开、没有折叠态（折叠是"列表"的画法，横带是"最近成果"）。
-# 横带吃掉首页剩下的整段高度（控制台不许在窗口底下留一片空），格子多时**它自己**
-# 纵向滚，整页不滚。所以这里量四件事：
-#   tiles    —— 不超过 store 一次取的 RECENT_LIMIT(20) 条；
-#   over / overflow —— 格子不许越出横带自己的左右边界，也不许横向溢出；
-#   fill     —— 网格底边贴着横带底边（差得远就是又留了一片空）；
-#   pageScroll —— 首页自己绝不能出现纵向滚动。
-RECENT_STRIP_JS = """
+# 媒体库：库里所有文件的一面墙。它取代了主页那条「刚刚下好」的横带 ——
+# 横带只露最近 20 格，"翻翻我都下过什么"却有分页、类型收窄、大屏铺开三件事要做。
+# 量四件事：
+#   items    —— 一页不超过 MEDIA_PAGE_SIZE(60)；
+#   over / overflowX —— 格子不许越出网格卡片自己的左右边界，也不许横向溢出；
+#   pageOverflow —— 整页不滚（滚动只发生在网格卡片里，卡片通高）；
+#   dense    —— 紧凑档是多列（一列说明网格没铺开，等于大屏下又留了一条空）。
+MEDIA_WALL_JS = """
 () => {
-  const band = document.querySelector('[data-test="home-strip"]');
-  const grid = band && band.querySelector('.strip-grid');
-  const home = document.querySelector('.home');
-  const items = grid ? [...grid.querySelectorAll('[data-test="recent-item"]')] : [];
-  if (!band) return { error: 'no strip' };
-  const pageScroll = home ? Math.round(home.scrollHeight - home.clientHeight) : -1;
-  if (!items.length) return { tiles: 0, cols: 0, over: 0, overflow: 0, fill: 0, pageScroll };
-  const br = band.getBoundingClientRect();
-  const gr = grid.getBoundingClientRect();
-  const over = items.filter((el) => {
-    const r = el.getBoundingClientRect();
-    return r.right > br.right + 1 || r.left < br.left - 1;
-  }).length;
+  const page = document.querySelector('[data-page="media"]');
+  if (!page) return { error: '媒体库没挂载' };
+  const card = page.querySelector('[data-test="media-grid"]');
+  const wall = page.querySelector('[data-test="tile-wall"]');
+  const items = [...page.querySelectorAll('[data-test="media-item"]')];
+  const media = [...page.querySelectorAll('.tile-media')];
+  const kinds = [...page.querySelectorAll('[data-test="media-kinds"] .seg-item')];
+  const cr = card ? card.getBoundingClientRect() : null;
   return {
-    tiles: items.length,
-    cols: getComputedStyle(grid).gridTemplateColumns.split(' ').length,
-    over: over,
-    overflow: Math.round(grid.scrollWidth - grid.clientWidth),
-    fill: Math.round(br.bottom - gr.bottom),
-    pageScroll: pageScroll,
+    card: card ? 1 : 0,
+    empty: page.querySelector('[data-test="media-empty"]') ? 1 : 0,
+    kinds: kinds.map((el) => el.dataset.kind),
+    active: kinds.filter((el) => el.getAttribute('aria-pressed') === 'true')
+      .map((el) => el.dataset.kind),
+    total: (page.querySelector('[data-test="media-total"]') || {}).textContent || '',
+    items: items.length,
+    cols: wall ? getComputedStyle(wall).gridTemplateColumns.split(' ').length : 0,
+    mediaCount: media.length,
+    fallbacks: page.querySelectorAll('.tile-fallback').length,
+    bad: media.filter((el) => !el.src.includes('/api/media?')).map((el) => el.src.slice(0, 60)),
+    over: cr ? items.filter((el) => {
+      const r = el.getBoundingClientRect();
+      return r.left < cr.left - 1 || r.right > cr.right + 1;
+    }).length : -1,
+    overflowX: card ? Math.round(card.scrollWidth - card.clientWidth) : -1,
+    pageOverflow: Math.round(page.scrollHeight - page.clientHeight),
+    pageW: Math.round(page.getBoundingClientRect().width),
   };
 }
 """
@@ -228,31 +265,54 @@ RECORDS_GRID_JS = """
 def _check_shell_and_home(page, views, switch):
     check("Vue 应用已挂载", page.locator("#app").count() > 0)
 
-    # ---- 导航：四项，且锚点与路由表一致
+    # ---- 导航：五项，且锚点与路由表一致
     actual_views = page.eval_on_selector_all(
         "[data-view]", "els => els.map(e => e.dataset.view)"
     )
-    check("导航只有四项", len(actual_views) == 4, f"实际 {actual_views}")
-    check("导航项与约定一致（主页 / 主页清单 / 下载记录 / 设置）",
+    check("导航只有五项", len(actual_views) == 5, f"实际 {actual_views}")
+    check("导航项与约定一致（主页 / 媒体库 / 主页清单 / 下载记录 / 设置）",
           sorted(actual_views) == sorted(key for key, _ in views), f"实际 {actual_views}")
     check("导航里没有独立的「下载」或「日志」页",
           "download" not in actual_views and "logs" not in actual_views, f"实际 {actual_views}")
 
-    # ---- 主页：播控台主控段（三段式，取代旧的"字面极简"）
+    # ---- 顶栏整机仪表条：流水线从主页搬上来了（P8）
+    pipe = page.evaluate(PIPELINE_JS) or {}
+    check("流水线挂在标题栏上（任何一页都看得到这台机器通不通）",
+          pipe.get("inTitlebar") == 1, str(pipe))
+    check("主页里不再留一份流水线（同一件事只有一个出处）",
+          pipe.get("inPage") == 0, str(pipe))
+    check("流水线四节点恒在（链接 / 内核 / 浏览器 / 落盘）",
+          pipe.get("keys") == ["link", "kernel", "browser", "disk"], str(pipe))
+    check("没在跑的时候流水线上一道束流都没有（常驻动画预算 0）",
+          pipe.get("running") == "false" and pipe.get("beams") == 0
+          and pipe.get("leg") == -1, str(pipe))
+    # 主页原来那三格（内核 / 浏览器 / 登录态）折进了节点与侧栏账号位：
+    # 前两个由节点自带状态，登录态交给侧栏底部那枚头像。
+    check("内核 / 浏览器的状态挂在节点自己身上（不再是主页里那三格）",
+          page.locator('[data-test="pipe-node-kernel"][data-state]').count() == 1
+          and page.locator('[data-test="pipe-node-browser"][data-state]').count() == 1
+          and page.locator('[data-test="account-card"]').count() == 1)
+
+    # ---- 主页：一行发射台（取代旧的"三段式主控段"）
     check("默认落在主页", page.locator('[data-page="home"]').count() == 1)
     console = page.evaluate(HOME_CONSOLE_JS) or {}
-    check("命令带 / 状态带 / 封面带三段都在", console.get("bands") == 3, str(console))
-    check("状态三格与流水线四节点齐",
-          console.get("cells") == 3 and console.get("nodes") == 4, str(console))
-    check("主页只有一个输入口（命令带那一条）", console.get("inputs") == 1, str(console))
-    check("主控段不写假标题、不摆表格",
+    check("主页只剩一行（旧的封面带与状态带都不在）",
+          console.get("launchers") == 1 and console.get("leftovers") == []
+          and console.get("nodes") == 0 and console.get("tiles") == 0, str(console))
+    check("主页只有一个输入口", console.get("inputs") == 1, str(console))
+    check("发射台不写假标题、不摆表格",
           console.get("headings") == 0 and console.get("tables") == 0, str(console))
     # 2026-09-25 用户要求撤掉「我的喜欢 / 我的收藏」两个免链接入口
     check("主页不再有免链接入口（喜欢 / 收藏已撤）", console.get("chips") == 0, str(console))
-    check("封面格的画面全部来自本地 /api/media（不出现 file:// 与站外地址）",
-          console.get("bad") == [], str(console.get("bad")))
-    check("没在跑的时候流水线上一道束流都没有（常驻动画预算 0）",
-          console.get("beams") == 0, str(console))
+    # 用户 2026-10-07 点名要的两条：「主页还是保持简洁吧」+ 大屏下不要一坨贴在顶上。
+    # 注意别写 `x or 999`：offset 正好为 0（完全居中）时会被当成"没测到"——
+    # 与 N36 同族（真值有业务含义时用 `is None` 判缺失，不用 `or`）。
+    off_x, off_y = console.get("offsetX"), console.get("offsetY")
+    check("发射台在窗口里水平垂直都居中",
+          isinstance(off_x, (int, float)) and abs(off_x) <= 2
+          and isinstance(off_y, (int, float)) and abs(off_y) <= 2, str(console))
+    check("发射台仍是一行（不铺满窗口、不摊成一整块面板）",
+          0 < (console.get("width") or -1) <= 720, str(console))
     check("主页没有常驻的内嵌浏览器面板",
           page.locator('[data-test="browser-dock"]').count() == 0)
 
@@ -601,6 +661,22 @@ def _check_records(page, switch):
     else:
         print("  [跳过] 作品记录没有数据，跳过固定列底色与横向溢出的检查")
 
+    # 表尾钉在内容区下沿：卡片按内容收之后，清空与分页贴着窗口底（清单页一直是这么写的，
+    # 记录页 2026-10-07 才对齐）。判据 = 表尾底边离页面内容框底边不超过 2px ——
+    # 漏了 `margin-top: auto` 时它会紧贴表格、在一张大屏上留出上千像素的空。
+    foot = page.evaluate("""() => {
+      const pageEl = document.querySelector('[data-page="records"]');
+      const footEl = document.querySelector('[data-test="records-foot"]');
+      if (!pageEl || !footEl) return { error: 'no foot' };
+      const cs = getComputedStyle(pageEl);
+      const pr = pageEl.getBoundingClientRect();
+      const fr = footEl.getBoundingClientRect();
+      return { gap: Math.round(pr.bottom
+        - (parseFloat(cs.paddingBottom) || 0) - fr.bottom) };
+    }""") or {}
+    check("表尾（清空 + 分页）钉在内容区下沿，不跟着表格缩到中间",
+          isinstance(foot.get("gap"), int) and abs(foot["gap"]) <= 2, str(foot))
+
     # ---- 视图切换：表格 / 封面切的是"怎么摆"，不是"取哪些"
     seg = page.eval_on_selector_all(
         '[data-test="record-views"] .seg-item',
@@ -631,15 +707,18 @@ def _check_records(page, switch):
         check("行内操作静止时不占视线（透明度为 0，靠悬浮揭示）",
               isinstance(rest, (int, float)) and 0 <= rest < 0.05, f"实际 {rest}")
         # 悬浮揭示：格子由 IntersectionObserver 逐帧放行，第一次 hover 之后画面
-        # 到位还可能把这一格往下顶半行 —— 指针就落到邻格上了。所以补一次 hover，
-        # 并且读"这一枚自己的操作层"，不是文档里的第一枚。
+        # 到位还可能把这一格往下顶半行 —— 指针就落到邻格上了（`.tile:hover` 于是
+        # 不成立）。这是布局稳定前的窗口，实测会抖动，所以给有限次重试而不是靠
+        # 一次赌中；读的始终是"这一枚自己的操作层"，不是文档里的第一枚。
         tile = page.locator('[data-test="grid-item"]').first
-        tile.hover()
-        page.wait_for_timeout(320)
-        tile.hover()
-        page.wait_for_timeout(320)
-        hover_ops = tile.locator(".tile-ops").evaluate(
-            "el => parseFloat(getComputedStyle(el).opacity)")
+        hover_ops = 0.0
+        for _ in range(4):
+            tile.hover()
+            page.wait_for_timeout(320)
+            hover_ops = tile.locator(".tile-ops").evaluate(
+                "el => parseFloat(getComputedStyle(el).opacity)")
+            if isinstance(hover_ops, (int, float)) and hover_ops > 0.95:
+                break
         check("悬浮到那一格时操作真的浮出来（不是一层点不到的透明壳）",
               isinstance(hover_ops, (int, float)) and hover_ops > 0.95, f"实际 {hover_ops}")
 
@@ -725,90 +804,133 @@ def _check_records(page, switch):
     page.wait_for_timeout(420)
 
 
-def _check_recent(page, switch):
-    # ---- 主页封面横带：铺满剩下那段高度，点一格直接预览 ----
-    switch(page, "home")
+def _check_media(page, switch):
+    # ---- 媒体库：库里所有文件的一面墙（取代主页那条「刚刚下好」的横带） ----
+    check("能切到「媒体库」页", switch(page, "media"))
+    # 切过去的第一时间读一次页头：这一页要取 60 行、每行还要算 file_exists，
+    # 是本项目里最慢的一条请求，store 的初值又是 0 条 —— 不挡一下就会先闪一句
+    # 「共 0 个文件 / 媒体库还是空的」，读起来像后端返回了空库。
+    flash = page.evaluate(
+        "() => { const el = document.querySelector('[data-test=\"media-total\"]');"
+        " return el ? el.textContent.trim() : null; }")
+    # 等它自己报"数据到位"（MediaView 的 ready），别拿固定时长赌
+    page.wait_for_selector('[data-page="media"][data-ready="true"]', timeout=8000)
     page.wait_for_timeout(700)
-    if page.locator('[data-test="recent-item"]').count() == 0:
-        print("  [跳过] 库里没有下载记录，跳过最近下载的检查")
-    else:
-        strip = page.evaluate(RECENT_STRIP_JS) or {}
-        check("横带画的就是 store 里那 20 条以内（条数由 RECENT_LIMIT 单源决定）",
-              0 < (strip.get("tiles") or 0) <= 20, str(strip))
-        check("封面格不越出横带自己的左右边界，也不横向溢出",
-              strip.get("over") == 0 and strip.get("overflow") == 0, str(strip))
-        check("横带铺满首页剩下那段（格子多了自己滚，不给窗口留一片空）",
-              (strip.get("fill") or 0) <= 2 and (strip.get("pageScroll") or 0) <= 1,
-              str(strip))
+    wall = page.evaluate(MEDIA_WALL_JS) or {}
+    check("取数没回来之前页头一个数字都不报（不许闪一个假的「共 0 个文件」）",
+          not flash or not flash.startswith("共 0 个文件"), str(flash))
+    check("媒体库挂出了网格卡片（滚动发生在卡片里，整页不滚）",
+          wall.get("card") == 1 and (wall.get("pageOverflow") or 0) <= 1, str(wall))
+    check("类型档五档齐（全部 / 视频 / 图片 / 音频 / 其他），默认停在「全部」",
+          wall.get("kinds") == ["all", "video", "image", "audio", "other"]
+          and wall.get("active") == ["all"], str(wall))
+    check("媒体库有排序控件", page.locator('[data-test="media-sort"]').count() == 1)
 
-        def open_and_close(target) -> bool:
-            """点一条最近下载，看预览弹窗有没有起来，起来后用 Esc 收掉。"""
-            target.first.click()
-            page.wait_for_timeout(900)
-            opened = page.locator('[data-test="preview-modal"]').count() == 1
-            page.keyboard.press("Escape")
-            page.wait_for_timeout(600)
-            return opened
+    if not wall.get("items"):
+        check("库空着时给的是空态（不是一片白）", wall.get("empty") == 1, str(wall))
+        print("  [跳过] 库里没有下载记录，跳过媒体库网格的量测")
+        return
 
-        # 文件已不在的记录不许再落进旧兜底（打开资源管理器）。把接口拦下来，
-        # 只数有没有请求，不真让外壳去开外部程序。
-        open_calls: list = []
+    # 每页 60 是 MEDIA_PAGE_SIZE：这一页算的正是"它有没有真的照这个数取"
+    check("一页不超过 60 张（MEDIA_PAGE_SIZE 单源）",
+          0 < (wall.get("items") or 0) <= 60, str(wall))
+    check("紧凑档是多列的墙（只有一列就等于大屏下又留了一条空）",
+          (wall.get("cols") or 0) >= 3, str(wall))
+    check("封面格不越出网格卡片自己的左右边界，也不横向溢出",
+          wall.get("over") == 0 and wall.get("overflowX") == 0, str(wall))
+    check("封面画面全部来自本地 /api/media（不出现 file:// 与站外地址）",
+          wall.get("bad") == [], str(wall.get("bad")))
 
-        def stub_open_dir(route):
-            open_calls.append(route.request.post_data)
-            route.fulfill(status=200, content_type="application/json",
-                          body='{"ok":true}')
-
-        open_pattern = re.compile(r"/api/system/open-dir$")
-        page.route(open_pattern, stub_open_dir)
-        try:
-            missing = page.locator(
-                '[data-test="recent-item"][data-file-exists="false"]')
-            if missing.count():
-                missing.first.click()
-                page.wait_for_timeout(450)
-                check("文件已不在时点击最近下载不打开外部程序", not open_calls,
-                      str(open_calls))
-                check("文件已不在时也不弹空预览",
-                      page.locator('[data-test="preview-modal"]').count() == 0)
-                page.keyboard.press("Escape")
-                page.wait_for_timeout(300)
-            else:
-                print("  [跳过] 最近下载里没有文件已丢失的记录，跳过缺失文件点击检查")
-        finally:
-            page.unroute(open_pattern)
-
-        video = page.locator(
-            '[data-test="recent-item"][data-media="video"][data-file-exists="true"]')
-        if video.count() == 0:
-            print("  [跳过] 最近下载里没有文件仍在的视频，跳过预览检查")
-        else:
-            check("点最近下载会打开预览弹窗", open_and_close(video))
-            closed = page.evaluate(
-                "() => { const el = document.querySelector('[data-test=\"preview-modal\"]');"
-                " return !el || !el.getClientRects().length; }"
-            )
-            check("预览弹窗能关掉（Esc）", closed is True)
-        # 图集的代表行是首图那个文件、不是目录，所以点它应当进弹窗。
-        # 曾经它被划到"预览不了"，一下去就弹资源管理器（2026-10-03 用户报），
-        # 这条断言拦的就是那次分流写错。文件被搬走了也没关系：弹窗照样起得来，
-        # 只是里面换成"文件读不出来"，起没起弹窗才是这一项要看的。
-        album = page.locator(
-            '[data-test="recent-item"][data-media="image_album"]'
-            '[data-file-exists="true"]')
-        if album.count() == 0:
-            print("  [跳过] 最近下载里没有文件仍在的图集，跳过图集预览检查")
-        else:
-            check("点图集首图进预览弹窗（不是打开资源管理器）",
-                  open_and_close(album))
-        # 横带只露最近 10 格，剩下的出口是「查看全部」——它是一次跳转，
-        # 不是把横带拉长（首页不承担翻库这件事）。
-        page.locator('[data-test="recent-all"]').first.click()
+    def open_and_close(target) -> bool:
+        """点一格，看预览弹窗有没有起来，起来后用 Esc 收掉。"""
+        target.first.click()
+        page.wait_for_timeout(900)
+        opened = page.locator('[data-test="preview-modal"]').count() == 1
+        page.keyboard.press("Escape")
         page.wait_for_timeout(600)
-        check("横带的「查看全部」跳到下载记录页",
-              page.locator('[data-page="records"]').count() == 1)
-        switch(page, "home")
-        page.wait_for_timeout(500)
+        return opened
+
+    # 文件已不在的记录不许落进旧兜底（打开资源管理器）。把接口拦下来，
+    # 只数有没有请求，不真让外壳去开外部程序。
+    open_calls: list = []
+
+    def stub_open_dir(route):
+        open_calls.append(route.request.post_data)
+        route.fulfill(status=200, content_type="application/json", body='{"ok":true}')
+
+    open_pattern = re.compile(r"/api/system/open-dir$")
+    page.route(open_pattern, stub_open_dir)
+    try:
+        missing = page.locator(
+            '[data-test="media-item"][data-file-exists="false"]')
+        if missing.count():
+            missing.first.click()
+            page.wait_for_timeout(450)
+            check("文件已不在时点封面不打开外部程序", not open_calls, str(open_calls))
+            check("文件已不在时也不弹空预览",
+                  page.locator('[data-test="preview-modal"]').count() == 0)
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(300)
+        else:
+            print("  [跳过] 媒体库里没有文件已丢失的记录，跳过缺失文件点击检查")
+    finally:
+        page.unroute(open_pattern)
+
+    video = page.locator(
+        '[data-test="media-item"][data-media="video"][data-file-exists="true"]')
+    if video.count() == 0:
+        print("  [跳过] 媒体库里没有文件仍在的视频，跳过预览检查")
+    else:
+        check("点封面会打开预览弹窗", open_and_close(video))
+        closed = page.evaluate(
+            "() => { const el = document.querySelector('[data-test=\"preview-modal\"]');"
+            " return !el || !el.getClientRects().length; }"
+        )
+        check("预览弹窗能关掉（Esc）", closed is True)
+
+    # 图集的代表行是首图那个文件、不是目录，所以点它应当进弹窗（2026-10-03 用户报过
+    # 一次分流写错：一下去就弹资源管理器）。
+    album = page.locator(
+        '[data-test="media-item"][data-media="image_album"][data-file-exists="true"]')
+    if album.count() == 0:
+        print("  [跳过] 媒体库里没有文件仍在的图集，跳过图集预览检查")
+    else:
+        check("点图集首图进预览弹窗（不是打开资源管理器）", open_and_close(album))
+
+    # ---- 类型收窄：必须把类型发给内核，而不是把一页 60 条在前端滤一遍。
+    #      前端滤会让"这一档里到底有多少"永远是错的（第 2 页的图片翻不到）。
+    queries: list = []
+    records_pattern = re.compile(r"/api/records\?")
+
+    def record_query(route):
+        queries.append(parse_qs(urlparse(route.request.url).query))
+        route.continue_()
+
+    page.route(records_pattern, record_query)
+    try:
+        page.locator('[data-test="media-kinds"] [data-kind="image"]').click()
+        page.wait_for_timeout(900)
+        last = queries[-1] if queries else {}
+        check("点「图片」档把类型收窄发给了内核（image_album + image 一起）",
+              (last.get("media_type") or [""])[0] == "image_album,image",
+              str(last)[:200])
+        check("排序也进了同一条请求（不是只在界面上摆了个下拉）",
+              (last.get("order") or [""])[0] == "published"
+              and (last.get("dir") or [""])[0] == "desc", str(last)[:200])
+        kinds = page.eval_on_selector_all(
+            '[data-test="media-item"]',
+            "els => [...new Set(els.map((e) => e.dataset.media))]")
+        check("收窄之后墙上只剩这一档的类型",
+              set(kinds) <= {"image", "image_album"}, f"实际 {kinds}")
+        after = page.evaluate(MEDIA_WALL_JS) or {}
+        check("段控件的选中态跟着切到「图片」", after.get("active") == ["image"], str(after))
+    finally:
+        page.unroute(records_pattern)
+        page.locator('[data-test="media-kinds"] [data-kind="all"]').click()
+        page.wait_for_timeout(800)
+
+    switch(page, "home")
+    page.wait_for_timeout(400)
 
 
 def _check_settings_and_tasks(page, home_input, row_count, switch):
@@ -832,6 +954,17 @@ def _check_settings_and_tasks(page, home_input, row_count, switch):
     check("分区导航贴到内容区左沿（与外壳侧栏接缝对齐）",
           rail and abs(rail["x"] - seam) <= 1.5,
           f"导航 x={rail and rail['x']:.0f}，外壳右沿 x={seam:.0f}")
+
+    # 面板宽度与格数只在**大屏断点**（≥1800px）里变，常规窗口下必须还是
+    # 940 宽、两列一排 —— 这一条钉的就是"边界之外一个像素都不动"，因为
+    # 940 是阅读长度的约束（docs/DESIGN.md 的几何表），放宽靠"加一列"而不是拉宽格子。
+    panel = page.locator('[data-test="settings-panel"]').bounding_box()
+    check("常规窗口下面板仍是 940 的阅读宽度（放宽只发生在大屏断点里）",
+          panel and 900 <= panel["width"] <= 941, str(panel and round(panel["width"])))
+    cols = page.evaluate(
+        "() => { const el = document.querySelector('.items');"
+        " return el ? getComputedStyle(el).gridTemplateColumns.split(' ').length : -1; }")
+    check("开关仍是两列一排（三列只在大屏断点里出现）", cols == 2, f"实际 {cols} 列")
 
     page.locator('[data-test="nav-appearance"]').first.click()
     page.wait_for_timeout(500)
@@ -1048,6 +1181,19 @@ def _check_overlays(page, switch) -> None:
               page.locator('[data-test="taskbar"]').count() == 1,
               f"桩命中 {len(hits)} 次：{hits[:2]}")
 
+        # 整机仪表条：跑起来时只亮"正在走"的那一段，且只画一道束流。
+        # 这两条合起来就是常驻动画预算那一条（运行中 2 个：走带条 + 流水线束流）。
+        pipe = page.evaluate(PIPELINE_JS) or {}
+        # `leg` 为 0 是合法值（"链接 → 内核"那一段），别用 `or -1` 把 0 当缺失。
+        leg = pipe.get("leg")
+        check("跑起来时流水线报自己在跑，并指出骑在哪一段",
+              pipe.get("running") == "true"
+              and isinstance(leg, int) and 0 <= leg <= 2, str(pipe))
+        check("流水线只画一道束流（不是三段同时亮）",
+              pipe.get("beams") == 1, str(pipe))
+        check("正在走的那一段两头被点亮（其它节点各归各位）",
+              pipe.get("now") == 2 and pipe.get("nodes") == 4, str(pipe))
+
         page.locator('[data-test="open-detail"]').first.click()
         page.wait_for_selector('[data-test="detail-drawer"]', timeout=8000)
         page.wait_for_timeout(420)
@@ -1185,7 +1331,7 @@ def check_interface(desktop: "Desktop") -> None:
         home_input = _check_shell_and_home(page, VIEWS, switch)
         row_count = _check_authors(page, switch)
         _check_records(page, switch)
-        _check_recent(page, switch)
+        _check_media(page, switch)
         _check_settings_and_tasks(page, home_input, row_count, switch)
         _check_overlays(page, switch)
 

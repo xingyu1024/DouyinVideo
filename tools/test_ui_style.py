@@ -507,17 +507,20 @@ BANNED_EFFECTS = (
 #   面板层管轮廓（GlowBorder 给可停留的卡片一圈边光）
 #   元素层管动作（BorderBeam 只给走带条、TextShimmer 只给页头标题、
 #                NumberTicker 只给会变的计数）
-#   主控段管"该按了"（GlowingInput 的边=键盘在这儿、ShimmerButton 的扫光=主操作、
-#                AnimatedBeam 的束流=任务正走在哪一段、Sparkles 撒完就停=还没有作品、
-#                AnimatedTooltip 的浮卡=横带里写不下的那行字）
+#   仪表层管"这台机器通不通"（AnimatedBeam 的束流只骑在标题栏流水线的当前那一段）
+#   发射层管"该按了"（GlowingInput 的边=键盘在这儿、ShimmerButton 的扫光=主操作）
+#   空态层管"这儿还没有东西"（Sparkles 撒完就停）
 #   影像层管"这一格里有东西"（GlareCard 的镀膜只在封面网格上，表格里不镀膜 ——
-#                同一份数据换摆法时，光跟着"能不能点开画面"走，不跟着视图走）
+#                同一份数据换摆法时，光跟着"能不能点开画面"走，不跟着视图走；
+#                AnimatedTooltip 的浮卡补的是紧凑档封面底下写不下的那行字）
 # 串层就是失控：走带条的光一旦进了某个页面，那一页和其余页就不是一套皮了。
 EFFECT_HOSTS: Dict[str, Tuple[str, ...]] = {
     "PatternBackground": ("components/AppBackground.vue",),
     "BorderBeam": ("components/TaskBar.vue",),
     "CardSpotlight": ("layouts/AppShell.vue",),
-    "GlareCard": ("views/RecordsView.vue",),
+    # 封面网格抽成了 components/MediaGrid.vue，影像层的落点跟着它走 ——
+    # 记录页的「封面」视图与媒体库共用这一份，两个调用点各写一遍必然漂。
+    "GlareCard": ("components/MediaGrid.vue",),
     "GlowBorder": (
         "views/AuthorListView.vue",
         "views/RecordsView.vue",
@@ -527,13 +530,17 @@ EFFECT_HOSTS: Dict[str, Tuple[str, ...]] = {
         "views/AuthorListView.vue",
         "views/RecordsView.vue",
         "views/SettingsView.vue",
+        "views/MediaView.vue",
     ),
     "NumberTicker": (
         "views/AuthorListView.vue",
         "views/RecordsView.vue",
+        "views/MediaView.vue",
     ),
-    "AnimatedBeam": ("views/HomeView.vue",),
-    "Sparkles": ("views/HomeView.vue",),
+    # 流水线从主页搬进标题栏（P8），束流的宿主跟着搬进 StatusPipeline。
+    "AnimatedBeam": ("components/StatusPipeline.vue",),
+    # 空态星尘跟着"还没有东西"那句走：主页的封面带搬去了媒体库。
+    "Sparkles": ("views/MediaView.vue",),
     "GlowingInput": (
         "views/HomeView.vue",
         # 清单页的搜索框也等键盘：追光的边说的是"敲这儿"，不是"这是首页"。
@@ -541,15 +548,16 @@ EFFECT_HOSTS: Dict[str, Tuple[str, ...]] = {
         "views/AuthorListView.vue",
     ),
     "ShimmerButton": ("views/HomeView.vue",),
-    "AnimatedTooltip": ("views/HomeView.vue",),
+    # 浮卡是为"格子底下写不下的那行字"做的：紧凑档的封面不写字，靠它补回来。
+    "AnimatedTooltip": ("components/MediaGrid.vue",),
 }
 
 # 挂了覆盖层的宿主类名。覆盖层是 position:absolute，宿主没有 position:relative
 # 时它会一路找到 fixed 的背景层，边光直接框住整个窗口。
 RELATIVE_HOSTS = (
     ("components/TaskBar.vue", ".transport"),
-    ("views/HomeView.vue", ".pipeline"),      # AnimatedBeam 贴在流水线上面
-    ("views/HomeView.vue", ".strip-empty"),   # Sparkles 只在空态那一格里撒
+    ("components/StatusPipeline.vue", ".pipeline"),   # AnimatedBeam 贴在流水线上面
+    ("views/MediaView.vue", ".media-empty"),          # Sparkles 只在空态那一格里撒
     ("components/inspira/GlowingInput.vue", ".glowing-input"),
     ("components/inspira/AnimatedTooltip.vue", ".tooltip-host"),
     ("components/inspira/GlareCard.vue", ".glare-card"),
@@ -574,6 +582,21 @@ AMBIENT_ANIMATION = {
 
 def src_text(rel: str) -> str:
     return (SRC / rel).read_text(encoding="utf-8")
+
+
+def dynamic_mounts(text: str) -> set:
+    """`:is="…"` 表达式里出现的组件名（PascalCase）。
+
+    动态挂载（`<component :is="dense ? AnimatedTooltip : GlareCard">`）里没有
+    `<GlareCard` 这种字面量，只按静态写法扫会把它误判成"孤儿组件 + 白名单死条目"
+    —— 媒体库的紧凑档就是这么挂的（P8 抽 MediaGrid 时踩到）。
+    只从 `:is` 的表达式里取 PascalCase 词，调用方再与已知组件名取交集，
+    所以这一步不会放过任何一种真实存在的光效组件。
+    """
+    names: set = set()
+    for expr in re.findall(r':is="([^"]+)"', text):
+        names |= set(re.findall(r"\b([A-Z][A-Za-z0-9]+)\b", expr))
+    return names
 
 
 def css_rule(text: str, selector: str) -> Optional[str]:
@@ -617,8 +640,9 @@ def guard_effects() -> None:
         if INSPIRA_DIR in path.parents:
             continue
         text = path.read_text(encoding="utf-8")
+        dynamic = dynamic_mounts(text)
         for name in BANNED_EFFECTS:
-            if f"<{name}" in text:
+            if f"<{name}" in text or name in dynamic:
                 banned_hosts.append(
                     f"{path.relative_to(SRC).as_posix()} 挂了 <{name}>")
     check("禁用名单没有翻案（极光 / 粒子 / 流星 / 霓虹边 / 3D 卡 / dock 表的是营销页）",
@@ -666,9 +690,12 @@ def guard_effects() -> None:
             continue
         text = path.read_text(encoding="utf-8")
         rel = path.relative_to(SRC).as_posix()
-        mounted.update(stem for stem in comp_stems if f"<{stem}" in text)
+        # 静态 `<X` 与动态 `:is="… X …"` 都算挂上了（见 dynamic_mounts 的说明）
+        here = {stem for stem in comp_stems if f"<{stem}" in text}
+        here |= (dynamic_mounts(text) & comp_stems)
+        mounted.update(here)
         for name, allowed in EFFECT_HOSTS.items():
-            if f"<{name}" not in text:
+            if name not in here:
                 continue
             used.add(name)
             if rel not in allowed:
@@ -729,21 +756,34 @@ def guard_effects() -> None:
     check("hover 点亮规则带 !important（SFC scoped 样式无分层，抢不过就是死代码）",
           "opacity: var(--gb-hot) !important" in entry)
 
-    # ---- 6.5 主页是播控台的主控段，不是留白 ----
-    # 旧口径"字面极简：除输入框与按钮外不许有别的元素"于 2026-10-06 被推翻
-    # （docs/UI重构方案.md 决策点 2、D98）。新口径是三段各有职责，光效仍然只有一层。
+    # ---- 6.5 主页只剩一行，流水线搬进标题栏 ----
+    # 旧口径"三段式主控段"（命令带 + 状态带 + 封面带）于 2026-10-07 拆开：
+    # 状态带（三格 + 四节点流水线）搬进**标题栏** —— 那条线说的是"这台机器的通路
+    # 通不通"，跟当前在看哪一页无关，塞在主页里等于其余四页全都看不到它；
+    # 封面带（刚刚下好）独立成**媒体库**页。主页于是回到一行发射台（D101）。
     home = src_text("views/HomeView.vue")
     home_effects = sorted(n for n in EFFECT_HOSTS if f"<{n}" in home)
-    check("主页三段的光效都属于主控段（命令带 / 流水线 / 空态 / 浮卡）",
-          set(home_effects) <= {"GlowBorder", "AnimatedBeam", "Sparkles",
-                                "GlowingInput", "ShimmerButton", "AnimatedTooltip"},
+    check("主页的光效只剩发射台那一档（输入框追光 + 主按钮扫光）",
+          set(home_effects) <= {"GlowingInput", "ShimmerButton"},
           "主页上的光效：" + ", ".join(home_effects))
-    for band in ("home-command", "home-status", "home-strip"):
-        check(f"主控段三段齐（{band}）", f'data-test="{band}"' in home)
+    check("主页只剩一行（粘贴 / 识别 / 发射），旧的封面带与状态带都不在",
+          'data-test="home-command"' in home
+          and 'data-test="home-strip"' not in home
+          and 'data-test="home-status"' not in home
+          and "<AnimatedBeam" not in home and "<Sparkles" not in home)
+    check("发射台在窗口里垂直居中（大屏下不留一坨贴顶的内容）",
+          "margin: auto" in home and "display: flex" in home)
+
+    pipe = src_text("components/StatusPipeline.vue")
+    check("流水线挂在标题栏上（任何一页都看得到这台机器通不通）",
+          "<StatusPipeline" in shell and 'data-test="pipeline"' in pipe)
     check("流水线只许一道束流（常驻动画预算：运行中走带条 1 + 流水线 1）",
-          home.count("<AnimatedBeam") == 1, f"实际 {home.count('<AnimatedBeam')} 处")
+          pipe.count("<AnimatedBeam") == 1, f"实际 {pipe.count('<AnimatedBeam')} 处")
     check("束流由 leg 决定挂哪一段，不是每段都画",
-          "v-if=\"leg >= 0" in home)
+          'v-if="leg >= 0' in pipe)
+    check("三格状态折进了节点（内核 / 浏览器自带状态，登录态归侧栏账号位）",
+          "session.connected" in pipe and "browser.attached" in pipe
+          and "home-cell-" not in home)
 
 
 def main() -> int:

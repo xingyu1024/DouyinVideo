@@ -32,10 +32,15 @@ from typing import Any, Dict, List
 ROOT = Path(__file__).resolve().parent.parent
 UI_SRC = ROOT / "ui" / "src"
 MEDIA_MODULE = UI_SRC / "utils" / "media.js"
+# 会拿共用模块做「能不能预览 / 显示成什么类型」判断的地方，一个都不能漏。
+# 2026-10-07（P8）换过一轮：主页原先画一条封面横带、自己是第一处调用点；横带搬进
+# 「媒体库」页之后主页**一帧画面都不画**，判断权交给共用的渲染器 components/MediaGrid.vue
+# （记录页封面视图与媒体库同吃这一份），两个页面级按钮各在 RecordsView / MediaView。
 CALL_SITES = (
-    UI_SRC / "views" / "HomeView.vue",
+    UI_SRC / "components" / "MediaGrid.vue",
     UI_SRC / "components" / "MediaPreview.vue",
     UI_SRC / "views" / "RecordsView.vue",
+    UI_SRC / "views" / "MediaView.vue",
 )
 
 if str(ROOT) not in sys.path:
@@ -192,7 +197,7 @@ def guard_single_source() -> None:
         text = strip_comments(path.read_text(encoding="utf-8"))
         if "utils/media" not in text:
             not_imported.append(path.name)
-    check("主页点击 / 弹窗渲染 / 记录页按钮都从共用模块取判断",
+    check("封面网格 / 弹窗渲染 / 两个页面的按钮都从共用模块取判断",
           not not_imported, f"没引共用模块：{not_imported}")
 
     # 旧的错误假设留在文案里会继续误导下一个人：图集不是目录，是首图那个文件

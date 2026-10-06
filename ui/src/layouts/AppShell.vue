@@ -22,6 +22,7 @@ import { useRoute, useRouter } from "vue-router";
 import { NButton, NInput, NModal, NTooltip } from "naive-ui";
 import AppIcon from "../components/AppIcon.vue";
 import BrowserDock from "../components/BrowserDock.vue";
+import StatusPipeline from "../components/StatusPipeline.vue";
 import TaskBar from "../components/TaskBar.vue";
 import TaskDetailDrawer from "../components/TaskDetailDrawer.vue";
 import UpdateDialog from "../components/UpdateDialog.vue";
@@ -36,12 +37,16 @@ const route = useRoute();
 const win = window.desktopAPI?.windowControl;
 
 /**
- * 图标轨的四项。没有 badge：计数在各自页面的标题旁边，侧栏只回答"去哪"。
+ * 图标轨的项。没有 badge：计数在各自页面的标题旁边，侧栏只回答"去哪"。
  * 186px 那版把"主页清单 30"摆在轨道里，于是每一页的数字都要在这里再占一行，
  * 而这里看到的 30 和页面标题上的 30 是同一个数——重复不是信息。
+ *
+ * 顺序就是"从入口到仓库"：主页是发射台，媒体库是刚下下来的东西，
+ * 主页清单管"跟着谁"，下载记录管"哪一次下的"，设置收尾。
  */
 const NAV = [
   { key: "home", label: "主页", icon: "home", path: "/" },
+  { key: "media", label: "媒体库", icon: "gallery", path: "/media" },
   { key: "authors", label: "主页清单", icon: "list", path: "/authors" },
   { key: "records", label: "下载记录", icon: "history", path: "/records" },
   { key: "settings", label: "设置", icon: "settings", path: "/settings" },
@@ -232,12 +237,23 @@ onMounted(() => {
           <span>{{ status.text }}</span>
           <template v-if="statusNote">
             <span class="h-3 w-px bg-[var(--line-strong)]" />
-            <span class="t-dim clip max-w-[320px]">{{ statusNote }}</span>
+            <!-- 240 → 200px（P8）：标题栏中间让给了流水线，这半句说明不是唯一出处
+                 （任务详情抽屉里有完整的一份），所以它先让位。 -->
+            <span class="t-dim clip max-w-[200px]">{{ statusNote }}</span>
           </template>
         </div>
       </div>
 
-      <div class="app-no-drag flex items-center gap-1">
+      <!-- 整机仪表条：流水线常驻居中（P8 从主页搬上来）。
+           放在标题栏而不是某一页里，是因为它说的是"这台机器的通路通不通"——
+           任何一页都可能想知道内核连上没有，而它跟"当前在看哪一页"无关。
+           中间这层 flex-1 是让它**真正居中**：直接当 justify-between 的中间项会
+           被左右两侧的宽度差推得偏右。 -->
+      <div class="flex min-w-0 flex-1 justify-center">
+        <StatusPipeline />
+      </div>
+
+      <div class="app-no-drag flex shrink-0 items-center gap-1">
         <!-- 任务详情常驻：以前只有打开内嵌浏览器才点得到，任务跑完或没开浏览器
              就彻底没入口了。它看的是实时日志与进度，本来就与浏览器无关。 -->
         <n-tooltip trigger="hover" placement="bottom">
