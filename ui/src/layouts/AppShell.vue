@@ -1,10 +1,17 @@
 <script setup>
 /**
- * 应用外壳：自绘标题栏 + 侧边导航 + 全局任务条 + 页面容器 + 内嵌浏览器停靠面板。
+ * 应用外壳：自绘标题栏 + 64px 图标轨 + 页面容器 + 内嵌浏览器停靠面板 + 底部走带条。
  *
  * 标题栏是自绘的（Electron 侧 frame: false），所以拖拽区必须用
  * `-webkit-app-region: drag` 标出来，里面的按钮一律加 `app-no-drag` ——
  * 少了这一条按钮就点不动，这是无边框窗口最常见的翻车点。
+ *
+ * 这一版把外壳当"机器"重排了三件事：
+ *   侧栏  186px 带字 → 64px 图标轨。标签只在悬停时从右侧浮出（纯 CSS，
+ *         不包 tooltip），计数干脆不放在这里 —— 侧栏管"去哪"，数字归页面标题。
+ *   标题栏 只留品牌、状态灯、两个功能图标、窗口控制。cookie 条数并进账号的
+ *         tooltip，接管状态改成浏览器按钮自己的亮法：遥测回到它描述的那个东西身上。
+ *   任务条 从标题栏下面移到窗口下沿（走带条），出现/消失不再推动内容区。
  *
  * 内嵌浏览器（Electron 原生层）**不常驻**：折叠时被挪到窗口左上角 1×1 像素处，
  * 只在需要人工介入（登录 / 人机验证）或用户点主页链接时才占位置。
@@ -20,8 +27,7 @@ import TaskDetailDrawer from "../components/TaskDetailDrawer.vue";
 import UpdateDialog from "../components/UpdateDialog.vue";
 import AppBackground from "../components/AppBackground.vue";
 import CardSpotlight from "../components/inspira/CardSpotlight.vue";
-import NumberTicker from "../components/inspira/NumberTicker.vue";
-import { answerAsk, browser, data, dialogOpen, downloading, hasDesktop, hasNews, loggedIn, openBrowser, popOverlay, pushOverlay, ready, session, task, taskbarHidden, taskbarTall, update } from "../api";
+import { answerAsk, browser, dialogOpen, downloading, hasDesktop, hasNews, loggedIn, openBrowser, popOverlay, pushOverlay, ready, session, task, taskbarHidden, taskbarTall, update } from "../api";
 import { parkBrowserView } from "../utils/browser-view";
 import { avatarChar as pickAvatarChar } from "../utils/format";
 
@@ -29,16 +35,15 @@ const router = useRouter();
 const route = useRoute();
 const win = window.desktopAPI?.windowControl;
 
+/**
+ * 图标轨的四项。没有 badge：计数在各自页面的标题旁边，侧栏只回答"去哪"。
+ * 186px 那版把"主页清单 30"摆在轨道里，于是每一页的数字都要在这里再占一行，
+ * 而这里看到的 30 和页面标题上的 30 是同一个数——重复不是信息。
+ */
 const NAV = [
   { key: "home", label: "主页", icon: "home", path: "/" },
-  {
-    key: "authors", label: "主页清单", icon: "list", path: "/authors",
-    badge: () => data.authors.total,
-  },
-  {
-    key: "records", label: "下载记录", icon: "history", path: "/records",
-    badge: () => data.records.count,
-  },
+  { key: "authors", label: "主页清单", icon: "list", path: "/authors" },
+  { key: "records", label: "下载记录", icon: "history", path: "/records" },
   { key: "settings", label: "设置", icon: "settings", path: "/settings" },
 ];
 
@@ -50,7 +55,7 @@ const current = computed(() => route.meta?.view || "home");
  * 光条是 .nav 里**唯一一个**绝对定位元素，靠 translateY 滑到当前项 ——
  * 不用每一项各画一根 ::before，因为"会滑"才是这条光的信息量：
  * 指针一进侧栏，眼睛能跟着光知道界面切到了哪一页。
- * 位移量按 36px 项高 + 2px 间距写死成 38px 一档，改任一个都要跟着改。
+ * 一档的位移量在样式里由 --nav-item-h 与 --nav-gap 算出来，这里只给下标。
  */
 const navIndex = computed(() => {
   const i = NAV.findIndex((item) => item.key === current.value);
@@ -61,19 +66,15 @@ function go(item) {
   if (route.path !== item.path) router.push(item.path);
 }
 
-function badgeOf(item) {
-  const value = item.badge ? item.badge() : 0;
-  return value > 0 ? value : 0;
-}
-
 /**
- * 侧栏更新入口的文案：包下好了就说"重启"，下载中报百分比，其余只说"有新版"。
- * 下载中也要有这条路 —— 弹框收起来之后，这是唯一的回路。
+ * 侧栏更新入口的提示：包下好了就说"重启"，下载中报百分比，其余只说"有新版"。
+ * 图标轨上只剩那颗点，所以这句话整个挪进 tooltip；下载中也要有这条路 ——
+ * 弹框收起来之后，这是唯一的回路。
  */
-const updateChipText = computed(() => {
-  if (ready.value) return "重启安装新版";
-  if (downloading.value) return `下载中 ${update.percent}%`;
-  return "有新版本可用";
+const updateTip = computed(() => {
+  if (ready.value) return "新版本已下载好，点击重启安装";
+  if (downloading.value) return `新版下载中 ${update.percent}%，点击查看详情`;
+  return "有新版本可用，点击查看详情并决定是否更新";
 });
 
 function openUpdate() {
@@ -100,14 +101,33 @@ const status = computed(() => {
   return STATUS[task.state] || STATUS.idle;
 });
 
-const showTaskTitle = computed(() => task.running && task.label);
+/**
+ * 状态胶囊后面那半句说明。
+ *
+ * 只在**没在跑**的时候出现：跑起来之后任务名与进度都在底部走带条上，
+ * 标题栏再报一遍就是同一件事的两个出处，一改就漏改。
+ * 跑完那一下还是要说（"完成 48 / 48"这类），否则点完停止就什么都不剩了。
+ */
+const statusNote = computed(() => (!task.running ? task.detail || "" : ""));
+
 const detailOpen = ref(false);
 
-/* —— 侧栏底部的账号卡 ——
+/* —— 图标轨底部的账号位 ——
    登录态与主页的「去登录」同一个口径，都以内核的 logged_in 为准（看有没有
-   sessionid 之类的凭据，而不是 cookie 条数）。昵称是登录时从个人页顺手
-   记下来的，读不到就只显示登录状态，不显示昵称。 */
+   sessionid 之类的凭据，而不是 cookie 条数）。昵称、cookie 条数、配置库版本
+   全部收进 tooltip：图标轨上没有文字的位置，而这三样都是"点开才要看"的。 */
 const accountName = computed(() => session.health.account?.nickname || "");
+const cookieCount = computed(() => session.health.cookies || 0);
+
+const accountTip = computed(() =>
+  [
+    loggedIn.value
+      ? `已登录${accountName.value ? " · " + accountName.value : ""}`
+      : "未登录，点此扫码登录",
+    `已保存 ${cookieCount.value} 条 Cookie`,
+    `配置库 v${session.system.schema || "—"}`,
+  ].join(" · ")
+);
 
 /** 头像占位：取昵称首个字符，与主页清单共用 utils/format.avatarChar；没昵称时用「抖」。 */
 const avatarChar = computed(() => pickAvatarChar(accountName.value, "抖"));
@@ -116,17 +136,22 @@ function openAccount() {
   openBrowser(loggedIn.value ? "manual" : "login");
 }
 
-// 内嵌浏览器停靠面板的顶边。它和它的遮罩都必须让开应用自己的"外壳"
-// （标题栏 + 任务条）—— 遮罩是 position:fixed + inset:0 + z-index:100，
-// 一旦盖住外壳，标题栏和任务条上的按钮就全被它吃掉：点"任务详情"只会
-// 命中遮罩变成"收起浏览器"，连窗口的最小化/关闭都点不动。
-const dockTop = computed(() => {
-  if (!task.running || taskbarHidden.value) return "var(--titlebar-h)";
-  // 任务条画几根就多高，停靠面板的顶边得跟着让开（见 TaskBar）。
-  // 判据必须和 TaskBar 读同一个 computed：两处各判一次就会差一截，
-  // 而原生视图盖住条子是 z-index 救不回来的。
-  const bar = taskbarTall.value ? "--taskbar-h-tall" : "--taskbar-h";
-  return `calc(var(--titlebar-h) + var(${bar}))`;
+/**
+ * 停靠面板让开的两条边。
+ *
+ * 它和它的遮罩都必须让开应用自己的外壳 —— 遮罩是 position:fixed + inset:0 +
+ * z-index:100，一旦盖住外壳，标题栏和走带条上的按钮就全被它吃掉：点"任务详情"
+ * 只会命中遮罩变成"收起浏览器"，连窗口的最小化/关闭都点不动。
+ *
+ * 顶边现在恒等于标题栏：任务条搬到了窗口下沿，不再从上面压它。
+ * 底边跟着走带条的高度走，判据必须和 TaskBar 的 :class="{ tall }" 读**同一个**
+ * computed（见 stores/task.js 的 taskbarTall）——两处各判一次就会差一截，
+ * 而原生视图盖住条子是 z-index 救不回来的。
+ */
+const dockTop = "var(--titlebar-h)";
+const dockBottom = computed(() => {
+  if (!task.running || taskbarHidden.value) return "0px";
+  return `var(${taskbarTall.value ? "--transport-h-tall" : "--transport-h"})`;
 });
 
 // 内核提问：模态开着时把原生浏览器视图挪走（原生层不吃 z-index），输入值本地暂存
@@ -178,15 +203,15 @@ onMounted(() => {
 <template>
   <div
     class="isolate flex h-full flex-col overflow-hidden bg-base text-t1"
-    :style="{ '--dock-top': dockTop }"
+    :style="{ '--dock-top': dockTop, '--dock-bottom': dockBottom }"
   >
-    <!-- 全局背景层：网格 + 两团极淡的光。负 z-index 落在外壳底色之上、
+    <!-- 全局背景层：静态网格 + 四周收暗。负 z-index 落在外壳底色之上、
          面板底色之下；isolate 是为了让它别钻到外壳底色下面去。 -->
     <AppBackground />
 
     <!-- ---------------------------------------------------------- 标题栏 -->
     <header
-      class="app-drag flex h-[var(--titlebar-h)] shrink-0 items-center justify-between border-b border-line bg-surface pl-3"
+      class="app-drag flex h-[var(--titlebar-h)] shrink-0 items-center justify-between border-b border-line bg-surface pl-2 pr-0"
       data-test="titlebar"
     >
       <div class="flex min-w-0 items-center gap-3">
@@ -197,6 +222,8 @@ onMounted(() => {
 
         <span class="h-4 w-px bg-line" />
 
+        <!-- 状态灯：跑与不跑、等什么、成没成，一眼一个颜色。
+             任务名与进度不在这儿 —— 它们在底部走带条上，那里才有位置画轨。 -->
         <div
           class="pill"
           :class="status.tone ? `tone-${status.tone}` : ''"
@@ -204,18 +231,14 @@ onMounted(() => {
         >
           <span class="dot" :class="task.running ? 'live' : ''" />
           <span>{{ status.text }}</span>
-          <template v-if="showTaskTitle">
+          <template v-if="statusNote">
             <span class="h-3 w-px bg-[var(--line-strong)]" />
-            <span class="t-dim clip max-w-[220px]">{{ task.label }}</span>
-          </template>
-          <template v-else-if="task.detail">
-            <span class="h-3 w-px bg-[var(--line-strong)]" />
-            <span class="t-dim clip max-w-[320px]">{{ task.detail }}</span>
+            <span class="t-dim clip max-w-[320px]">{{ statusNote }}</span>
           </template>
         </div>
       </div>
 
-      <div class="app-no-drag flex items-center gap-1 pr-0">
+      <div class="app-no-drag flex items-center gap-1">
         <!-- 任务详情常驻：以前只有打开内嵌浏览器才点得到，任务跑完或没开浏览器
              就彻底没入口了。它看的是实时日志与进度，本来就与浏览器无关。 -->
         <n-tooltip trigger="hover" placement="bottom">
@@ -230,6 +253,8 @@ onMounted(() => {
           任务详情与实时日志
         </n-tooltip>
 
+        <!-- 接管状态画在按钮自己身上：这颗插头只描述内嵌浏览器，
+             原来它和 cookie 条数是标题栏右侧两行灰字，谁看了都不知道该点。 -->
         <n-tooltip v-if="!browser.open" trigger="hover" placement="bottom">
           <template #trigger>
             <n-button quaternary size="small" circle @click="openBrowser('manual')">
@@ -238,24 +263,6 @@ onMounted(() => {
           </template>
           打开内嵌浏览器（登录 / 查看页面）
         </n-tooltip>
-
-        <!-- 功能图标（终端/浏览器）与状态图标（cookie/接管）分组 -->
-        <span class="titlebar-divider" />
-
-        <n-tooltip trigger="hover" placement="bottom">
-          <template #trigger>
-            <span class="meta" :class="{ on: (session.health.cookies || 0) > 0 }">
-              <AppIcon name="key" :size="13" />
-              {{ session.health.cookies || 0 }}
-            </span>
-          </template>
-          已保存 {{ session.health.cookies || 0 }} 条 Cookie
-        </n-tooltip>
-
-        <span class="meta" :class="{ on: browser.attached }">
-          <AppIcon name="plug" :size="13" />
-          {{ browser.attached ? "已接管" : "未接管" }}
-        </span>
 
         <div v-if="hasDesktop" class="ml-1 flex h-[var(--titlebar-h)] items-stretch">
           <button class="win-btn" title="最小化" @click="win.minimize()">
@@ -271,9 +278,6 @@ onMounted(() => {
       </div>
     </header>
 
-    <!-- ---------------------------------------------------------- 全局任务条 -->
-    <TaskBar v-if="task.running && !taskbarHidden" @detail="detailOpen = true" />
-
     <!-- ---------------------------------------------------------- 主体 -->
     <div class="main-row flex min-h-0 flex-1">
       <nav class="nav" data-test="sidenav">
@@ -285,50 +289,42 @@ onMounted(() => {
           class="nav-item"
           :class="{ active: current === item.key }"
           :data-view="item.key"
+          :aria-label="item.label"
+          :aria-current="current === item.key ? 'page' : undefined"
           @click="go(item)"
         >
           <!-- 光标追光：只在掠过时亮一点，选中态仍走品牌浅底，不抢语义 -->
           <CardSpotlight />
-          <AppIcon :name="item.icon" :size="17" />
-          <span class="flex-1 text-left nav-label">{{ item.label }}</span>
-          <!-- 计数会随 SSE 刷新跳变，滚动一下是为了让人眼跟得上：
-               从 601 变 602 直接替换是看不出发生过变化的 -->
-          <span v-if="badgeOf(item)" class="nav-badge">
-            <NumberTicker :value="badgeOf(item)" />
-          </span>
+          <AppIcon :name="item.icon" :size="19" />
+          <!-- 标签浮出：图标轨上不放文字，但"这摞横线是什么"不能靠猜。
+               绝对定位贴在主人右侧、不吃点击，所以 .nav 必须 overflow: visible，
+               否则浮出框会被侧栏自己的滚动裁掉。 -->
+          <span class="nav-label" aria-hidden="true">{{ item.label }}</span>
         </button>
 
-        <div class="mt-auto border-t border-line pt-3 nav-foot">
+        <div class="mt-auto nav-foot">
           <!-- 后台自动检查发现新版时只亮这一条，不弹框打断人（弹框留给手动检查）。
-               放在侧栏底部而不是标题栏：那里已经挤了状态胶囊和窗口按钮。 -->
+               放在侧栏底部而不是标题栏：那里已经挤了状态灯和窗口按钮。 -->
           <n-tooltip v-if="hasNews" trigger="hover" placement="right">
             <template #trigger>
-              <button class="update-chip" data-test="update-chip" @click="openUpdate">
+              <button class="rail-btn" data-test="update-chip" @click="openUpdate">
                 <span class="update-dot" :class="{ ready }" />
-                <span class="update-text clip">{{ updateChipText }}</span>
               </button>
             </template>
-            {{ ready ? "新版本已下载好，点击重启安装" : "点击查看详情并决定是否更新" }}
+            {{ updateTip }}
           </n-tooltip>
 
           <n-tooltip trigger="hover" placement="right">
             <template #trigger>
               <button
-                class="account" :class="{ on: loggedIn }"
+                class="rail-btn account" :class="{ on: loggedIn }"
                 data-test="account-card" @click="openAccount"
               >
-                <CardSpotlight />
                 <span class="account-avatar">{{ avatarChar }}</span>
-                <span class="account-text">
-                  <b class="account-name clip">
-                    {{ accountName || (loggedIn ? "已登录" : "未登录") }}
-                  </b>
-                  <i class="account-state">{{ loggedIn ? "已登录" : "点此扫码登录" }}</i>
-                </span>
+                <span class="account-state" :class="{ on: loggedIn }" />
               </button>
             </template>
-            {{ loggedIn ? "打开内嵌浏览器" : "打开内嵌浏览器扫码登录" }}
-            · 配置库 v{{ session.system.schema || "—" }}
+            {{ accountTip }} · 打开内嵌浏览器
           </n-tooltip>
         </div>
       </nav>
@@ -349,6 +345,9 @@ onMounted(() => {
 
       <BrowserDock />
     </div>
+
+    <!-- ---------------------------------------------------- 底部走带条 -->
+    <TaskBar v-if="task.running && !taskbarHidden" @detail="detailOpen = true" />
 
     <!-- 内核提问：需要用户当场输入的情境（例如等待超时后重新索取链接）。
          走 Naive 的模态而不是自己搭浮层 —— 遮罩、焦点陷阱、Esc 都由组件负责。 -->
@@ -399,7 +398,7 @@ onMounted(() => {
   height: 24px;
   padding: 0 10px;
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   font-size: var(--fs-aux);
   line-height: var(--lh-aux);
   color: var(--text-2);
@@ -465,29 +464,6 @@ onMounted(() => {
 .tone-warn  { box-shadow: 0 0 10px var(--warn-soft); }
 .tone-err   { box-shadow: 0 0 10px var(--err-soft); }
 
-.titlebar-divider {
-  width: 1px;
-  height: 18px;
-  background: var(--line);
-  margin: 0 4px;
-  flex: none;
-}
-
-.meta {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 24px;
-  padding: 0 8px;
-  border-radius: var(--r-sm);
-  font-size: var(--fs-aux);
-  color: var(--text-3);
-}
-.meta.on {
-  color: var(--alt);
-  background: var(--alt-soft);
-}
-
 .win-btn {
   width: 44px;
   border: none;
@@ -507,32 +483,36 @@ onMounted(() => {
   color: var(--close-hover-text);
 }
 
+/* ---------------------------------------------------------- 64px 图标轨
+   项高与间距在这里定死，光条的位移由这两个数算出来 —— 原来 36px 项高写在
+   .nav-item、38px 一档写在 .nav-rail，改一个忘另一个光条就错位半格。 */
 .nav {
+  --nav-item-h: 40px;
+  --nav-gap: 4px;
   position: relative;
   width: var(--nav-w);
   flex: none;
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: var(--sp-md) var(--sp-sm);
+  align-items: center;
+  gap: var(--nav-gap);
+  padding: var(--sp-md) 0;
   background: var(--bg-surface);
   border-right: 1px solid var(--line);
-  overflow-y: auto;
+  /* 必须是 visible：标签浮出框贴在主人右侧、伸到轨道外面，
+     侧栏一开 overflow 就把它裁成半截字。四项 + 底部两枚，任何窗口高度都放得下。 */
+  overflow: visible;
 }
 .nav-item {
   position: relative;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  height: 36px;
-  padding: 0 10px;
+  display: grid;
+  place-items: center;
+  width: var(--nav-item-h);
+  height: var(--nav-item-h);
   border: none;
   border-radius: var(--r-md);
   background: transparent;
   color: var(--text-2);
-  font-family: var(--font-family);
-  font-size: var(--fs-body);
-  font-weight: var(--fw-medium);
   cursor: pointer;
   transition: background var(--mo-fast) var(--ease), color var(--mo-fast) var(--ease);
 }
@@ -550,15 +530,16 @@ onMounted(() => {
 .nav-rail {
   position: absolute;
   left: 0;
-  top: calc(var(--sp-md) + 8px);
+  /* 竖直方向居中到第一项：侧栏内边距 + (项高 - 光条高) / 2 */
+  top: calc(var(--sp-md) + (var(--nav-item-h) - 22px) / 2);
   width: 3px;
-  height: 20px;
+  height: 22px;
   border-radius: 0 3px 3px 0;
   background: var(--brand);
   /* 内圈品牌红、外圈点缀青：两层不同半径的辉光叠一起，
      单色光晕在深空底上看着像没开灯，双色才有"这条边在发光"的感觉 */
   box-shadow: 0 0 8px var(--glow-brand), 0 0 18px var(--glow-alt);
-  transform: translateY(calc(var(--nav-index) * 38px));
+  transform: translateY(calc(var(--nav-index) * (var(--nav-item-h) + var(--nav-gap))));
   transition: transform var(--mo-normal) var(--ease);
   pointer-events: none;
   z-index: 1;
@@ -568,54 +549,77 @@ onMounted(() => {
     transition: none;
   }
 }
-.nav-badge {
-  /* 弱化：只是个计数，不做成未读消息徽章 */
-  color: var(--text-3);
-  font-size: var(--fs-note);
-  font-variant-numeric: tabular-nums;
-  line-height: 1;
+
+/* 悬停浮出的标签：图标轨唯一的文字来源。
+   不吃点击（pointer-events: none），否则移出的一瞬间会把按钮的 hover 抢回去。 */
+.nav-label {
+  position: absolute;
+  left: calc(100% + 10px);
+  top: 50%;
+  z-index: 6;
+  padding: 4px 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--bg-elevated);
+  box-shadow: var(--sh-light);
+  color: var(--text-1);
+  font-size: var(--fs-aux);
+  line-height: var(--lh-aux);
+  white-space: nowrap;
+  opacity: 0;
+  transform: translate(-4px, -50%);
+  pointer-events: none;
+  transition: opacity var(--mo-fast) var(--ease), transform var(--mo-fast) var(--ease);
 }
-.nav-item.active .nav-badge {
-  color: var(--brand-text);
-  opacity: 0.7;
+.nav-item:hover .nav-label,
+.nav-item:focus-visible .nav-label {
+  opacity: 1;
+  transform: translate(0, -50%);
+}
+@media (prefers-reduced-motion: reduce) {
+  .nav-label {
+    transition: none;
+  }
 }
 
 .nav-foot {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-sm);
+  align-items: center;
+  gap: var(--nav-gap);
+  /* 分隔线不再用 border-t：64px 轨里一条通宽横线读起来像"下面不能点了" */
+  padding-top: var(--sp-md);
+  margin-top: var(--sp-sm);
+}
+
+/* 轨底两枚按钮共用一套壳：更新灯与账号头像都是"点开才有内容"的入口。 */
+.rail-btn {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: var(--nav-item-h);
+  height: var(--nav-item-h);
+  border: 1px solid transparent;
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+  transition: background var(--mo-fast) var(--ease), border-color var(--mo-fast) var(--ease);
+}
+.rail-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--line-strong);
 }
 
 /* 更新入口：一条能点的灯，不是徽章。它只在"确实有新版"时出现，
    所以出现即有意义，不需要再靠颜色喊。 */
-.update-chip {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  padding: 6px 8px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  background: transparent;
-  color: var(--text-2);
-  font-family: var(--font-family);
-  font-size: var(--fs-aux);
-  text-align: left;
-  cursor: pointer;
-  transition: background var(--mo-fast) var(--ease), border-color var(--mo-fast) var(--ease);
-}
-.update-chip:hover {
-  background: var(--bg-hover);
-  border-color: var(--line-strong);
-  color: var(--text-1);
-}
 .update-dot {
   flex: none;
-  width: 7px;
-  height: 7px;
-  margin-left: 2px;
+  width: 9px;
+  height: 9px;
   border-radius: 50%;
   background: var(--brand);
+  box-shadow: 0 0 10px var(--glow-brand);
   animation: update-pulse 2s var(--ease) infinite;
 }
 /* 下载完了就不用再催了：静止的绿点表示"就绪，等你决定" */
@@ -623,43 +627,19 @@ onMounted(() => {
   background: var(--ok);
   animation: none;
 }
-.update-text {
-  min-width: 0;
-}
 
 @keyframes update-pulse {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.35; }
 }
 
-/* 账号卡：把原来两行「配置库 / 任务历史」的调试式信息换成"我是谁、登没登录"。
-   版本号降级进 tooltip —— 它是排查时才看的东西，不该占导航区最显眼的一行。 */
-.account {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  width: 100%;
-  padding: 6px 8px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  background: transparent;
-  color: var(--text-2);
-  font-family: var(--font-family);
-  text-align: left;
-  cursor: pointer;
-  transition: background var(--mo-fast) var(--ease), border-color var(--mo-fast) var(--ease);
-}
-.account:hover {
-  background: var(--bg-hover);
-  border-color: var(--line-strong);
-}
+/* 账号位：图标轨上只剩这枚头像。登录态用头像着色 + 右下角一枚小点表达，
+   昵称 / cookie 条数 / 配置库版本全在 tooltip 里——它们是排查时才看的东西。 */
 .account-avatar {
-  flex: none;
   display: grid;
   place-items: center;
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   border-radius: 50%;
   background: var(--bg-hover);
   color: var(--text-3);
@@ -671,74 +651,22 @@ onMounted(() => {
   background: var(--brand-soft);
   color: var(--brand-text);
 }
-.account-text {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  min-width: 0;
-}
-.account-name {
-  font-size: var(--fs-aux);
-  font-weight: var(--fw-medium);
-  color: var(--text-1);
-  line-height: 1.3;
-}
 .account-state {
-  font-style: normal;
-  font-size: var(--fs-note);
-  color: var(--text-3);
-  line-height: 1.3;
+  position: absolute;
+  right: 5px;
+  bottom: 5px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-3);
+  border: 2px solid var(--bg-surface);
 }
-.account.on .account-state {
-  color: var(--ok);
+.account-state.on {
+  background: var(--ok);
 }
 
-/* 窄窗：侧栏收成纯图标栏，标题栏元信息逐级让位。
-
-   这里**绝不能**把 .main-row 改成 column。.nav 是 width + flex:none 的定宽列，
-   一旦主轴变纵向，它就退化成顶部块级元素，main 只能顺延到它下方 ——
-   表格被整个挤到下面就是这么来的（Electron 的 minWidth 正好是 1080px，
-   于是"最窄窗口"必然踩中）。侧栏恒在左侧，只收宽度。 */
-@media (max-width: 1080px) {
-  .nav {
-    width: var(--nav-narrow);
-    padding-inline: 6px;
-  }
-  .nav-item {
-    padding: 0;
-    justify-content: center;
-  }
-  /* 光条恒贴在侧栏左缘（left:0 相对的是 .nav 的 padding box），
-     收窄时内边距从 8px 变 6px，它跟着往内挪，不需要另写一套坐标。 */
-  .nav-label,
-  .nav-badge {
-    display: none;
-  }
-  /* 账号卡不藏起来：登录态是必须一眼可见的，收成只剩头像 */
-  .account {
-    justify-content: center;
-    padding: 6px 0;
-  }
-  .account-text {
-    display: none;
-  }
-  /* 更新入口同理：文字收掉，只剩那颗会呼吸的点，仍然点得开弹框 */
-  .update-chip {
-    justify-content: center;
-    padding: 6px 0;
-  }
-  .update-text {
-    display: none;
-  }
-  .pill {
-    max-width: 300px;
-  }
-}
+/* 窄窗：标题栏那半句说明先让位。图标轨已经是 64px，没有可收的了。 */
 @media (max-width: 900px) {
-  .meta,
-  .pill .t-dim {
-    display: none;
-  }
   .pill {
     max-width: 200px;
   }

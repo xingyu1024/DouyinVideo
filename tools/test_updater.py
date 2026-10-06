@@ -831,7 +831,10 @@ def test_ui_wiring():
           and "const closable" not in UPDATE_DIALOG_VUE)
     check("下载中收起之后侧栏那颗灯还在，并且报百分比（唯一的回路）",
           '"downloading"].includes(update.state)' in UPDATE_STORE_JS
-          and "if (downloading.value) return `下载中 ${update.percent}%`;" in APP_SHELL_VUE)
+          # 只钉"下载中这一支要说得出百分比"，不钉整句文案：图标轨上那颗灯的
+          # tooltip 是 P1 才扩写成一句完整说明的，文案还会再改，判据不该跟着抖。
+          and "if (downloading.value) return" in APP_SHELL_VUE
+          and "${update.percent}%" in APP_SHELL_VUE)
     check("弹框有确认、进度、重启三种主按钮，且各自带 data-test",
           'data-test="update-primary"' in UPDATE_DIALOG_VUE
           and 'data-test="update-cancel"' in UPDATE_DIALOG_VUE

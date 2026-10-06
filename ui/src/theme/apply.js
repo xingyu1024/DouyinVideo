@@ -69,8 +69,6 @@ export function themeVars(mode = "dark", dens = "compact") {
     "--grid-line": t.gridLine,
     "--beam-from": t.beamFrom,
     "--beam-to": t.beamTo,
-    "--aurora-a": t.auroraA,
-    "--aurora-b": t.auroraB,
     "--sheen": t.sheen,
     "--vignette": t.vignette,
 
@@ -112,10 +110,9 @@ export function themeVars(mode = "dark", dens = "compact") {
     "--ease": motion.ease,
 
     "--titlebar-h": `${layout.titlebar}px`,
-    "--taskbar-h": `${layout.taskbar}px`,
-    "--taskbar-h-tall": `${layout.taskbarTall}px`,
+    "--transport-h": `${layout.transport}px`,
+    "--transport-h-tall": `${layout.transportTall}px`,
     "--nav-w": `${layout.nav}px`,
-    "--nav-narrow": `${layout.navNarrow}px`,
     "--dialog-w": `${layout.dialog}px`,
     "--dialog-max-vw": `${layout.dialogMaxVw}vw`,
   };

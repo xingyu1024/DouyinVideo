@@ -32,6 +32,21 @@ export function fmtDuration(seconds) {
   return `${hours} 小时 ${minutes % 60} 分`;
 }
 
+/**
+ * 秒 → 走带条上的时间码 `MM:SS`（超过一小时才升位成 `H:MM:SS`）。
+ *
+ * 与 `fmtDuration` 并存而不是替掉它：那句"1 分 20 秒"在表格与详情里是好人话，
+ * 但在会跳动的仪表位上太长，而且宽度随字数变——数字一刷新整条就抖。
+ */
+export function fmtTimecode(seconds) {
+  const total = Math.max(0, Math.round(Number(seconds) || 0));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const rest = total % 60;
+  const pad = (value) => String(value).padStart(2, "0");
+  return hours ? `${hours}:${pad(minutes)}:${pad(rest)}` : `${pad(minutes)}:${pad(rest)}`;
+}
+
 /** 百分比（0~100），分母为 0 时返回 0。 */
 export function fmtPercent(done, total) {
   const t = Number(total) || 0;

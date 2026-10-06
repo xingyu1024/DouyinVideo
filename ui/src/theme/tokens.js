@@ -81,8 +81,9 @@ export const fixed = {
  *   `sheen` 斜扫高光、`vignette` 四周收暗。
  * 仍然不新增色相——两端用的就是品牌红与辅助青。
  *
- * `auroraA/auroraB`（背景极光带）是旧口径的遗留，P1 拆背景层时与
- * `AppBackground.vue` 一起删；这一期还留着，免得中途把组件读空的变量变成 undefined。
+ * 背景层在 P1 从"四层"降到"两层"（静态网格 + 收暗），极光带与两团光晕
+ * 连同它们的 `auroraA/auroraB` 一起删掉了：那两团是营销页的画法，
+ * 不表"这台机器的状态"，而常驻的极光带还在跟每一页抢注意力。
  */
 export const glow = {
   dark: {
@@ -92,8 +93,6 @@ export const glow = {
     gridLine: "rgba(170, 186, 222, 0.045)",
     beamFrom: "#FE2C55",
     beamTo: "#25F4EE",
-    auroraA: "rgba(254, 44, 85, 0.15)",
-    auroraB: "rgba(37, 244, 238, 0.10)",
     sheen: "rgba(255, 255, 255, 0.40)",
     vignette: "rgba(0, 0, 0, 0.50)",
   },
@@ -103,8 +102,6 @@ export const glow = {
     gridLine: "rgba(20, 26, 48, 0.045)",
     beamFrom: "#D81E44",
     beamTo: "#007C79",
-    auroraA: "rgba(254, 44, 85, 0.05)",
-    auroraB: "rgba(0, 124, 121, 0.04)",
     // 白底上的「扫光」必须翻成一道暗影，白光等于没画
     sheen: "rgba(20, 26, 48, 0.10)",
     vignette: "rgba(20, 26, 48, 0.10)",
@@ -274,16 +271,18 @@ export const motion = {
 /**
  * 布局尺寸：与 electron/main.js 的窗口底色、标题栏拖拽区联动。
  *
- * `nav` 在 P1 收成 64px 图标轨，`taskbar*` 在 P1 换成底部走带条 `transport*`——
- * 这一期先不动数值，避免中途把 BrowserDock 的 --dock-top 几何改坏。
+ * `nav` 是 64px 图标轨——标签只在悬停时浮出来，计数不在侧栏（归页面标题）。
+ * 想退回带字的 186px 只改这一个数，`.nav` 的其余尺寸都是相对它算的。
+ *
+ * `transport` 是底部走带条，不是顶部任务条：它压着窗口下沿，所以 BrowserDock
+ * 让开的是**底边**（--dock-bottom），顶边恒等于标题栏。
  */
 export const layout = {
   titlebar: 44,
-  taskbar: 40,
-  // 批量任务时任务条上下两条（整批一位 + 当前一步），单条放不下
-  taskbarTall: 48,
-  nav: 186,
-  navNarrow: 52,
+  transport: 44,
+  // 批量任务时走带条上下两根（整批一位 + 当前一步），单根放不下
+  transportTall: 56,
+  nav: 64,
   dialog: 520,
   dialogMaxVw: 92,
 };

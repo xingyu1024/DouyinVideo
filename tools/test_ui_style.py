@@ -417,23 +417,29 @@ INSPIRA_DIR = SRC / "components" / "inspira"
 OVERLAY_CONTRACT = ("position: absolute", "inset: 0", "pointer-events: none", "border-radius: inherit")
 
 # 背景层组件是覆盖层的一个子类：它们贴的是**整个窗口**，不是某个宿主，
-# 所以 inset / 圆角这两条没有意义（极光带甚至是故意超出边界的）。
-# 共同点只有一条 —— 绝对定位 + 不吃点击。
-BACKDROP_COMPONENTS = {"AuroraBand", "PatternBackground"}
+# 所以 inset / 圆角这两条没有意义。共同点只有一条 —— 绝对定位 + 不吃点击。
+BACKDROP_COMPONENTS = {"PatternBackground"}
 BACKDROP_CONTRACT = ("position: absolute", "pointer-events: none")
 
 # 长在主人身上的两个例外：它们改的是字，不是贴在表面上的膜，必须包内容。
 TEXT_COMPONENTS = {"TextShimmer", "NumberTicker"}
 
+# 一眼"营销页"的那一族：它们表的是氛围，不表"这台机器的状态"。
+# 方案 §6.2 把极光带请出了背景层，这条守卫负责请柬不再被退回 ——
+# 组件文件与挂载点一起查，抄回来又挂着照样红。
+BANNED_EFFECTS = (
+    "AuroraBand", "Aurora", "Meteor", "Meteors", "Particles", "Particle",
+    "NeonBorder", "Card3D", "Dock", "HtmlInCanvas", "Lamp", "WobbleCard",
+)
+
 # 每种光允许落在哪些文件 —— 这张表就是"光效预算"本身。
 # 分层的意义不是"能多挂几种光"，而是每一层只负责一件事：
-#   背景层管氛围（极光带 / 网格 / 光晕 / 收暗，四页共用，不跟路由重绘）
+#   背景层管坐标系（一张静态网格 + 四周收暗，四页共用，不跟路由重绘，不烧帧）
 #   面板层管轮廓（GlowBorder 给可停留的卡片一圈边光）
-#   元素层管动作（BorderBeam 只给任务条、SheenSweep 只给主操作、
+#   元素层管动作（BorderBeam 只给走带条、SheenSweep 只给主操作、
 #                TextShimmer 只给页头标题、NumberTicker 只给会变的计数）
-# 串层就是失控：极光带一旦进了某个页面，那一页和其余页就不是一套皮了。
+# 串层就是失控：走带条的光一旦进了某个页面，那一页和其余页就不是一套皮了。
 EFFECT_HOSTS: Dict[str, Tuple[str, ...]] = {
-    "AuroraBand": ("components/AppBackground.vue",),
     "PatternBackground": ("components/AppBackground.vue",),
     "BorderBeam": ("components/TaskBar.vue",),
     "CardSpotlight": ("layouts/AppShell.vue",),
@@ -450,7 +456,6 @@ EFFECT_HOSTS: Dict[str, Tuple[str, ...]] = {
         "views/SettingsView.vue",
     ),
     "NumberTicker": (
-        "layouts/AppShell.vue",
         "views/AuthorListView.vue",
         "views/RecordsView.vue",
     ),
@@ -459,6 +464,7 @@ EFFECT_HOSTS: Dict[str, Tuple[str, ...]] = {
 # 挂了覆盖层的宿主类名。覆盖层是 position:absolute，宿主没有 position:relative
 # 时它会一路找到 fixed 的背景层，边光直接框住整个窗口。
 RELATIVE_HOSTS = (
+    ("components/TaskBar.vue", ".transport"),
     ("views/HomeView.vue", ".input-row"),
     ("views/AuthorListView.vue", ".table-card"),
     ("views/RecordsView.vue", ".table-card"),
@@ -467,9 +473,8 @@ RELATIVE_HOSTS = (
 
 # 允许"不靠交互就一直跑"的文件。超出这个集合就多烧一份合成帧 ——
 # 窗口里还开着数据表和内置浏览器，常驻动画的数量是性能预算，不是审美偏好。
+# 背景层不在这里：网格是静态的，收暗是一张渐变，运行前常驻动画必须是 0 个。
 AMBIENT_ANIMATION = {
-    "components/inspira/AuroraBand.vue",
-    "components/inspira/PatternBackground.vue",
     "components/inspira/BorderBeam.vue",
     "components/inspira/GlowBorder.vue",
     "components/inspira/TextShimmer.vue",
@@ -504,18 +509,32 @@ def guard_effects() -> None:
           "<AppBackground />" in shell and "isolate" in shell)
     check("背景层不接点击、落在面板底色之下（z-index 为负）",
           "pointer-events: none" in bg and "z-index: -1" in bg)
-    check("背景层四层齐全：极光带 / 网格 / 两团光晕 / 四周收暗",
-          "<AuroraBand" in bg and "<PatternBackground" in bg
-          and "glow-brand" in bg and "glow-alt" in bg and "app-bg-vignette" in bg)
+    check("背景层只剩两层：静态网格 + 四周收暗（极光带与两团光晕已请出去）",
+          "<PatternBackground" in bg and "app-bg-vignette" in bg
+          and "glow-brand" not in bg and "glow-alt" not in bg and "Aurora" not in bg)
     check("背景层只吃令牌变量，不自己调色",
-          "var(--glow-brand)" in bg and "var(--glow-alt)" in bg
-          and "var(--vignette)" in bg
-          and "var(--grid-line)" in src_text("components/inspira/PatternBackground.vue")
-          and "var(--aurora-a)" in src_text("components/inspira/AuroraBand.vue"))
+          "var(--vignette)" in bg
+          and "var(--grid-line)" in src_text("components/inspira/PatternBackground.vue"))
 
     # ---- 6.2 组件契约：抄改 Inspira 时必须守住的三条 ----
     comps = sorted(INSPIRA_DIR.glob("*.vue"))
     check(f"inspira 目录有组件（当前 {len(comps)} 个）", bool(comps))
+
+    # 方案 §6.2 的"明确不用"。写进守卫而不是只写在文档里，是因为这类组件
+    # 最好抄 —— registry 上一个 json 就到手，靠自觉守不住第二次。
+    banned_files = [p.name for p in comps if p.stem in BANNED_EFFECTS]
+    banned_hosts = []
+    for path in SRC.rglob("*.vue"):
+        if INSPIRA_DIR in path.parents:
+            continue
+        text = path.read_text(encoding="utf-8")
+        for name in BANNED_EFFECTS:
+            if f"<{name}" in text:
+                banned_hosts.append(
+                    f"{path.relative_to(SRC).as_posix()} 挂了 <{name}>")
+    check("禁用名单没有翻案（极光 / 粒子 / 流星 / 霓虹边 / 3D 卡 / dock 表的是营销页）",
+          not banned_files and not banned_hosts,
+          "；".join(banned_files + banned_hosts))
 
     ts_offenders = [
         p.name for p in comps
@@ -586,7 +605,7 @@ def guard_effects() -> None:
         if re.search(r"animation\s*:[^;]*\binfinite\b", text):
             ambient.append(path.relative_to(SRC).as_posix())
     extra = sorted(set(ambient) - AMBIENT_ANIMATION)
-    check("无限循环的动画只在预算内那几处（背景两层 + 边光 + 标题流光 + 呼吸点）",
+    check("无限循环的动画只在预算内那几处（边光 + 标题流光 + 呼吸点，背景层不在内）",
           not extra, "多出来的：" + ", ".join(extra))
     check("扫光默认停住、只在指针经过时跑（否则每个宿主都在白烧帧）",
           "animation-play-state: paused" in entry)

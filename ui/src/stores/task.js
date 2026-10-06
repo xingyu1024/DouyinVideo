@@ -502,7 +502,7 @@ export const tasksRunning = computed(() => task.running);
  * 任务条要不要画"整批"那一根。
  *
  * 整批只有一位时 1/1 恒等于 100%，看着像卡住了，不如不画；
- * TaskBar 的高度（单条 40 / 上下两条 48）和停靠面板的顶边都读这个值。
+ * 走带条的高度（单根 44 / 上下两根 56）跟着它变，停靠面板的底边也读它。
  */
 export const batchRow = computed(
   () => task.running && (task.progress.total || 0) > 1
@@ -518,15 +518,15 @@ export const batchRow = computed(
 export const progressOnly = computed(() => task.mode === "refresh");
 
 /**
- * 任务条要不要上下两根（也就是要不要加高）。
+ * 走带条要不要上下两根（也就是要不要加高）。
  *
- * AppShell 的 dockTop 和 TaskBar 的高度必须读**同一个**值：两处各判一次，
- * 停靠面板的顶边就会和条子差一截，原生视图盖住条子是没法用 z-index 救的。
+ * AppShell 的 dockBottom 和 TaskBar 的高度必须读**同一个**值：两处各判一次，
+ * 停靠面板的底边就会和条子差一截，原生视图盖住条子是没法用 z-index 救的。
  */
 export const taskbarTall = computed(() => batchRow.value && !progressOnly.value);
 
 /**
- * 任务条整条要不要收起来（AppShell 读它，见 §6）。
+ * 走带条整条要不要收起来（AppShell 读它，见 §6）。
  *
  * 「加入主页清单」只开一次页面认身份，一个文件都不下：条子没有分母可算，
  * 百分比恒 0，速度恒 0 B/s，那一框里除了"程序是不是卡住了"什么也没说。

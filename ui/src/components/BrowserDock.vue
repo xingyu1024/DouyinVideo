@@ -150,13 +150,13 @@ onBeforeUnmount(() => {
 
 <style scoped>
 /* 固定浮层容器：不占主内容布局空间，避免缩放时挤压表格。
-   顶边让开标题栏与任务条（--dock-top 由 AppShell 注入），遮罩才只压住
-   内容区 —— 盖住外壳就会把"任务详情"和窗口按钮一起点不动。 */
+   顶边让开标题栏、底边让开走带条（--dock-top / --dock-bottom 由 AppShell 注入），
+   遮罩才只压住内容区 —— 盖住外壳就会把"停止"和窗口按钮一起点不动。 */
 .dock-wrap {
   position: fixed;
   left: 0;
   right: 0;
-  bottom: 0;
+  bottom: var(--dock-bottom, 0px);
   top: var(--dock-top, var(--titlebar-h));
   z-index: 100;
   pointer-events: none;
