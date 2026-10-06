@@ -232,7 +232,7 @@
 }
 
 /* ------------------------------------------------------------------ 光效覆盖层
-   Inspira 那一族覆盖层组件（GlowBorder / SheenSweep）的公共行为。放在全局而不是
+   Inspira 那一族覆盖层组件（现在是 GlowBorder 一家）的公共行为。放在全局而不是
    组件的 scoped 块里，因为它要的是"宿主被悬浮时点亮"—— 组件选不到自己的父级。
    覆盖层恒为宿主的直接子元素，所以 :hover > .xxx 就够了，
    不必给每个宿主起类名，也不必写一行 JS 监听。
@@ -246,27 +246,10 @@
   opacity: var(--gb-hot) !important;
 }
 
-/* 扫光默认不亮、动画默认停住：常驻动画的预算是"运行前 0 个"（方案 §6.3），
-   背景层那两张是静态的渐变与网格，不在此列；其余一律"指针经过才动"。
-   paused 而不是删动画，是为了指针一进就能接着这一轮走完，不必等下个周期。
-   主页命令带那一圈改由 `GlowingInput` 自己管（focus-within 才亮），主按钮的
-   扫光也在 `ShimmerButton` 内部声明了同一套 paused/running —— 这一段现在
-   只剩 `SheenSweep` 在用，而它已经没人挂载了（等确认后再连着删掉）。 */
-.sheen {
-  opacity: 0;
-  transition: opacity var(--mo-normal) var(--ease);
-}
-.sheen > .sheen-band {
-  animation-play-state: paused !important;
-}
-:hover > .sheen,
-:focus-within > .sheen {
-  opacity: 1 !important;
-}
-:hover > .sheen > .sheen-band,
-:focus-within > .sheen > .sheen-band {
-  animation-play-state: running !important;
-}
+/* 常驻动画的预算是"运行前 0 个"（方案 §6.3）：背景层那两张是静态的渐变与网格，
+   其余一律"指针经过才动"。这条口径现在由各组件自己在 scoped 块里守住——
+   `GlowingInput` 的 focus-within 才亮、`ShimmerButton` 把动画停在 paused。
+   旧的 `.sheen` 全局规则与 `SheenSweep` 组件已于 2026-10-06 一并删除。 */
 
 /* ------------------------------------------------------------------ 页面切换淡入 */
 .page-fade-enter-active,

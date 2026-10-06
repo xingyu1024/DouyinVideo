@@ -467,12 +467,6 @@ EFFECT_HOSTS: Dict[str, Tuple[str, ...]] = {
     "AnimatedTooltip": ("views/HomeView.vue",),
 }
 
-# 2026-10-06 P2 之后没有宿主挂载、但用户还没点头删的组件。
-# 留着的代价只有"文件还在"：它不在 EFFECT_HOSTS 里，所以【6.4】把它算进
-# 常驻动画预算也只是为了不冤枉它 —— 没人挂载 = 一条都不跑。
-# 用户点头以后连同 `styles/index.css` 的 `.sheen` 那一段一起清掉，然后删这一行。
-RETIRED_PENDING_DELETE = {"SheenSweep"}
-
 # 挂了覆盖层的宿主类名。覆盖层是 position:absolute，宿主没有 position:relative
 # 时它会一路找到 fixed 的背景层，边光直接框住整个窗口。
 RELATIVE_HOSTS = (
@@ -494,7 +488,6 @@ AMBIENT_ANIMATION = {
     "components/inspira/GlowBorder.vue",
     "components/inspira/TextShimmer.vue",
     "components/inspira/ShimmerButton.vue",  # 声明着 infinite，组件自己停在 paused
-    "components/inspira/SheenSweep.vue",     # 同上，且当前无人挂载（待删）
     "layouts/AppShell.vue",                  # 更新入口那颗呼吸点
 }
 
@@ -609,12 +602,9 @@ def guard_effects() -> None:
 
     # 抄来的组件必须真挂上。目录里躺一个没人用的文件比压根没有更糟 ——
     # 下一个人会以为它是这套皮的一部分，照着它再抄第五处光。
-    orphans = sorted(comp_stems - mounted - RETIRED_PENDING_DELETE)
-    check("inspira 里没有既没挂载、也没登记「待删」的组件",
+    orphans = sorted(comp_stems - mounted)
+    check("inspira 里没有没人挂载的孤儿组件",
           not orphans, "孤儿：" + ", ".join(orphans))
-    pending = sorted(comp_stems & RETIRED_PENDING_DELETE - mounted)
-    if pending:
-        print("  [待确认] 无人挂载、等用户点头才删：" + ", ".join(pending))
 
     # 覆盖层靠 position:absolute 贴宿主；宿主漏写 position:relative 时，
     # 绝对定位会一路找到 fixed 的背景层，边光直接框住整个窗口。
@@ -635,11 +625,13 @@ def guard_effects() -> None:
     extra = sorted(set(ambient) - AMBIENT_ANIMATION)
     check("无限循环的动画只在预算内那几处（边光 + 标题流光 + 呼吸点，背景层不在内）",
           not extra, "多出来的：" + ", ".join(extra))
-    # 主按钮的扫光自己就把动画停在 paused（不再依赖全局那条 :hover > .sheen 规则），
-    # 因为组件是 scoped 的，全局规则要抢过它得带 !important —— 自己声明更老实。
+    # 常驻动画的预算由各组件自己在 scoped 块里守住：主按钮的扫光默认 paused、
+    # 指针经过才 running。旧的全局 `.sheen` 规则已连着 SheenSweep 组件一起删掉
+    # —— 全局规则要抢过 scoped 得带 !important，组件自己声明更老实。
+    shimmer = src_text("components/inspira/ShimmerButton.vue")
     check("扫光默认停住、只在指针经过时跑（否则每个宿主都在白烧帧）",
-          "animation-play-state: paused" in entry
-          and "animation-play-state: paused" in src_text("components/inspira/ShimmerButton.vue"))
+          "animation-play-state: paused" in shimmer
+          and "animation-play-state: running" in shimmer)
     # SFC 的 scoped 样式是**无分层**的独立文件，@layer 里的规则抢不过它，
     # 所以 hover 点亮这种跨文件规则必须带 !important，否则是死代码。
     check("hover 点亮规则带 !important（SFC scoped 样式无分层，抢不过就是死代码）",
