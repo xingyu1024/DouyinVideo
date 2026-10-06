@@ -785,14 +785,16 @@ def _check_records(page, switch):
             title = (page.text_content('[data-test="records-empty"] .empty-title') or "").strip()
             check("按任务筛到零条时空态点名是哪一批（不是「还没有作品记录」）",
                   f"{run_id} 下没有作品" in title, f"实际「{title}」")
-            clear = page.locator('[data-test="run-filter"] .n-button')
+            # P9 把筛选条从"带边框的提示条 + n-button"换成了一枚**芯片**，
+            # 撤销动作是芯片尾巴那颗原生 `.chip-x`（不再是 Naive 按钮）。
+            clear = page.locator('[data-test="run-filter"] .chip-x')
             check("任务筛选条带着一键「显示全部」", clear.count() == 1)
         else:
             print("  [跳过] 任务历史为空，跳过「看这批作品」链路的检查")
     finally:
         page.unroute(zero_route)
         if page.locator('[data-test="run-filter"]').count():
-            page.locator('[data-test="run-filter"] .n-button').first.click()
+            page.locator('[data-test="run-filter"] .chip-x').first.click()
             page.wait_for_timeout(800)
         back = page.locator('[data-test="record-delete"]').count()
         left = page.locator('[data-test="run-filter"]').count()
@@ -825,6 +827,11 @@ def _check_media(page, switch):
           wall.get("kinds") == ["all", "video", "image", "audio", "other"]
           and wall.get("active") == ["all"], str(wall))
     check("媒体库有排序控件", page.locator('[data-test="media-sort"]').count() == 1)
+    # P10：翻页条退场（改无限滚动），主播筛选进场
+    check("媒体库不再有翻页条（P10 起是无限滚动）",
+          page.locator('[data-page="media"] .n-pagination').count() == 0)
+    check("媒体库有「按主播筛选」下拉",
+          page.locator('[data-test="media-author"]').count() == 1)
 
     if not wall.get("items"):
         check("库空着时给的是空态（不是一片白）", wall.get("empty") == 1, str(wall))
@@ -924,10 +931,50 @@ def _check_media(page, switch):
               set(kinds) <= {"image", "image_album"}, f"实际 {kinds}")
         after = page.evaluate(MEDIA_WALL_JS) or {}
         check("段控件的选中态跟着切到「图片」", after.get("active") == ["image"], str(after))
+
+        # ---- 按主播筛选（P10 新加）：选项来自 /api/records/filters，
+        #      选中后要带着 key 去内核，而不是把这一页在前端滤一遍。
+        author = page.locator('[data-test="media-author"]')
+        author.click()
+        page.wait_for_timeout(400)
+        options = page.locator(".n-base-select-option")
+        if options.count() >= 2:
+            options.nth(1).click()          # 第 0 项是「全部主播」
+            page.wait_for_timeout(1000)
+            picked = queries[-1] if queries else {}
+            key = ((picked.get("author_uid") or [""])[0]
+                   or (picked.get("author_name") or [""])[0])
+            check("选主播后把 author_uid / author_name 带给了内核", bool(key),
+                  str(picked)[:200])
+            check("换主播筛选时回到第 1 页（不接着上一档的页码）",
+                  (picked.get("page") or [""])[0] == "1", str(picked)[:200])
+            # 回到「全部主播」：后面那条无限滚动的检查要在一张完整的墙上做
+            author.click()
+            page.wait_for_timeout(300)
+            page.locator(".n-base-select-option").nth(0).click()
+            page.wait_for_timeout(900)
+        else:
+            print("  [跳过] 记录里只有一个主播，跳过「按主播筛选」检查")
     finally:
         page.unroute(records_pattern)
         page.locator('[data-test="media-kinds"] [data-kind="all"]').click()
         page.wait_for_timeout(800)
+
+    # ---- 无限滚动（P10 从翻页条改过来）：滚到底该自动续下一页，而不是"到底就没了"。
+    #      库里只有一页时跳过 —— 那种情况哨兵自己会说「到这儿就是全部了」。
+    sentinel = page.locator('[data-test="media-sentinel"]')
+    label = (sentinel.inner_text() if sentinel.count() else "").strip()
+    if "还有更多" in label:
+        before = page.locator('[data-test="media-item"]').count()
+        page.eval_on_selector(
+            '[data-test="media-grid"]',
+            "el => { el.scrollTop = el.scrollHeight; }")
+        page.wait_for_timeout(1500)
+        after_count = page.locator('[data-test="media-item"]').count()
+        check("滚到底自动续下一页（不是到底就没了）",
+              after_count > before, f"{before} → {after_count}")
+    else:
+        print(f"  [跳过] 库里只有一页（哨兵说「{label}」），跳过无限滚动检查")
 
     switch(page, "home")
     page.wait_for_timeout(400)
@@ -955,16 +1002,16 @@ def _check_settings_and_tasks(page, home_input, row_count, switch):
           rail and abs(rail["x"] - seam) <= 1.5,
           f"导航 x={rail and rail['x']:.0f}，外壳右沿 x={seam:.0f}")
 
-    # 面板宽度与格数只在**大屏断点**（≥1800px）里变，常规窗口下必须还是
-    # 940 宽、两列一排 —— 这一条钉的就是"边界之外一个像素都不动"，因为
-    # 940 是阅读长度的约束（docs/DESIGN.md 的几何表），放宽靠"加一列"而不是拉宽格子。
+    # 面板宽度**铺满**内容区（P10）。旧口径是"常规窗口收 940 的阅读宽度、
+    # ≥1800px 才放宽到 1420" —— 那条在 1440 下就留了右边一条空，随 P10 一起退场。
+    # 现在钉的是"面板比 940 宽"（右沿对齐与通高在同一次量里另有断言）。
     panel = page.locator('[data-test="settings-panel"]').bounding_box()
-    check("常规窗口下面板仍是 940 的阅读宽度（放宽只发生在大屏断点里）",
-          panel and 900 <= panel["width"] <= 941, str(panel and round(panel["width"])))
+    check("面板不再收 940（P10 起铺满内容区）",
+          bool(panel) and panel["width"] > 941, str(panel and round(panel["width"])))
     cols = page.evaluate(
         "() => { const el = document.querySelector('.items');"
         " return el ? getComputedStyle(el).gridTemplateColumns.split(' ').length : -1; }")
-    check("开关仍是两列一排（三列只在大屏断点里出现）", cols == 2, f"实际 {cols} 列")
+    check("开关是多列一排（auto-fill：列数由宽度自己长出来）", cols >= 2, f"实际 {cols} 列")
 
     page.locator('[data-test="nav-appearance"]').first.click()
     page.wait_for_timeout(500)
@@ -1064,15 +1111,26 @@ def _check_settings_and_tasks(page, home_input, row_count, switch):
     check("开关两项一排（第三项换到第二行）",
           len(tops) == 3 and tops[0] == tops[1] < tops[2], str(tops))
 
-    # 面板通高、宽度收在一栏（P5 截图复核量的两处）：不跟窗口等高就压不住
-    # 「卡片浮在空窗里」，不收宽度输入框就会飘到 1100px 外去贴右边界。
+    # 面板通高、宽度**铺满**内容区（P10）。旧口径是"宽度收在一栏 ≤940" ——
+    # 那条在铺满之后必然失效，改成量右沿：面板右沿要贴住内容区（.body）的右沿，
+    # 留出任何一条空都算没铺满。高度照旧跟 .body 等高（通高，不是按内容收）。
     pane = page.evaluate(
         "() => { const q = (s) => document.querySelector(`[data-page=\"settings\"] ${s}`)"
         ".getBoundingClientRect(); const b = q('.body'), p = q('.panel');"
-        "return [Math.round(p.height), Math.round(b.height), Math.round(p.width)]; }"
+        "return [Math.round(p.height), Math.round(b.height), Math.round(p.width),"
+        " Math.round(b.right - p.right)]; }"
     )
-    check("面板通高且宽度收在一栏",
-          abs(pane[0] - pane[1]) <= 1 and pane[2] <= 940, str(pane))
+    check("面板通高（与内容区等高）", abs(pane[0] - pane[1]) <= 1, str(pane))
+    check("面板宽度铺满内容区（右沿对齐，不再收 940）",
+          pane[3] <= 1, str(pane))
+    # 设置项是一张张卡片，不是发丝线隔开的参数行（P10 用户口径）。
+    check("设置项是卡片（有底色 + 圆角，不是透明参数行）",
+          page.evaluate(
+              "() => [...document.querySelectorAll('[data-page=\"settings\"] .item')]"
+              ".slice(0, 6).every((el) => {"
+              " const s = getComputedStyle(el);"
+              " return parseFloat(s.borderTopLeftRadius) > 0"
+              " && s.backgroundColor !== 'rgba(0, 0, 0, 0)'; })"))
 
     # ---- 两个采集入口到底发没发对请求：把 /api/tasks 拦下来只看请求体。
     #      刻意不让内核真跑起来 —— 那会联网把用户整张清单下一遍，

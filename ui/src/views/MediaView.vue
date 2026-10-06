@@ -3,8 +3,13 @@
  * 媒体库 —— 库里所有媒体文件的一面墙。
  *
  * 它从主页那面「刚刚下好」的封面带上独立出来（2026-10-07）。那面横带只显示
- * 最近 20 条，而"翻翻我都下过什么"是个真实的浏览动作：它要分页、要能按类型
- * 收窄、要在全屏下真的铺开 —— 一条横带撑不起这三件事。
+ * 最近 20 条，而"翻翻我都下过什么"是个真实的浏览动作：它要能一直往下看、
+ * 要能按类型与主播收窄、要在全屏下真的铺开 —— 一条横带撑不起这三件事。
+ *
+ * 浏览方式是**无限滚动**（P10 从"服务端分页 + 分页条"改过来）：这一页的动作是
+ * "扫一眼墙上有什么"，翻页条会把一个连续的浏览动作切成一段一段，还要用户自己
+ * 数"我看到第几页了"。无限滚动只有一个动作 —— 往下滚。取数仍是服务端分页
+ * （每页 60），只是把"翻页"换成"触底追加"，见 `loadMoreMedia()`。
  *
  * 与「下载记录」页刻意分工，不要合并：
  *   · 下载记录问的是"**哪一次**任务下了什么"，所以它按任务维度组织、按下载时间排；
@@ -16,16 +21,18 @@
  * 随行下发。手动拷进来的文件不在库里，这是知道的取舍 —— 扫盘那条路要另开接口，
  * 而且拿不到任何元数据，只能靠文件名。
  */
-import { computed, onMounted, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import { NButton, NSelect } from "naive-ui";
 import AppIcon from "../components/AppIcon.vue";
 import MediaGrid from "../components/MediaGrid.vue";
 import MediaPreview from "../components/MediaPreview.vue";
-import Pager from "../components/Pager.vue";
 import NumberTicker from "../components/inspira/NumberTicker.vue";
 import Sparkles from "../components/inspira/Sparkles.vue";
 import TextShimmer from "../components/inspira/TextShimmer.vue";
-import { RECORD_SORTS, MEDIA_KINDS, data, openPath, refreshMedia, refreshRecordFilters } from "../api";
+import {
+  RECORD_SORTS, MEDIA_KINDS, data, loadMoreMedia, openPath,
+  refreshMedia, refreshRecordFilters,
+} from "../api";
 // 预览按钮的置灰条件走共用模块：自己写 `row.file_exists === false` 是同一件事的
 // 第二份判断（少了"类型认得 + 有路径"两条），而这份判断只允许有一处（见 utils/media.js）。
 import { canPreview } from "../utils/media";
@@ -71,17 +78,107 @@ const hasAny = computed(() => total.value > 0 || Object.keys(data.recordTypes ||
  */
 const ready = ref(false);
 
+/* 换档统一走这一条：取完数要 nextTick + rearm()。少了这一步，如果哨兵在换档前后
+   **都**处于"已相交"（比如从一处滚到底，切到另一档也只有一屏多点），观察器收不到
+   交叠变化，就一直不会续下一页 —— 用户看到"还有更多"却怎么滚都不动。 */
+async function switchFilter(patch) {
+  await refreshMedia({ page: 1, ...patch });
+  await nextTick();
+  rearm();
+}
+
 function onKind(value) {
   if (value === data.media.media_type) return;
-  refreshMedia({ media_type: value, page: 1 });
+  switchFilter({ media_type: value });
 }
 
 function onSort(value) {
-  refreshMedia({ sort: value, page: 1 });
+  switchFilter({ sort: value });
 }
 
-function onPage(page) {
-  refreshMedia({ page });
+/* —— 按主播筛选 ——
+   与记录页同一套编码：`u:` 前缀带 sec_uid（改名也认得出），`n:` 前缀只有昵称
+   （早期建档失败那批老数据）。下拉选项来自 `data.recordAuthors`，与记录页共用
+   一次 `/api/records/filters`，不另开请求。 */
+function encodeAuthor(item) {
+  return item.sec_uid ? `u:${item.sec_uid}` : `n:${item.name}`;
+}
+
+function decodeAuthor(value) {
+  if (!value) return { author_uid: "", author_name: "" };
+  const body = String(value).slice(2);
+  return String(value).startsWith("u:")
+    ? { author_uid: body, author_name: "" }
+    : { author_uid: "", author_name: body };
+}
+
+const authorOptions = computed(() => [
+  { label: "全部主播", value: "" },
+  ...data.recordAuthors.map((item) => ({
+    label: `${item.name}（${item.count}）`,
+    value: encodeAuthor(item),
+  })),
+]);
+
+/* 选中态从 slice 回显的那两个字段推回来 —— refreshMedia 是整份替换 slice 的，
+   本地另存一份选中值会在下一次取数后被冲掉。 */
+const authorValue = computed(() => {
+  if (data.media.author_uid) return `u:${data.media.author_uid}`;
+  if (data.media.author_name) return `n:${data.media.author_name}`;
+  return "";
+});
+
+function onAuthor(value) {
+  switchFilter(decodeAuthor(value));
+}
+
+/* —— 无限滚动 ——
+   哨兵是网格卡片里的最后一行：它一进视野就追加下一页。用 IntersectionObserver
+   而不是监听 scroll，是因为"触底"这件事该由布局算，不该由我们拿 scrollTop 与
+   clientHeight 现推（滚动条宽度、缩放、滚动惯性都会让那个算式差几个像素）。
+
+   `root` 必须显式给滚动容器（`.grid-card`）：不给就按视口算，而这一页整页不滚，
+   哨兵永远在视口里 —— 一进页就会把整库拉下来。 */
+const gridCardEl = ref(null);
+const sentinelEl = ref(null);
+const loadingMore = ref(false);
+let moreWatch = null;
+
+const hasMore = computed(() => data.media.page < data.media.pages);
+
+/** 重挂哨兵：追加完内容后哨兵往下挪了，让观察器重新判一次"还在不在视野里"。 */
+function rearm() {
+  if (!moreWatch || !sentinelEl.value) return;
+  moreWatch.unobserve(sentinelEl.value);
+  moreWatch.observe(sentinelEl.value);
+}
+
+async function loadMore() {
+  if (loadingMore.value || !hasMore.value) return;
+  loadingMore.value = true;
+  try {
+    await loadMoreMedia();
+  } finally {
+    loadingMore.value = false;
+  }
+  // 等 DOM 把新格子铺好再重挂，否则量到的还是追加前的位置
+  await nextTick();
+  rearm();
+}
+
+function bindMore() {
+  if (moreWatch) moreWatch.disconnect();
+  const root = gridCardEl.value;
+  const target = sentinelEl.value;
+  if (!root || !target) return;
+  moreWatch = new IntersectionObserver(
+    (entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) loadMore();
+    },
+    // 提前 320px 就开始取：等真滚到底再发请求，用户会看到一段白
+    { root, rootMargin: "0px 0px 320px 0px" }
+  );
+  moreWatch.observe(target);
 }
 
 /* —— 预览：与记录页共用同一个组件 —— */
@@ -94,13 +191,22 @@ function openPreview(row) {
 }
 
 onMounted(async () => {
-  // 页头的类型总览与「按主播筛选」同一次请求（/api/records/filters）
+  // 页头的类型总览与「按主播筛选」的选项来自同一次请求（/api/records/filters）
   try {
     await Promise.all([refreshMedia({ page: 1 }), refreshRecordFilters()]);
   } finally {
     // 取数失败也要放行：卡在"正在读取"比空态更难看，而错误由 store 那边统一提示
     ready.value = true;
   }
+  // 首屏放得下两页时（大屏、或这一档本来就没几条）连着追，把这一屏填满
+  await nextTick();
+  bindMore();
+  rearm();
+});
+
+onBeforeUnmount(() => {
+  if (moreWatch) moreWatch.disconnect();
+  moreWatch = null;
 });
 </script>
 
@@ -141,6 +247,13 @@ onMounted(async () => {
         </div>
 
         <n-select
+          :value="authorValue" size="small" class="head-author"
+          filterable clearable :options="authorOptions"
+          placeholder="按主播筛选" data-test="media-author"
+          @update:value="onAuthor"
+        />
+
+        <n-select
           :value="sort" size="small" class="head-sort"
           :options="RECORD_SORTS" data-test="media-sort"
           @update:value="onSort"
@@ -148,7 +261,7 @@ onMounted(async () => {
       </div>
     </div>
 
-    <div class="grid-card" data-test="media-grid">
+    <div class="grid-card" ref="gridCardEl" data-test="media-grid">
       <MediaGrid
         v-if="rows.length"
         :rows="rows"
@@ -190,19 +303,26 @@ onMounted(async () => {
           </div>
         </template>
       </div>
+
+      <!-- 无限滚动的哨兵：墙上最后一行。它一进视野（提前 320px）就追加下一页。
+           用 v-show 而不是 v-if —— 挂载条件会让 ref 晚一拍，观察器就挂到 null 上
+           （N43 那条）。空库时它 display:none，IntersectionObserver 自然不触发。 -->
+      <div
+        v-show="rows.length" ref="sentinelEl"
+        class="grid-foot" data-test="media-sentinel"
+      >
+        <span v-if="loadingMore" class="t-aux t-dim">正在加载更多…</span>
+        <span v-else-if="hasMore" class="t-aux t-dim">继续往下滚，还有更多</span>
+        <span v-else class="t-aux t-dim">到这儿就是全部了</span>
+      </div>
     </div>
 
     <div class="foot">
       <span class="t-aux t-dim" data-test="media-hint">
         <template v-if="!ready">正在读取…</template>
-        <template v-else-if="total">共 {{ total }} 个 · 每页 60</template>
+        <template v-else-if="total">已加载 {{ rows.length }} / 共 {{ total }} 个</template>
         <template v-else>还没有文件</template>
       </span>
-      <Pager
-        v-if="data.media.pages > 1"
-        :page="data.media.page" :pages="data.media.pages"
-        :count="total" @change="onPage"
-      />
     </div>
 
     <MediaPreview v-model:show="previewShow" :row="previewRow" />
@@ -254,6 +374,9 @@ onMounted(async () => {
 .head-sort {
   width: 152px;
 }
+.head-author {
+  width: 168px;
+}
 
 /* 网格卡：与记录页的封面视图同一档材质（内凹井）—— 封面是嵌进去的，
    卡片本身不该再浮一层。滚的是它，整页不滚。 */
@@ -274,6 +397,14 @@ onMounted(async () => {
   position: relative;
   isolation: isolate;
   min-height: 100%;
+}
+/* 无限滚动的哨兵：它是网格的兄弟节点（不在网格里），所以自己拉通居中。
+   padding 比别处厚一点：它是"墙上最后一行"，得跟封面之间留出喘气的地方，
+   不然那句"继续往下滚"会读成某张封面的脚注。 */
+.grid-foot {
+  display: flex;
+  justify-content: center;
+  padding: var(--sp-lg) 0 var(--sp-sm);
 }
 .foot {
   display: flex;

@@ -31,7 +31,7 @@
  * （见 app/api_context.TaskRunner）。它们一样要开一次页面才能干活，所以是排队
  * 而不是并发。「采集全部」仍是忙则禁用：整批任务不参与排队。
  */
-import { computed, h, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   NButton,
   NDataTable,
@@ -425,11 +425,17 @@ const columns = [
  * 整页滚动也归零 —— e2e 那三条"不出卡片/不出页面"全绿，其实是被裁出来的假绿。
  * （补判据的事记在 `tools/suites/ui_e2e/interface.py` 的 TABLE_CARD_FIT 与界面.md §4。）
  *
- * 所以现在直接量：卡片顶边到"页底减去底注"之间能给卡片多少外层高度，扣掉卡片自己的
- * 边框内距和实测的表头高，剩下的才是表体该 cap 到的值。卡片顶边由页头与段控件决定、
- * 跟表体高度无关，所以这个算式没有反馈回路；观察四段（页 / 页头 / 卡片 / 底注）里
- * 任何一段的尺寸变化，再加一道 >2px 的写入闸门兜底 —— 卡片那条是恒等的：
- * 量出来的值不依赖卡片当前高度，重写一遍同一个数被闸门挡掉，最多空转一轮。
+ * 卡片自 P10 起是**铺满**的（`flex: 1 1 auto`，与记录页同一档口径），所以高度直接
+ * 读卡片自己的盒子 —— 它永远是当下的真值，而"页面高减上面那一串"的串算里任何一项
+ * 变了（页头换行、密度档、底注折行）都要等一次 ResizeObserver 才追上。两者取小值，
+ * 串算留着当上限。观察四段（页 / 页头 / 卡片 / 底注）里任何一段的尺寸变化，再加一道
+ * >2px 的写入闸门兜底。
+ *
+ * 两个铺满特有的坑（都在记录页先踩过，见笔记 N43）：
+ *  ① 量出来的值必须**对齐到整行**，否则表格体的下边界从某一行中间切过去，屏幕上留
+ *     一条"半行"——按内容收的时候卡片高恒等于内容高，不会露；一改成铺满就会差几十像素；
+ *  ② 行数变了但卡片盒子没变（翻页、搜索），ResizeObserver 不会响，得另挂一条
+ *     `watch(rows)`。
  *
  * 兜到 160：窗口矮到放不下时不再压表体，交给 `.page` 自己的 `overflow: auto` 整页滚。
  */
@@ -446,12 +452,18 @@ function measureTableMax() {
   if (!page || !card) return;
   const pageRect = page.getBoundingClientRect();
   const cardRect = card.getBoundingClientRect();
+  // 页面在后台（路由切走）时盒子是 0，别拿它写值
+  if (!pageRect.height || !cardRect.height) return;
   const pageStyle = getComputedStyle(page);
   const gap = parseFloat(pageStyle.rowGap) || 0;
   const footH = footEl.value ? footEl.value.getBoundingClientRect().height : 0;
-  const cardOuter =
+  // 卡片铺满之后高度就是页面剩下的空间，直接读它自己的盒子最稳；
+  // 串算留着当上限（页头/底注折行时它先变，卡片盒子要等一帧）。
+  const cardOuter = Math.min(
+    cardRect.height,
     pageRect.height - (parseFloat(pageStyle.paddingBottom) || 0) - gap - footH -
-    (cardRect.top - pageRect.top);
+      (cardRect.top - pageRect.top)
+  );
   const cardStyle = getComputedStyle(card);
   const inner =
     cardOuter -
@@ -461,7 +473,11 @@ function measureTableMax() {
     (parseFloat(cardStyle.borderBottomWidth) || 0);
   const head = card.querySelector("thead");
   const headerH = head ? head.getBoundingClientRect().height : 0;
-  const next = Math.max(160, Math.floor(inner - headerH));
+  let next = Math.max(160, Math.floor(inner - headerH));
+  // 对齐到整行：不对齐时表体下边界会从某一行中间切过去，屏幕上留一条"半行"。
+  const rowEl = card.querySelector("tbody tr");
+  const rowH = rowEl ? rowEl.getBoundingClientRect().height : 0;
+  if (rowH > 1) next = Math.round(Math.floor(next / rowH) * rowH);
   if (Math.abs(next - tableMax.value) > 2) tableMax.value = next;
 }
 
@@ -475,6 +491,10 @@ onMounted(() => {
     if (el.value) resizeWatch.observe(el.value);
   }
 });
+
+/* 行数变了但卡片盒子没变（翻页、搜索、增删主播）时 ResizeObserver 不会响，
+   得单独补一条 —— 否则表体上限还按上一页的行数算（N43）。 */
+watch(() => data.authors.rows, () => nextTick(measureTableMax));
 
 // 搜索防抖的定时器与观察器要跟着组件一起走：输完字 320ms 内切走页面，
 // 那个定时器仍会发一次请求（请求本身无害，但没必要在卸载后再动 store）。
@@ -694,13 +714,16 @@ const tableScrollX = columns.reduce(
 }
 
 /*
-  表格用卡片包起来：卡片按内容收（`flex: 0 1 auto`），表格自己在 max-height 内滚 ——
-  否则窗口一收窄，横向滚动条和长长的行会一起顶破页面边界（2026-09-25），
-  而行少时会剩一个通高的空盒（方案 §2 问题 2）。
+  表格用卡片包起来，卡片**铺满**（`flex: 1 1 auto`），表格自己在 max-height 内滚 ——
+  否则窗口一收窄，横向滚动条和长长的行会一起顶破页面边界（2026-09-25）。
+  P10 之前这一条是 `flex: 0 1 auto`（按内容收），理由是"行少时别剩一个通高的空盒"；
+  但收着收着就收出了另一个毛病：右边一整片空、底注贴着半空往上浮，与大屏上"右边
+  一大片空"是同一个病根。改成铺满之后行少时也只是"表格区留白"，卡片本身站满 ——
+  与记录页、媒体库同一档口径（见 DESIGN.md §6 密度纪律）。
 */
 .table-card {
   position: relative;
-  flex: 0 1 auto;
+  flex: 1 1 auto;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -722,7 +745,8 @@ const tableScrollX = columns.reduce(
   gap: var(--sp-sm);
   padding-top: var(--sp-xs);
   flex: none;
-  /* 卡片收下去之后，底注与分页始终贴着窗口下沿：这一段空白是它们的 */
+  /* 卡片铺满之后底注本来就在下沿；这一条是兜底 —— 卡片被 min-height 顶住
+     （窗口极矮）时，别让底注跟着往上浮。 */
   margin-top: auto;
 }
 

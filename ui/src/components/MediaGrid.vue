@@ -41,12 +41,15 @@ const emit = defineEmits(["open"]);
 const rootEl = ref(null);
 const seenIds = ref(new Set());
 let tileWatch = null;
+/** 已经交给观察器的格子（按行 id）。 */
+let observed = new Set();
+/** 上一轮的行 id 序列 —— 用来分辨"追加了一页"与"整份换掉"，见下面的 watch。 */
+let prevIds = [];
 
-function mountTiles() {
+function tileObserver() {
+  if (tileWatch) return tileWatch;
   const root = rootEl.value;
-  seenIds.value = new Set();
-  if (!root) return;
-  if (tileWatch) tileWatch.disconnect();
+  if (!root) return null;
   tileWatch = new IntersectionObserver(
     (entries) => {
       const added = entries.filter((entry) => entry.isIntersecting);
@@ -59,14 +62,52 @@ function mountTiles() {
     },
     { root, rootMargin: "240px" }
   );
-  for (const el of root.querySelectorAll("[data-tile]")) tileWatch.observe(el);
+  return tileWatch;
 }
 
-watch(() => props.rows, () => nextTick(mountTiles));
+function mountTiles() {
+  const root = rootEl.value;
+  const watch = tileObserver();
+  if (!root || !watch) return;
+  const tiles = [...root.querySelectorAll("[data-tile]")];
+  const present = new Set(tiles.map((el) => el.dataset.tile));
+  // 撤掉已经不在墙上的记录（整份换过之后）
+  for (const id of [...observed]) if (!present.has(id)) observed.delete(id);
+  for (const el of tiles) {
+    const id = el.dataset.tile;
+    if (observed.has(id)) continue;
+    observed.add(id);
+    watch.observe(el);
+  }
+}
+
+/** 整份换掉（换筛选 / 排序 / 跳页）：已见集合与观察器都要重来。 */
+function resetTiles() {
+  seenIds.value = new Set();
+  observed = new Set();
+  if (tileWatch) tileWatch.disconnect();
+  tileWatch = null;
+}
+
+watch(() => props.rows, (rows) => {
+  const ids = rows.map((row) => String(row.id));
+  /* 追加（媒体库的无限滚动）时新序列**以旧序列为前缀**，这时绝不能清 `seenIds`：
+     已经滚上去的那些格子此刻不在视野里，清掉等于同时做两件事 —— 把它们的
+     `<video>` / `<img>` 卸掉，等用户往回滚时再装一遍，而且每加一页都重来一次。
+     整份换掉（换筛选 / 排序）才清。 */
+  const appended =
+    prevIds.length > 0 && ids.length > prevIds.length &&
+    prevIds.every((id, index) => ids[index] === id);
+  prevIds = ids;
+  if (!appended) resetTiles();
+  nextTick(mountTiles);
+});
 onMounted(() => nextTick(mountTiles));
 onBeforeUnmount(() => {
   if (tileWatch) tileWatch.disconnect();
   tileWatch = null;
+  observed = new Set();
+  prevIds = [];
 });
 
 function tileReady(row) {

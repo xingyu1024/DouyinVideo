@@ -601,8 +601,7 @@ onUnmounted(() => {
         </template>
       </nav>
 
-      <section class="panel" data-test="settings-panel"
-               :class="{ flush: active === 'diagnostics' }">
+      <section class="panel" data-test="settings-panel">
         <GlowBorder :duration="18" :width="1" :opacity="0.2" />
         <div class="panel-head">
           <div class="panel-id">
@@ -1006,7 +1005,6 @@ onUnmounted(() => {
   flex: 1;
   min-width: 0;
   min-height: 0;
-  max-width: 940px;
   display: flex;
   flex-direction: column;
   gap: var(--sp-md);
@@ -1016,20 +1014,19 @@ onUnmounted(() => {
   background: var(--bg-surface);
 }
 /*
-  面板通高、宽度收 940：这两条都是把「一张卡片浮在空窗里」换成「两栏工作台」。
-  宽度上限量的是阅读长度 —— 1148px 的面板里，一行开关的标签与开关之间能塞进
-  一整段说明文字，「初始页面」那种输入框会被推到 1100px 之外去贴右边界。
-  收到 940 后两列各约 430px，开关回到标签右手边，输入框也不再飘。
-  高度不再跟内容走（P5 前是 `.panel.compact` 按内容收）：导航列本来就通高，
-  面板收成一截的话，窗口下半部就是一整片空底；两栏都站满、右侧留一条地，
-  读起来才是"外壳 + 工作面"，而不是"一张没填满的卡"。
-  多出来的部分照旧由 .panel-body 自己滚，不会退回"整页滚动顶破边框"那版。
-  「数据与诊断」例外（`.flush`）：那一档要读的是绝对路径与命令行，宽度是刚需，
-  收到 940 会把 `D:\...\20261006_194225_ui.log` 从中间劈成两行。
+  面板通高、宽度**铺满**（P10 起；P5~P9 是通高 + 宽度收 940）。
+
+  940 那条上限当初量的是阅读长度 —— 1148px 的面板里，一行开关的标签与开关之间
+  能塞进一整段说明文字，「初始页面」那种输入框会被推到 1100px 之外去贴右边界。
+  但它在 1440 的窗口上就留下了"左边一块、右边一大片空"，与记录页、清单页那两处
+  是同一个病根：留白不该靠"把内容收窄"来消，该让内容真的铺开。
+  所以改成铺满，同时把"参数行"换回"卡片"、`.items` 换成 auto-fill 网格 ——
+  宽出来的地方自动多排一列，单格宽度由 minmax 的下限守住，不会被拉爆
+  （见 .items 与 .item 的说明）。
+
+  高度照旧跟窗口走、多出来的部分由 .panel-body 自己滚，不会退回"整页滚动顶破
+  面板边框"那一版。
 */
-.panel.flush {
-  max-width: none;
-}
 /* 内容区自己滚：标题与保存按钮固定，下面多长都不顶破面板 */
 .panel-body {
   flex: 1;
@@ -1091,15 +1088,16 @@ onUnmounted(() => {
   color: var(--text-1);
 }
 
-/* ------------------------------------------------------ 参数行 */
-/* 行间距交给每一行自己的下沿发丝线：两列的行必须**同一行高**，行与行之间再留
-   一块 grid gap，那条线就断成两截、读不成"参数表"了。 */
+/* ------------------------------------------------------ 设置项卡片 */
 .items {
   flex: none;
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  column-gap: var(--sp-lg);
-  row-gap: 0;
+  /* 卡片要的是"宽度自己长出列数"：auto-fill + 420px 下限 —— 1440 的窗口下是两列
+     （与记录页的格子同一档宽度），大屏上自动三列、四列，不用写断点。
+     下限不许再小：到 380 时 1440 就凑得出三列，每格只剩 380 出头，
+     「初始页面」那种输入框会被压得看不见自己填了什么。 */
+  grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
+  gap: var(--sp-md);
   padding-bottom: var(--sp-xs);
 }
 .items > .tip-box,
@@ -1112,23 +1110,25 @@ onUnmounted(() => {
   justify-content: space-between;
   gap: var(--sp-md);
   min-width: 0;
-  /* 参数行不是卡片：没有底色、没有圆角，一行就是"一条发丝线隔开的参数"。
-     六块灰色圆角砖一摆，"这一页有六张便签"的读法会盖过"这台机器有六项设置"；
-     而机架面板上的参数本来就该是一条一条读下来的。 */
-  padding: var(--sp-sm) var(--sp-xs);
-  border-bottom: 1px solid var(--line);
-  background: transparent;
-  transition: background var(--mo-fast) var(--ease);
+  /* 每一项是一张卡。P10 从"发丝线参数行"改回来（用户口径）：参数行那版在
+     铺满的面板上会散成一整片同色的墙，一行行读下来分不清哪儿换了一项；
+     卡片把边界还给每一项，宽度的问题交给列数去消化。
+     材质抬一档（--bg-elevated + 顶部内高光），圆角比面板小一级。 */
+  padding: var(--sp-md);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--bg-elevated);
+  box-shadow: inset 0 1px 0 var(--edge-top);
+  transition: border-color var(--mo-fast) var(--ease);
 }
 .item.wide {
   grid-column: 1 / -1;
 }
-/* 指针或键盘进了这一行：底色抬一档，说"改的是这儿" */
-.item:hover {
-  background: var(--bg-hover);
-}
+/* 指针或键盘落在这一张：只把边界提亮一档，不换底色 ——
+   卡片本来就靠材质分层，整块变色会把"卡片"读成"按钮"。 */
+.item:hover,
 .item:focus-within {
-  background: var(--bg-active);
+  border-color: var(--line-strong);
 }
 .item.column {
   flex-direction: column;
@@ -1500,8 +1500,8 @@ onUnmounted(() => {
   .rail-rule {
     display: none;
   }
-  /* 窄窗没有"另一半"可以并排，Bento 退回一列：开关与输入同样宽，
-     两列排的话每格只剩 300px 出头，说明文字会挤成三行。 */
+  /* 窄窗没有"另一半"可以并排，卡片退回一列：一行两张的话每格只剩 300px 出头，
+     说明文字会挤成三行。 */
   .items {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -1523,21 +1523,8 @@ onUnmounted(() => {
   }
 }
 
-/* -------------------------------------------------- 响应式：大屏放宽
-   940px 那条上限是**阅读长度**的约束（理由见 .panel 的说明），但到 1800px 以上的
-   窗口上它就变成"左边一块、右边一大片空"：2560 的窗口里内容区 2496，面板只占
-   940，剩下一千三百多像素全是空的。
-   放宽的办法是**加一列**而不是把格子拉宽 —— 列数 2→3、面板 940→1420 之后，
-   每格仍是 (1372 - 32) / 3 ≈ 446px，与 1440 窗口下那 447px 一模一样：
-   读起来还是同一张表，只是大屏能横着多看一栏。
-   写成断点而不是直接改成自适应，是为了让 1440 这个基准尺寸**一个像素都不动**
-   （既有截图、docs/DESIGN.md 里那条 940 都仍然成立）。 */
-@media (min-width: 1800px) {
-  .panel {
-    max-width: 1420px;
-  }
-  .items {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-}
+/* -------------------------------------------------- 响应式：大屏
+   大屏那条断点（≥1800px 时面板 940→1420、两列→三列）随 P10 一起退场：
+   面板已经铺满、`.items` 也是 auto-fill —— 列数由宽度自己长出来，
+   再写一遍断点就是第二份事实，两边迟早对不上。 */
 </style>

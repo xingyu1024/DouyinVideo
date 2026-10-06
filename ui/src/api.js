@@ -30,6 +30,7 @@ export {
   refreshRecords,
   refreshRecordFilters,
   refreshMedia,
+  loadMoreMedia,
   refreshRuns,
   refreshSettings,
   refreshNameRule,

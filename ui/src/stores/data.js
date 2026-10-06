@@ -34,10 +34,16 @@ export const data = reactive({
    *
    * 不复用 `records`：两个页面的每页条数、筛选项、排序档互相独立，
    * 共用一份 state 就是当年那次事故的重演 —— 主页「最近下载」拿 3 条
-   * 把下载记录页的每页条数也改成了 3，用户进记录页只看得到 3 条（见 N25）。 */
+   * 把下载记录页的每页条数也改成了 3，用户进记录页只看得到 3 条（见 N25）。
+   *
+   * P10 起改**无限滚动**：`rows` 是"已经加载到的那几页"的累积，`page` 是
+   * **已加载到第几页**（下一次追加取 page + 1），`pages` 是总页数。
+   * 所以 `rows.length > page * page_size` 是正常状态，别再按"一页就是全部"读它。 */
   media: {
     rows: [], count: 0, page: 1, pages: 1, page_size: 60,
     media_type: "all", sort: "published:desc",
+    // 按主播筛：与记录页同一套 value（有 sec_uid 的用 uid，老数据只有昵称）
+    author_uid: "", author_name: "",
   },
   runs: { rows: [], count: 0, page: 1, pages: 1, page_size: 10 },
   logs: { rows: [], dir: "", current: "" },
@@ -223,33 +229,89 @@ export const MEDIA_KINDS = [
 export const MEDIA_PAGE_SIZE = 60;
 
 /**
- * 媒体库取数：服务端分页 + 按类型收窄。
+ * 媒体库的请求参数：档位 → `media_type` 白名单、排序 → order/dir、主播两条。
  *
- * 默认按**发布时间**倒序 —— 媒体库的分工是"看东西"（作品自己的时间线），
- * 而下载记录页按下载时间排（"查哪一次下的"）。两者刻意分开，别互相借口径。
+ * 「图片」一档要摊成 `image_album,image` 两个值，所以档位翻译只此一处；
+ * 记录页与媒体库共用同一份后端口径（`/api/records`），主播筛选的两种键
+ * （sec_uid / 昵称）也照它原样传。
  */
-export async function refreshMedia(patch = {}) {
-  const query = Object.assign(
-    { page: data.media.page, media_type: data.media.media_type, sort: data.media.sort },
-    patch
-  );
-  const kind = MEDIA_KINDS.find((k) => k.value === query.media_type) || MEDIA_KINDS[0];
-  const [field, way] = String(query.sort || "published:desc").split(":");
-  const params = new URLSearchParams({
-    page: String(query.page),
+function mediaParams(slice, page) {
+  const kind = MEDIA_KINDS.find((k) => k.value === slice.media_type) || MEDIA_KINDS[0];
+  const [field, way] = String(slice.sort || "published:desc").split(":");
+  return new URLSearchParams({
+    page: String(page),
     page_size: String(MEDIA_PAGE_SIZE),
     media_type: kind.types.join(","),
+    author_uid: slice.author_uid || "",
+    author_name: slice.author_name || "",
     order: field || "published",
     dir: way || "desc",
   });
+}
+
+/**
+ * 媒体库取数：**重来一遍**（回到第 1 页、整份替换）。
+ *
+ * 筛选、排序、主播一变就走它；要往下看更多走 `loadMoreMedia()`。
+ * 不传 `page` 就默认第 1 页 —— 无限滚动之后 slice 里的 `page` 是"已经滚到第几页"，
+ * 沿用它会变成"把第 3 页当成第一页"（任务结束时 `task.js` 的那次空调用正是这么踩的）。
+ */
+export async function refreshMedia(patch = {}) {
+  const query = Object.assign(
+    {
+      page: 1,
+      media_type: data.media.media_type,
+      sort: data.media.sort,
+      author_uid: data.media.author_uid,
+      author_name: data.media.author_name,
+    },
+    patch
+  );
   const seq = nextSeq("media");
-  const result = await get(`/api/records?${params.toString()}`);
+  const result = await get(`/api/records?${mediaParams(query, query.page).toString()}`);
   if (isStale("media", seq)) return result;
   if (result.rows) {
-    // 排序档也要留在 slice 里：任务结束时 task.js 会空调用一次 refreshMedia()，
-    // 档位只活在组件局部 ref 的话，那一次会静默把列表按默认序重排一遍。
-    data.media = { ...result, media_type: kind.value, sort: query.sort || "published:desc" };
+    // 排序档与主播筛选也要留在 slice 里：任务结束时 task.js 会空调用一次
+    // refreshMedia()，档位只活在组件局部 ref 的话，那一次会静默把列表重排、
+    // 把筛选清掉。
+    data.media = {
+      ...result,
+      media_type: query.media_type,
+      sort: query.sort || "published:desc",
+      author_uid: query.author_uid || "",
+      author_name: query.author_name || "",
+    };
   }
+  return result;
+}
+
+/**
+ * 无限滚动：取下一页并**追加**到已有 `rows` 后面（不替换）。
+ *
+ * 返回 null 表示"这一轮没加上东西"：已经到底、期间有更新的请求在飞、或者取数失败。
+ * 调用方据此决定要不要继续监听 —— 别把"没数据"当"还有"。
+ *
+ * 按 `id` 去重：offset 分页在"边下边滚"时行会整体后移，同一行可能同时出现在
+ * 两页里，重复的 `:key` 会让 Vue 只渲染一份并刷一屏警告。
+ */
+export async function loadMoreMedia() {
+  const cur = data.media;
+  if (cur.page >= cur.pages) return null;
+  const seq = nextSeq("media");
+  const result = await get(`/api/records?${mediaParams(cur, cur.page + 1).toString()}`);
+  // 期间筛选/排序被改过（refreshMedia 又发了一次）→ 这份响应是旧条件算的，丢掉
+  if (isStale("media", seq)) return null;
+  if (!result.rows) return null;
+  const seen = new Set(data.media.rows.map((row) => row.id));
+  data.media = {
+    ...result,
+    rows: data.media.rows.concat(result.rows.filter((row) => !seen.has(row.id))),
+    // 后端的回显里没有这几个界面概念，沿用当前值
+    media_type: cur.media_type,
+    sort: cur.sort,
+    author_uid: cur.author_uid,
+    author_name: cur.author_name,
+  };
   return result;
 }
 
