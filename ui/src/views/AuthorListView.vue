@@ -1,6 +1,6 @@
 <script setup>
 /**
- * 主页清单 —— 主播档案的表格视图。
+ * 主页清单 —— 主播档案的表格视图（P3：播控台的密表）。
  *
  * 这张表就是「主页档案」：两者字段完全重合（昵称、链接、作品数、已下载数都在
  * author 表上），所以合并成一页，不再有第二个"看起来也是主页列表"的页面。
@@ -8,7 +8,20 @@
  * 三处刻意的取舍：
  *  - **链接列窄、操作列宽**：链接靠 tooltip 补全，操作要放四个按钮；
  *  - **不放次级信息**：行高统一，作品数、采集数、已下载数各自一列，不再拆小字；
- *  - **失败原因不占列**：有问题的行在编号前点一个小红点，悬停看原因。
+ *  - **状态不占列**：每行左侧一道 2px 状态脊（红=上次采集报错、灰=已停用、
+ *    绿=已下满），失败原因仍挂在编号前那颗小红点上，悬停看全文。
+ *
+ * 两个"脊"各管一件事，别混：左侧那道表**这一位现在怎么样**（异常/停用/完成），
+ * 已下载那一格右侧那道 3px 竖脊表**还差多少**（满格与零格都不画 —— 一个已经
+ * 由左脊表了，一个本来就没东西可表）。旧版那根 4px 横条用青色表"满"、黄色表
+ * "不满"，而青色在这套皮里只许表「正在运行」，静态的完成度不该借它。
+ *
+ * 行高不写死：naive 的小号表用 `density` 的 gap 当上下内距（紧凑 8+8、舒适 12+12），
+ * 密度档一换整张表跟着变，这里不再声明高度。行里最高的一格不是字（行高 20）而是
+ * 行尾那四枚 tiny 圆钮 —— 主题把 `heightTiny` 定在 26px，所以紧凑档的真实行高是
+ * 26+8+8+1 ≈ 43，纯文字行的 36 只是没有按钮的表才能拿到。头像章因此收到 22px：
+ * 它再撑高也撑不过那颗钮，不如比它小一档、不跟操作列抢注意力。
+ * （上一版这里用 small 圆钮 = 28px 且头像 26px，行高 45，紧凑与舒适两档几乎没差别。）
  *
  * 几个入口都是「起任务」，不是「改数据」：内核的任务槽是串行的（同一个 Playwright
  * 页面不能并发），所以「采集全部」走 mode=authors 让内核自己跑完整批，界面绝不用
@@ -18,7 +31,7 @@
  * （见 app/api_context.TaskRunner）。它们一样要开一次页面才能干活，所以是排队
  * 而不是并发。「采集全部」仍是忙则禁用：整批任务不参与排队。
  */
-import { computed, h, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, h, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import {
   NButton,
   NDataTable,
@@ -30,6 +43,7 @@ import {
 import AppIcon from "../components/AppIcon.vue";
 import AuthorAddDialog from "../components/AuthorAddDialog.vue";
 import AuthorEditDialog from "../components/AuthorEditDialog.vue";
+import GlowingInput from "../components/inspira/GlowingInput.vue";
 import GlowBorder from "../components/inspira/GlowBorder.vue";
 import NumberTicker from "../components/inspira/NumberTicker.vue";
 import TextShimmer from "../components/inspira/TextShimmer.vue";
@@ -74,9 +88,42 @@ function onSort(value) {
   refreshAuthors({ sort: value, page: 1 });
 }
 
+/* 整张清单有多少位：只看 counts.all。响应里的 `total` 是**筛过之后**的条数
+   （后端它跟着 WHERE 走），在「失败 0」那一档它就是 0 —— 拿 total 判"清单空不空"，
+   筛一下就会对着 30 位主播说"清单是空的"。页头那个数、空态文案、检测更新的守卫
+   问的都是"清单"，所以统一走这里。 */
+const listSize = computed(() => data.authors.counts.all ?? data.authors.total);
+
 /* 「采集全部」看的是整张清单，所以用未筛选的 counts.all，不是当前页的 total。
    整批任务不参与排队，任务运行中就禁用，避免点了被内核拒绝只剩一条通知。 */
-const collectAllDisabled = computed(() => task.running || !(data.authors.counts.all ?? 0));
+const collectAllDisabled = computed(() => task.running || !listSize.value);
+
+/* 空态分三种，之前只有一句「还没有主页档案」：在「失败 0」那一档看到它，等于
+   告诉用户清单是空的，而清单里有 30 位。所以先问清单本身空不空，再问是不是
+   搜索词筛空的，最后才是这一档没东西。 */
+const EMPTY_STATE = computed(() => {
+  const { status, keyword: q } = data.authors;
+  if (!listSize.value) {
+    return {
+      icon: "folder",
+      title: "还没有主页档案",
+      desc: "去主页粘贴主播链接，采集或「只加入清单」后会出现在这里",
+    };
+  }
+  if (q) {
+    return {
+      icon: "search",
+      title: `没有昵称或链接含「${q}」的主播`,
+      desc: "清空搜索框，或换个关键词",
+    };
+  }
+  const label = (AUTHOR_STATUS.find((s) => s.value === status) || {}).label || "全部";
+  return {
+    icon: "filter",
+    title: `「${label}」这一档没有主播`,
+    desc: `清单里共 ${listSize.value} 位，都不在这一档 · 点「全部」看完整清单`,
+  };
+});
 
 async function copy(url) {
   const ok = await copyText(url);
@@ -142,14 +189,46 @@ async function collectAll() {
  * `core/services/download_service/authors.py::_report_check`。
  */
 async function checkUpdates() {
-  if (!data.authors.total) {
+  if (!listSize.value) {
     notify(false, "清单是空的", "先加入一位主播再来检查");
     return;
   }
   await startTask("refresh");
 }
 
-/** 行内图标按钮 + tooltip。danger 时文字和 hover 背景都走错误色，强化"删除"感知。 */
+/**
+ * 段控件那一档该点一道什么颜色的脊。
+ *
+ * 只有两档上色：失败=功能红、停用=中性灰。其余留空 —— 五档各涂一种颜色就
+ * 变回方案 §4.2 要推翻的那套"五彩筛选标签"，而「选中」这件事已经由红底表了。
+ */
+const SEG_SPINE = { failed: "var(--err)", disabled: "var(--line-strong)" };
+
+/** 行左侧的状态脊。优先级：报错 > 停用 > 下满 > 无事（透明）。 */
+function rowSpine(row) {
+  if (row.last_error) return "var(--err)";
+  if (!Number(row.enabled ?? 1)) return "var(--line-strong)";
+  const done = Number(row.downloaded_count || 0);
+  const total = Number(row.total_works || 0);
+  if (total > 0 && done >= total) return "var(--ok)";
+  return "transparent";
+}
+
+/**
+ * 行属性。`--spine` 写在 tr 上、由 td 继承，样式表只需要一条
+ * `td:first-child { box-shadow: inset 2px 0 0 var(--spine) }` ——
+ * 比在每格里塞一个绝对定位的小条便宜，也不会跟着横向滚动跑出可视区。
+ */
+function rowProps(row) {
+  return { class: "author-row", style: { "--spine": rowSpine(row) } };
+}
+
+/**
+ * 行内图标按钮 + tooltip。尺寸跟作品记录页那张表一致（tiny + 14 字图标）：
+ * 两张表在同一套皮里必须落在同一个行高档上 —— small 圆钮是 28px，会把这一行的
+ * 内容撑到 28 + 上下内距，比纯文字行高一截，紧凑档就白设了。
+ * danger 时文字和 hover 背景都走错误色，强化"删除"感知。
+ */
 function iconAction(name, label, onClick, danger = false, test = "", disabled = false) {
   return h(
     NTooltip,
@@ -161,21 +240,26 @@ function iconAction(name, label, onClick, danger = false, test = "", disabled = 
           {
             quaternary: true,
             circle: true,
-            size: "small",
+            size: "tiny",
             disabled,
             onClick,
             "data-test": test,
             "data-action": name,
             class: ["row-act", danger ? "row-act-danger" : ""],
           },
-          { icon: () => h(AppIcon, { name, size: 16 }) }
+          { icon: () => h(AppIcon, { name, size: 14 }) }
         ),
       default: () => label,
     }
   );
 }
 
-/** 头像占位：取昵称第一个非空白字符（emoji 原样保留），纯色圆点底。 */
+/**
+ * 头像位。本地头像走 `user_avatar_download`（内核会落一条 media_type='avatar'
+ * 的记录），但 `/api/records` 现在不支持按 media_type 过滤，为一列缩略图把整张
+ * 记录表拉回来不划算，而且只拉到最近 200 条会出现"有人有图、有人只有字"的半截态
+ * —— 那比全都没图更难看。所以这一格恒为昵称首字，等后端给出过滤口径再补。
+ */
 function renderAvatar(row) {
   const ch = avatarChar(row.nickname, "?");
   const isEmoji = isEmojiChar(ch);
@@ -204,9 +288,7 @@ function renderIndex(row) {
       )
     );
   }
-  children.push(
-    h("span", { class: "mono t-aux t-mute", "data-test": "row-id" }, String(row.id))
-  );
+  children.push(h("span", { class: "num t-aux t-dim", "data-test": "row-id" }, String(row.id)));
   return h("div", { class: "flex items-center gap-2" }, children);
 }
 
@@ -250,7 +332,7 @@ function renderCount(value) {
   const n = Number(value || 0);
   return h(
     "span",
-    { class: "mono", style: n ? undefined : { color: "var(--text-3)" } },
+    { class: "num", style: n ? undefined : { color: "var(--text-3)" } },
     n ? String(n) : "—"
   );
 }
@@ -269,39 +351,52 @@ function renderCollected(row) {
   return renderCount(Number(row.video_count || 0) + Number(row.image_count || 0));
 }
 
-/** 已下载数：进度条 + 数字。满=青、部分=黄，一眼看出是否下完。 */
+/**
+ * 已下载：数字 + 一道 3px 竖脊。
+ *
+ * 脊只在「下了一些、还没下满」时出现：满格由行首那道绿脊表（画两根是重复），
+ * 一格没下则没有东西可表。`--pct` 从底部往上填，读起来像水位而不是进度条。
+ */
 function renderDownloaded(row) {
   const done = Number(row.downloaded_count || 0);
   const total = Number(row.total_works || 0);
   const pct = total > 0 ? Math.min(done / total, 1) : done > 0 ? 1 : 0;
   const full = total > 0 && done >= total;
-  const barColor = full ? "var(--alt)" : "var(--warning)";
-  const textColor = full ? "var(--alt)" : "var(--text-1)";
-  return h(
-    "div",
-    { class: "downloaded-cell", "data-test": "downloaded-cell" },
-    [
-      h("div", { class: "prog" }, [
-        h("div", { class: "prog-bar", style: { width: `${pct * 100}%`, background: barColor } }),
-      ]),
-      h("span", { class: "mono prog-num", style: { color: textColor } }, String(done)),
-    ]
-  );
+  const children = [
+    h(
+      "span",
+      {
+        class: "num",
+        style: done ? undefined : { color: "var(--text-3)" },
+      },
+      done ? String(done) : "—"
+    ),
+  ];
+  if (!full && done > 0) {
+    children.push(
+      h("span", {
+        class: "dl-spine",
+        "aria-hidden": "true",
+        style: { "--pct": `${Math.round(pct * 100)}%` },
+      })
+    );
+  }
+  return h("div", { class: "dl", "data-test": "downloaded-cell" }, children);
 }
 
 const columns = [
-  { title: "", key: "avatar", width: 52, render: renderAvatar },
-  { title: "编号", key: "id", width: 56, render: renderIndex },
-  { title: "昵称", key: "nickname", minWidth: 180, ellipsis: { tooltip: true } },
-  { title: "链接", key: "homepage_url", width: 176, render: renderLink },
-  { title: "作品数", key: "total_works", width: 80, align: "right", render: renderWorks },
-  { title: "采集数", key: "collected", width: 80, align: "right", render: renderCollected },
+  { title: "", key: "avatar", width: 46, render: renderAvatar },
+  { title: "编号", key: "id", width: 52, render: renderIndex },
+  { title: "昵称", key: "nickname", minWidth: 170, ellipsis: { tooltip: true } },
+  { title: "链接", key: "homepage_url", width: 168, render: renderLink },
+  { title: "作品数", key: "total_works", width: 72, align: "right", render: renderWorks },
+  { title: "采集数", key: "collected", width: 72, align: "right", render: renderCollected },
   {
-    title: "已下载", key: "downloaded_count", width: 132, align: "right",
+    title: "已下载", key: "downloaded_count", width: 92, align: "right",
     render: renderDownloaded,
   },
   {
-    title: "操作", key: "actions", width: 176, align: "right",
+    title: "操作", key: "actions", width: 128, align: "right",
     render: (row) =>
       h("div", { class: "flex items-center justify-end gap-1" }, [
         iconAction(
@@ -316,13 +411,75 @@ const columns = [
   },
 ];
 
+/**
+ * 表体的高度上限 —— 量出来的，不是 `100vh` 减一堆猜出来的常数。
+ *
+ * 为什么不能用常数：naive 的 `max-height` 只管**表体**，表头是它的兄弟节点、另算
+ * （实测给 606 就得到 606 的滚动区 + 37 的表头），而这一页除表体之外的每一段都会变——
+ * 页头在窄窗口里换成两行（实测 40 → 55），底注的说明跟着换行，密度档一换表头也涨。
+ * 上一版写死 `calc(100vh - … - 194px)` 就是没算这些：表体比卡片能给的多出 28px，
+ * 而卡片 `flex: 0 1 auto` 会**收缩**去就表格，于是溢出被 `overflow: hidden` 裁掉、
+ * 整页滚动也归零 —— e2e 那三条"不出卡片/不出页面"全绿，其实是被裁出来的假绿。
+ * （补判据的事记在 `tools/suites/ui_e2e/interface.py` 的 TABLE_CARD_FIT 与界面.md §4。）
+ *
+ * 所以现在直接量：卡片顶边到"页底减去底注"之间能给卡片多少外层高度，扣掉卡片自己的
+ * 边框内距和实测的表头高，剩下的才是表体该 cap 到的值。卡片顶边由页头与段控件决定、
+ * 跟表体高度无关，所以这个算式没有反馈回路；观察四段（页 / 页头 / 卡片 / 底注）里
+ * 任何一段的尺寸变化，再加一道 >2px 的写入闸门兜底 —— 卡片那条是恒等的：
+ * 量出来的值不依赖卡片当前高度，重写一遍同一个数被闸门挡掉，最多空转一轮。
+ *
+ * 兜到 160：窗口矮到放不下时不再压表体，交给 `.page` 自己的 `overflow: auto` 整页滚。
+ */
+const pageEl = ref(null);
+const headEl = ref(null);
+const cardEl = ref(null);
+const footEl = ref(null);
+const tableMax = ref(320);
+let resizeWatch = null;
+
+function measureTableMax() {
+  const page = pageEl.value;
+  const card = cardEl.value;
+  if (!page || !card) return;
+  const pageRect = page.getBoundingClientRect();
+  const cardRect = card.getBoundingClientRect();
+  const pageStyle = getComputedStyle(page);
+  const gap = parseFloat(pageStyle.rowGap) || 0;
+  const footH = footEl.value ? footEl.value.getBoundingClientRect().height : 0;
+  const cardOuter =
+    pageRect.height - (parseFloat(pageStyle.paddingBottom) || 0) - gap - footH -
+    (cardRect.top - pageRect.top);
+  const cardStyle = getComputedStyle(card);
+  const inner =
+    cardOuter -
+    (parseFloat(cardStyle.paddingTop) || 0) -
+    (parseFloat(cardStyle.paddingBottom) || 0) -
+    (parseFloat(cardStyle.borderTopWidth) || 0) -
+    (parseFloat(cardStyle.borderBottomWidth) || 0);
+  const head = card.querySelector("thead");
+  const headerH = head ? head.getBoundingClientRect().height : 0;
+  const next = Math.max(160, Math.floor(inner - headerH));
+  if (Math.abs(next - tableMax.value) > 2) tableMax.value = next;
+}
+
 onMounted(() => {
   refreshAuthors();
+  nextTick(measureTableMax);
+  // 窗口变化、页头/底注换行、密度档切换都会改到这几段的尺寸；
+  // 卡片自己也观察（它的尺寸由 tableMax 决定，量出来恒等，闸门拦得住，不会来回抖）。
+  resizeWatch = new ResizeObserver(measureTableMax);
+  for (const el of [pageEl, headEl, cardEl, footEl]) {
+    if (el.value) resizeWatch.observe(el.value);
+  }
 });
 
-// 搜索防抖的定时器要跟着组件一起走：输完字 320ms 内切走页面，
+// 搜索防抖的定时器与观察器要跟着组件一起走：输完字 320ms 内切走页面，
 // 那个定时器仍会发一次请求（请求本身无害，但没必要在卸载后再动 store）。
-onBeforeUnmount(() => clearTimeout(searchTimer));
+onBeforeUnmount(() => {
+  clearTimeout(searchTimer);
+  if (resizeWatch) resizeWatch.disconnect();
+  resizeWatch = null;
+});
 
 /* scroll-x 必须 ≥ 列宽合计，否则 naive 按 scroll-x 把表格压扁、昵称列被迫换行
    （同 RecordsView 里那个 minTableWidth 的道理）。多给的 60 是加这列之前就有的富余。
@@ -333,70 +490,91 @@ const tableScrollX = columns.reduce(
 </script>
 
 <template>
-  <div class="page" data-page="authors">
-    <div class="head">
-      <div class="flex items-baseline gap-3">
+  <div class="page" ref="pageEl" data-page="authors">
+    <div class="head" ref="headEl">
+      <div class="head-id">
         <h1 class="t-h2"><TextShimmer>主页清单</TextShimmer></h1>
-        <span class="t-aux t-dim">共 <NumberTicker :value="data.authors.total" /> 个主播</span>
+        <span class="lbl head-count">共 <NumberTicker :value="listSize" /> 位</span>
       </div>
 
-      <div class="flex items-center gap-2">
-        <n-button
-          size="small" data-test="authors-add" @click="showAdd = true"
-        >
-          <template #icon><AppIcon name="list" :size="14" /></template>
-          加入主播
-        </n-button>
-        <n-button
-          size="small" data-test="authors-refresh" @click="checkUpdates"
-        >
-          <template #icon><AppIcon name="refresh" :size="14" /></template>
-          检测更新
-        </n-button>
-        <n-button
-          size="small" type="primary" ghost :disabled="collectAllDisabled"
-          data-test="authors-collect-all" @click="collectAll"
-        >
-          <template #icon><AppIcon name="download" :size="14" /></template>
-          采集全部
-        </n-button>
-        <n-input
-          v-model:value="keyword" size="small" clearable placeholder="搜索昵称或链接"
-          style="width: 220px" data-test="authors-search" @input="onSearch"
-        >
-          <template #prefix><AppIcon name="search" :size="14" /></template>
-        </n-input>
+      <!-- 动作按语义分三组，中间一道发丝线：建档 / 检测 / 采集。
+           采集是这批里唯一会改磁盘的，所以它单独一组、单独是主操作。 -->
+      <div class="head-tools">
+        <div class="tool-group">
+          <n-button
+            size="small" data-test="authors-add" @click="showAdd = true"
+          >
+            <template #icon><AppIcon name="list" :size="14" /></template>
+            加入主播
+          </n-button>
+        </div>
+
+        <span class="tool-sep" aria-hidden="true" />
+
+        <div class="tool-group">
+          <n-button
+            size="small" data-test="authors-refresh" @click="checkUpdates"
+          >
+            <template #icon><AppIcon name="refresh" :size="14" /></template>
+            检测更新
+          </n-button>
+          <n-tooltip trigger="hover">
+            <template #trigger>
+              <n-button quaternary size="small" circle @click="refreshAuthors()">
+                <template #icon><AppIcon name="refresh" :size="15" /></template>
+              </n-button>
+            </template>
+            刷新
+          </n-tooltip>
+        </div>
+
+        <span class="tool-sep" aria-hidden="true" />
+
+        <div class="tool-group">
+          <n-button
+            size="small" type="primary" ghost :disabled="collectAllDisabled"
+            data-test="authors-collect-all" @click="collectAll"
+          >
+            <template #icon><AppIcon name="download" :size="14" /></template>
+            采集全部
+          </n-button>
+        </div>
+
+        <GlowingInput class="head-search" :radius="90">
+          <n-input
+            v-model:value="keyword" :bordered="false" size="small" clearable
+            placeholder="搜索昵称或链接"
+            data-test="authors-search" @input="onSearch"
+          >
+            <template #prefix><AppIcon name="search" :size="14" /></template>
+          </n-input>
+        </GlowingInput>
         <n-select
-          :value="data.authors.sort" size="small" style="width: 132px"
+          :value="data.authors.sort" size="small" class="head-sort"
           :options="AUTHOR_SORTS" @update:value="onSort"
         />
-        <n-tooltip trigger="hover">
-          <template #trigger>
-            <n-button quaternary size="small" circle @click="refreshAuthors()">
-              <template #icon><AppIcon name="refresh" :size="15" /></template>
-            </n-button>
-          </template>
-          刷新
-        </n-tooltip>
       </div>
     </div>
 
-    <div class="filters">
+    <!-- 筛选是一枚段控件，不是五张各自独立的标签：档位之间是互斥的，
+         控件形状就该说"这一组只能选一个"。井底 + 选中那枚抬起来。 -->
+    <div class="seg" data-test="authors-filters">
       <button
         v-for="item in AUTHOR_STATUS" :key="item.value"
-        class="filter" :class="{
+        class="seg-item" :class="{
           active: data.authors.status === item.value,
           empty: (data.authors.counts[item.value] ?? 0) === 0,
         }"
+        :style="{ '--spine': SEG_SPINE[item.value] || 'transparent' }"
         :data-filter="item.value"
         @click="setStatus(item.value)"
       >
         {{ item.label }}
-        <span class="filter-count">{{ data.authors.counts[item.value] ?? 0 }}</span>
+        <span class="num seg-count">{{ data.authors.counts[item.value] ?? 0 }}</span>
       </button>
     </div>
 
-    <div class="table-card">
+    <div class="table-card" ref="cardEl">
       <GlowBorder :duration="16" :width="1" :opacity="0.2" />
       <n-data-table
         class="table"
@@ -405,24 +583,29 @@ const tableScrollX = columns.reduce(
         :bordered="false"
         :single-line="false"
         :row-key="(row) => row.id"
+        :row-props="rowProps"
         :scroll-x="tableScrollX"
-        :row-props="() => ({ class: 'author-row' })"
+        :max-height="tableMax"
         size="small"
-        flex-height
         data-test="authors-table"
       >
         <template #empty>
-          <div class="empty-state" data-test="authors-empty">
-            <div class="empty-icon"><AppIcon name="folder" :size="32" /></div>
-            <div class="empty-title">还没有主页档案</div>
-            <div class="empty-desc">去主页粘贴主播链接，采集或「只加入清单」后会出现在这里</div>
+          <!-- min-height 直接用量出来的 tableMax：卡片按内容收，空态本来只有一小截，
+               下面会剩一整片窗口底色的空洞；让空态占住这条量好的带，卡片就正好铺满。 -->
+          <div class="empty-state" :style="{ minHeight: tableMax + 'px' }" data-test="authors-empty">
+            <div class="empty-icon"><AppIcon :name="EMPTY_STATE.icon" :size="32" /></div>
+            <div class="empty-title">{{ EMPTY_STATE.title }}</div>
+            <div class="empty-desc">{{ EMPTY_STATE.desc }}</div>
           </div>
         </template>
       </n-data-table>
     </div>
 
-    <div class="foot">
-      <span class="t-aux t-dim">共 {{ data.authors.total }} 条</span>
+    <div class="foot" ref="footEl">
+      <span class="t-note t-dim">
+        行首那道色边：绿=已下满 · 红=上次采集报错 · 灰=已停用；
+        已下载右边的竖条是还差多少
+      </span>
       <n-pagination
         v-model:page="page"
         :page-count="data.authors.pages"
@@ -441,7 +624,7 @@ const tableScrollX = columns.reduce(
 /*
   .page 的父级是 AppShell 里的**块级滚动容器**（main > div.h-full.overflow-auto），
   不是 flex 容器 —— 所以这里的 flex: 1 是无效的，高度只能靠 height: 100% 取到。
-  有了确定高度，下面的表格卡片 flex:1 才撑得开，滚动才只发生在卡片内。
+  有了确定高度，下面的 max-height 才算得准，滚动也只发生在表格内部。
   （同理于设置页，见 docs/界面.md §4 与笔记 N22；踩这个坑的表现是卡片只剩表头、行全没了。）
 */
 .page {
@@ -464,86 +647,125 @@ const tableScrollX = columns.reduce(
   gap: var(--sp-md);
   flex: none;
 }
-.filters {
+.head-id {
   display: flex;
+  align-items: baseline;
+  gap: var(--sp-md);
+}
+/* 计数用 display 字：它是会变的数，不是句子 */
+.head-count {
+  font-size: var(--fs-aux);
+  color: var(--text-3);
+}
+.head-tools {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-sm);
+}
+.tool-group {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-xs);
+}
+/* 分组之间那道发丝线：语义是"这是另一件事"，不是装饰性分隔 */
+.tool-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--line);
   flex: none;
 }
-.filter {
+.head-search {
+  width: 200px;
+}
+.head-sort {
+  width: 132px;
+}
+
+/* —— 筛选段控件 —— */
+.seg {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  flex: none;
+  background: var(--bg-well);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  box-shadow: inset 0 2px 6px var(--well-depth);
+}
+.seg-item {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   height: 26px;
   padding: 0 10px;
-  border: 1px solid var(--line);
+  border: none;
   border-radius: var(--r-sm);
   background: transparent;
   color: var(--text-2);
   font-family: var(--font-family);
   font-size: var(--fs-aux);
   cursor: pointer;
-  transition: all var(--mo-fast) var(--ease);
+  box-shadow: inset 2px 0 0 var(--spine, transparent);
+  transition: color var(--mo-fast) var(--ease), background var(--mo-fast) var(--ease);
 }
-.filter:hover {
+.seg-item:hover {
   color: var(--text-1);
-  border-color: var(--line-strong);
+  background: var(--bg-hover);
 }
-.filter.active {
+/* 选中只加红底与红字，脊照旧：两件事各有各的说法，叠在一起才读得清 */
+.seg-item.active {
   color: var(--brand-text);
   background: var(--brand-soft);
-  border-color: var(--brand);
 }
-.filter-count {
+.seg-count {
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
 }
-.filter.active .filter-count {
+.seg-item.active .seg-count {
   color: var(--brand-text);
 }
-/* 计数为 0 的筛选标签弱化：灰字、无描边，减少视觉噪音 */
-.filter.empty {
+/* 计数为 0 的档位弱化：灰字。段控件里不画边框，"能不能点"由整条控件说。 */
+.seg-item.empty {
   color: var(--text-3);
-  border-color: transparent;
+}
+.seg-item.empty .seg-count {
   opacity: 0.6;
 }
-.filter.empty:hover {
-  color: var(--text-2);
-  border-color: var(--line);
-  opacity: 1;
-}
-.filter.empty .filter-count {
-  color: var(--text-3);
-}
+
 /*
-  表格用卡片包起来：卡片吃掉剩余高度并自己裁剪，表格只在卡片内部滚动 ——
-  否则窗口一收窄，横向滚动条和长长的行会一起顶破页面边界（2026-09-25）。
+  表格用卡片包起来：卡片按内容收（`flex: 0 1 auto`），表格自己在 max-height 内滚 ——
+  否则窗口一收窄，横向滚动条和长长的行会一起顶破页面边界（2026-09-25），
+  而行少时会剩一个通高的空盒（方案 §2 问题 2）。
 */
 .table-card {
   position: relative;
-  flex: 1;
-  /* 窗口极矮时卡到 140px 就不再让，改由整页滚动兜底（见 .page 的 overflow） */
-  min-height: 140px;
+  flex: 0 1 auto;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   padding: var(--sp-sm) var(--sp-md);
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
   background: var(--bg-surface);
+  box-shadow: inset 0 1px 0 var(--edge-top);
   overflow: hidden;
 }
-/* flex-height 让 n-data-table 撑满卡片，剩下的交给它内部的滚动容器 */
 .table {
-  flex: 1;
   min-height: 0;
 }
 .foot {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--sp-sm);
   padding-top: var(--sp-xs);
   flex: none;
-  gap: var(--sp-sm);
+  /* 卡片收下去之后，底注与分页始终贴着窗口下沿：这一段空白是它们的 */
+  margin-top: auto;
 }
 
 /* 窄窗：头部工具栏改成上下堆叠，避免搜索框和按钮溢出 */
@@ -555,19 +777,22 @@ const tableScrollX = columns.reduce(
     flex-direction: column;
     align-items: flex-start;
   }
-  .head > :last-child {
-    flex-wrap: wrap;
+  .head-tools {
+    width: 100%;
   }
 }
 </style>
 
 <style>
-/* —— 头像占位 —— */
+/* —— 头像章 ——
+   22px：与行内那颗 tiny 圆钮同高。再大就把整行顶高一档（紧凑档的行高上限
+   由最高的那一格内容决定），昵称与数字行本来只有 20px 的内容高。 */
 .avatar {
-  width: 26px;
-  height: 26px;
+  width: 22px;
+  height: 22px;
   border-radius: 50%;
   background: var(--fill-soft);
+  box-shadow: inset 0 0 0 1px var(--line);
   display: grid;
   place-items: center;
   font-size: var(--fs-aux);
@@ -578,30 +803,30 @@ const tableScrollX = columns.reduce(
   user-select: none;
 }
 
-/* —— 已下载进度条 —— */
-.downloaded-cell {
+/* —— 状态脊：行左侧 2px，颜色由 rowProps 写在 tr 上的 --spine 继承下来 ——
+   走 box-shadow 的 inset 而不是 border，是为了不改变格子的可用宽度
+   （同 styles/index.css 的 .spine 那条理由）。 */
+[data-test="authors-table"] .n-data-table-td:first-child {
+  box-shadow: inset 2px 0 0 var(--spine, transparent);
+}
+
+/* —— 已下载：数字 + 3px 竖脊（水位，从底部往上填） —— */
+.dl {
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
 }
-.prog {
-  width: 56px;
-  height: 4px;
+.dl-spine {
+  width: 3px;
+  height: 18px;
   border-radius: 2px;
-  background: var(--fill-soft);
-  overflow: hidden;
   flex: none;
-}
-.prog-bar {
-  height: 100%;
-  border-radius: 2px;
-  transition: width var(--mo-normal) var(--ease);
-}
-.prog-num {
-  font-size: var(--fs-aux);
-  min-width: 22px;
-  text-align: right;
+  background: linear-gradient(
+    to top,
+    var(--warn) var(--pct, 0%),
+    var(--fill-soft) var(--pct, 0%)
+  );
 }
 
 /* —— 操作图标：加大 hover 可点击区，hover 出背景 —— */
@@ -612,17 +837,17 @@ const tableScrollX = columns.reduce(
   background: var(--bg-hover) !important;
 }
 .row-act-danger:hover {
-  background: var(--error-soft) !important;
+  background: var(--err-soft) !important;
   color: var(--err) !important;
 }
 
-/* —— 行 hover 高亮 —— */
-.author-row:hover td {
-  background: var(--bg-hover) !important;
-}
-/* 偶数行斑马纹（极淡，不抢视线） */
-.author-row:nth-child(even) td {
-  background: var(--bg-hover);
+/* —— 斑马纹 ——
+   只设 --row-tint，底色交给 styles/index.css 那层 background-image 画；
+   悬浮交给 naive 自己的 tdColorHover，不再手写 `background: !important`
+   （那两句是旧版残留，一旦这张表加固定列就会露底，同 RecordsView 的教训）。
+   :not(:hover) 让偶数行悬浮时只叠一层色，两种行的反馈才长得一样。 */
+[data-test="authors-table"] .n-data-table-tr:nth-child(even):not(:hover) td {
+  --row-tint: var(--bg-hover);
 }
 
 /* —— 空状态 —— */
@@ -630,8 +855,9 @@ const tableScrollX = columns.reduce(
   display: flex;
   flex-direction: column;
   align-items: center;
+  justify-content: center;
   gap: 8px;
-  padding: 40px 0;
+  padding: 40px var(--sp-md);
 }
 .empty-icon {
   color: var(--text-3);

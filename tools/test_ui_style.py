@@ -462,7 +462,12 @@ EFFECT_HOSTS: Dict[str, Tuple[str, ...]] = {
     ),
     "AnimatedBeam": ("views/HomeView.vue",),
     "Sparkles": ("views/HomeView.vue",),
-    "GlowingInput": ("views/HomeView.vue",),
+    "GlowingInput": (
+        "views/HomeView.vue",
+        # 清单页的搜索框也等键盘：追光的边说的是"敲这儿"，不是"这是首页"。
+        # 它在那儿只吃 200px 宽、半径收到 90，不会把页头变成第二个命令带。
+        "views/AuthorListView.vue",
+    ),
     "ShimmerButton": ("views/HomeView.vue",),
     "AnimatedTooltip": ("views/HomeView.vue",),
 }

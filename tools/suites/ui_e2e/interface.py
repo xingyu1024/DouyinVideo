@@ -38,10 +38,17 @@ HOME_CONSOLE_JS = """
 
 
 # 表格卡片是否真的兜住了内容（2026-09-25：清单与记录页的表格都要包卡片）。
-# 判据三条：表格里没有任何元素越过卡片底边、卡片没越过页面底边、
-# 页面自身不产生滚动（滚动只允许发生在卡片内部）。
+# 判据四条：表格里没有任何**画出来的**元素越过卡片底边、卡片没越过页面底边、
+# 页面自身不产生滚动（滚动只允许发生在卡片内部），以及**表格没滚到底时最后一行
+# 必须整行落在卡片内**。
 # 注意"越过"要减去被滚动容器裁掉的部分：n-scrollbar-content 天生比容器高，
 # 它是被 overflow:scroll 裁掉的，视觉上不会越界，直接量矩形会误判。
+# 但这条豁免恰好会放过另一种毛病：卡片是 flex 项，内容太高时它会**收缩**去就内容，
+# 于是溢出全被自己的 overflow:hidden 裁掉，前三条反而全绿（2026-10-06 P3 就这么
+# 假通过了一次：表体上限给大了 28px，底下那几行被齐齐切掉半行却量不出来）。
+# 所以 lastRow 不看盒子而看**最后一行**：表格没在纵向滚的时候，最后一行的底边
+# 就该落在卡片的内容框里。盒子自己的 scrollHeight 不能用 —— naive 给横向滚动条
+# 预留的那 37px 是空的，量它会把一张健康的页面报成红。
 TABLE_CARD_FIT = """
 (sel) => {
   const table = document.querySelector(sel);
@@ -64,10 +71,19 @@ TABLE_CARD_FIT = """
     const r = el.getBoundingClientRect();
     if (r.height > 0 && r.bottom > maxBottom && !clipped(el)) maxBottom = r.bottom;
   });
+  const view = card.querySelector('.n-scrollbar-container');
+  const rows = card.querySelectorAll('tbody tr');
+  const last = rows.length ? rows[rows.length - 1] : null;
+  const cs = getComputedStyle(card);
+  const contentBottom = pr.bottom
+    - (parseFloat(cs.paddingBottom) || 0) - (parseFloat(cs.borderBottomWidth) || 0);
+  const vScroll = view ? view.scrollHeight - view.clientHeight > 1 : false;
   return {
     fits: Math.round(maxBottom - pr.bottom) <= 1,
     cardInPage: Math.round(pr.bottom - pgr.bottom) <= 1,
     pageOverflow: pageEl.scrollHeight - pageEl.clientHeight,
+    lastRow: !last || vScroll ? 0
+      : Math.round(last.getBoundingClientRect().bottom - contentBottom),
     cardH: Math.round(pr.height),
   };
 }
@@ -265,6 +281,9 @@ def _check_authors(page, switch):
     check("清单表格包在卡片里、内容不越出卡片", fit.get("fits") is True, str(fit))
     check("清单卡片不越出页面", fit.get("cardInPage") is True, str(fit))
     check("清单页不产生整页滚动", (fit.get("pageOverflow") or 0) <= 1, str(fit))
+    # 卡片一收缩，上面三条会一起变绿，而底下那几行是被切掉的 —— 直接量最后一行
+    check("清单表格没滚到底时，最后一行整行落在卡片内（卡片没靠收缩裁内容）",
+          (fit.get("lastRow") or 0) <= 1, str(fit))
 
     # ---- 「采集数」这列是来解释「作品数 266、只采到 265」的（2026-10-03 用户报）。
     #      作品数取自抖音主页 SSR 的 aweme_count，采集数取自我们自己翻接口数到的
@@ -317,6 +336,65 @@ def _check_authors(page, switch):
         # 清掉关键字，让清单回到真数据，别把桩留在后面几步的检查里
         page.locator('[data-test="authors-search"] input').fill("")
         page.wait_for_timeout(1400)
+
+    # ---- 空态：筛到 0 条不能念「还没有主页档案」（清单里明明有 30 位）。
+    #      开发库这一档恰好是空的，真库里未必，所以两种空态各拿桩演一次；
+    #      演完必须退回真数据，后面「修改弹窗」那一段要靠真行里的按钮。
+    #      桩的形状照后端来：total 跟着 WHERE 走，所以失败这一档是 0，
+    #      整张清单的人数只在 counts.all 里（第一版把 total 写成 30，
+    #      于是这条检查在真数据下是绿的 —— 桩比被测代码乐观就等于没测）。
+    empty_cases = {
+        "failed": {
+            "rows": [], "count": 0, "total": 0, "page": 1, "pages": 1,
+            "page_size": 20, "status": "failed", "keyword": "", "sort": "default",
+            "counts": {"all": 30, "complete": 3, "incomplete": 27,
+                       "failed": 0, "disabled": 0},
+        },
+        "novel": {
+            "rows": [], "count": 0, "total": 0, "page": 1, "pages": 1,
+            "page_size": 20, "status": "all", "keyword": "", "sort": "default",
+            "counts": {"all": 0, "complete": 0, "incomplete": 0,
+                       "failed": 0, "disabled": 0},
+        },
+    }
+    empty_holder = {"body": empty_cases["failed"]}
+    empty_route = re.compile(r"/api/authors\?")
+    page.route(empty_route, lambda route: route.fulfill(
+        status=200, content_type="application/json",
+        body=json.dumps(empty_holder["body"], ensure_ascii=False)))
+    try:
+        empty_title = '[data-test="authors-empty"] .empty-title'
+        empty_body = '[data-test="authors-empty"]'
+        page.click('[data-filter="failed"]')
+        page.wait_for_timeout(900)
+        title = (page.text_content(empty_title) or "").strip()
+        check("筛到 0 条时，空态说的是这一档而不是整张清单",
+              "失败" in title and "还没有" not in title, f"实际「{title}」")
+        # 页头那个「共 N 位」以前吃的是 total（跟着 WHERE 走），一筛就掉到 0，
+        # 和段控件上的「全部 30」当面对撞。等一拍再读，NumberTicker 还在滚数。
+        page.wait_for_timeout(700)
+        head = (page.text_content(".head-count") or "").strip()
+        digits = re.search(r"\d+", head)
+        check("筛到 0 条时，页头的人数仍是整张清单的 30 位",
+              bool(digits) and digits.group() == "30", f"实际「{head}」")
+        # 卡片按内容收，空态本来只有一小截；它得占住量出来的那条带，
+        # 否则窗口下半截是一片空洞（方案 §2 问题 2 的空态版本）。
+        band = page.eval_on_selector(empty_body, "el => el.getBoundingClientRect().height")
+        check("空态占住整条表格带，卡片不缩成一小块", band >= 160, f"实际 {band:.0f}px")
+        empty_holder["body"] = empty_cases["novel"]
+        page.click('[data-filter="all"]')
+        page.wait_for_timeout(900)
+        title = (page.text_content(empty_title) or "").strip()
+        check("清单真的为空时，空态回到「还没有主页档案」",
+              "还没有主页档案" in title, f"实际「{title}」")
+    finally:
+        page.unroute(empty_route)
+        # 点两下才回得去：status 已经是 all 时再点「全部」会被 setStatus 吃掉，
+        # 不发请求，界面就永远停在桩上。
+        page.click('[data-filter="incomplete"]')
+        page.wait_for_timeout(700)
+        page.click('[data-filter="all"]')
+        page.wait_for_timeout(900)
 
     # ---- 修改弹窗：只留三个字段
     if page.locator('[data-test="row-edit"]').count():
@@ -380,6 +458,8 @@ def _check_records(page, switch):
     check("作品记录表格包在卡片里、内容不越出卡片", fit.get("fits") is True, str(fit))
     check("作品记录卡片不越出页面", fit.get("cardInPage") is True, str(fit))
     check("记录页不产生整页滚动", (fit.get("pageOverflow") or 0) <= 1, str(fit))
+    check("作品记录表格没滚到底时，最后一行整行落在卡片内（卡片没靠收缩裁内容）",
+          (fit.get("lastRow") or 0) <= 1, str(fit))
     # 2026-09-30 用户报：鼠标悬浮操作列时，被压在底下的「下载时间」透了出来。
     # 固定列是 sticky 盖在邻居上面的，底色必须不透明；列宽也不能超出可视区，
     # 否则窗口一窄就真有一列被压住。静止与悬浮两种状态各测一次。
