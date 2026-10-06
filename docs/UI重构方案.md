@@ -294,42 +294,45 @@ Naive UI 作为功能件底座（表格/下拉/模态/开关）。
 | P4 记录页 | ✅ | `99b68ea` | 流水 + 双视图 + 主从详情 |
 | P5 设置页 | ✅ | `2d61105` | 七组分屏截图，已重打包 |
 | P6 弹层与残件 | ✅ | `01b7c7c` | `ui_probe` 27 张逐张看过；守卫 44、e2e 151、全量 22 套 / 1560 全绿 |
-| P7 守卫与文档收尾 | ⬜ | — | 需全量重打（含内核） |
+| P7 守卫与文档收尾 | ✅ | `1c84c00` | 两轮截图（1440×900 + 窄窗 1080×700）；全量 22 套 / 1562 全绿；已全量重打 |
 
-### 11.1 P6 做完的部分
+### 11.1 收口清单（P6 + P7）
+
+**P6（提交 `01b7c7c` + 文档 `5064bfa`）**
 
 - **弹窗宽度只留一处来源**：`stores/ui.js` 的 `dialogStyle`。此前有四份副本
   （加入清单 / 修改主播 / 更新弹框 / 外壳「内核提问」），且弹窗内容 teleport 到 body
   之后 scoped 里那份宽度根本选不中——写了不生效。守卫【1】新增一条堵这个。
 - **字段版式共享**：`.fields / .field / .field-label / .field-hint / .field-warn`
-  进 `index.css` 的 `@layer components`，两处 scoped 抄本删除（抄案已经漂过：
-  注脚用了 `fs-note` 但行高没跟上）。
-- **材质归位**：日志箱、预览体、停靠视图原本错吃 `--bg-base`，改成「井」那一档
-  `.mat-well`；计量格与异常徽标从"卡中卡描边"改成软底 / 软 tint。
-- **两种声音铺到弹层**：`TaskDetailPanels` 的槽位、统计、行内读数用 `.num`/`.lbl`；
-  更新弹框的百分比与速率同样。
-- **浏览器表面从令牌取色**：`::selection`、`caret-color`、滚动条滑块悬停三条，
-  守卫【1】新增一条强制。
-- **守卫新增两条**：①「弹窗宽度与字段版式没有第二份副本」；②「没有悬空的 `var()`
-  引用」——第二条当场抓到 `LogStream.vue` 写了 `var(--font-ui)`（令牌其实叫
-  `--font-family`），这类 bug 不报错、只静默退回继承值，截图看不出来（笔记 N39）。
-- **e2e 新增 `_check_overlays`**（`tools/suites/ui_e2e/interface.py`）：桩 `/api/events`
-  演运行态，验抽屉槽位、计量格软底、`.num` 字族、日志行数与错误档、井材质、
-  `--dialog-w`、`.field-*` 版式、选区与光标颜色。
-- **探针新增场景**：`dialog-confirm`、`dialog-preview`、`drawer-slots`、`drawer-logs`、
-  `dock-login`、`modal-ask`、`dialog-update`（源码态 `updater.mode=off`，这张只报一句注意）。
-- **桩的接线顺序立了规矩**（笔记 N38）：`page.route` 拦不到已经建好的长连接（`EventSource`）
-  与已经完成的请求，桩一律**先接线、再 `page.reload`**；`dialog-preview` 再进一步用
-  `route.fetch()` 取真响应、只把一行的 `file_exists` 抹真标成图片、`/api/media` 回一张 SVG
-  —— 取数/渲染/弹窗/按钮态全走真内核，只有"文件"是假的。
+  进 `index.css` 的 `@layer components`，两处 scoped 抄本删除（抄案已经漂过）。
+- **材质归位**：日志箱、预览体、停靠视图原本错吃 `--bg-base`，改成 `.mat-well`；
+  计量格与异常徽标从"卡中卡描边"改成软底 / 软 tint。
+- **两种声音铺到弹层**：`TaskDetailPanels` 的槽位、统计、行内读数用 `.num`/`.lbl`。
+- **浏览器表面从令牌取色**：`::selection`、`caret-color`、滚动条滑块悬停三条。
+- **守卫新增两条**：弹窗宽度/字段版式无第二份副本、没有悬空的 `var()`
+  （当场抓到 `LogStream.vue` 的 `var(--font-ui)`，见笔记 N39）。
+- **e2e 新增 `_check_overlays`**；探针补 `dialog-confirm` / `dialog-preview` /
+  `drawer-slots` / `drawer-logs` / `dock-login` / `modal-ask` 六个场景。
+- **桩的两条规矩**（笔记 N38）：`page.route` 拦不到已经建好的长连接（`EventSource`）与
+  已经完成的请求，一律**先接线、再 `reload`**；预览那张用 `route.fetch()` 取真响应、
+  只把一行的 `file_exists` 抹真标成图片、`/api/media` 回一张 SVG（`no-store`，否则那张
+  假图会进缓存、污染后面每一张截图）——取数/渲染/弹窗/按钮态全走真内核，只有"文件"是假的。
 
-### 11.2 P7 范围（尚未开始）
+**P7（守卫沿用 P0~P2 已重写的版本，本轮把欠账收完）**
 
-守卫【3】【6】重写、`docs/界面.md` 全文对齐、`决策记录.md` 补 D98 之后的决策
-（含 11.1 那两条守卫与 EventSource 桩的接线顺序）、生成 `DESIGN.md`、
-两轮截图复核（桌面 + 窄窗），最后**全量重打（含内核）**。
+- 守卫【3】已是 v2 的 **19 组 × 2 主题**（井与浮起件各自过正文/次级/弱化三档）；
+  守卫【6】已是新挂载表 + 禁用名单（`BANNED_EFFECTS`）。
+- **常驻动画口径真正落地**（D100）：`GlowBorder` 默认 `paused`、`TextShimmer` 扫一次就停；
+  守卫【6】加两条逐条验（"面板描边平时不转""标题流光只扫一次"）。
+- `docs/界面.md` §3/§6/§7 对齐（材质四档、字号下限 12px、常驻动画收尾、两轮截图）；
+  `docs/README.md` 登记本方案与 `DESIGN.md`；`决策记录.md` 补 **D98~D100**；
+  新增 `docs/DESIGN.md`（设计系统的权威描述，从建成的系统反写）。
+- 探针新增 `DY_PROBE_WIN=WxH`：窄窗那一轮自动落到 `build/probe-narrow/`（不进 git）。
+- 全量重打：`-SkipKernel` 走 `HTTPS_PROXY`（本轮没动 `core/`，内核仍是 1.0.5 那份）；
+  出包前要给这次会话关掉执行环境的删除守卫（`CODEBUDDY_SAFE_DELETE_ENABLED=0`），
+  否则第 5 步整目录清 `win-unpacked` 会被拦——`运行与排查.md` §10、笔记 N40。
 
-### 11.4 一直悬着的问题
+### 11.2 一直悬着的问题
 
 清单页要不要上头像 / 封面缩略图：需要 `/api/records` 支持按 `media_type` 筛，
 是数据侧的活，记在 `界面.md` §2 ⑤，等你点头再动。

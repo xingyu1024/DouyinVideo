@@ -80,8 +80,8 @@ unset ELECTRON_RUN_AS_NODE          # Git Bash
 
 ## 测试
 
-22 个套件（本机全量实测 **1502** 项：内核 14 套 **907** 项，要 `node` 的 8 套 **595** 项，
-其中两个真起 Electron 的占 16 / 103 项）。全部离线可跑（下载 / 服务端测试起本地 HTTP，
+22 个套件（本机全量实测 **1562** 项：内核 14 套 **907** 项，要 `node` 的 8 套 **655** 项，
+其中两个真起 Electron 的占 16 / 151 项）。全部离线可跑（下载 / 服务端测试起本地 HTTP，
 e2e 真起 Electron）。一条命令跑全部：
 
 ```bash
@@ -113,7 +113,7 @@ Python 依赖：普通 push / PR 先跑 `--skip-electron` 的 20 套回归；推
 
 `test_ui_e2e.py` 有一批用例读 `config/config.db` 里的真实数据（行内采集按钮、修改弹窗、最近下载、
 记录路径能不能还原），空库时它们跳过而不是失败，库里有主播和下载记录时会多出一批
-（本机开发库实测 103 项，干净检出远少于这个数）：
+（本机开发库实测 151 项，干净检出远少于这个数）：
 
 ```bash
 .venv/Scripts/python.exe tools/test_storage.py         #  82   配置库（干净检出上空库那节跳过）
@@ -134,10 +134,10 @@ Python 依赖：普通 push / PR 先跑 `--skip-electron` 的 20 套回归；推
 .venv/Scripts/python.exe tools/test_packaging.py       #  63   出包契约：builder 配置/脚本顺序/asar 与 resources 的目录名对得上 + 版本单源（要 node）
 .venv/Scripts/python.exe tools/test_protocol_guard.py  #  16   外部协议拦截：douyin:// 之类不弹 Microsoft Store（要 Electron）
 .venv/Scripts/python.exe tools/test_updater.py         # 285   自动更新：形态分档 + 版本比较 + 有无更新源 + 报错分类 + 下载进度与取消 + 界面接线（要 node）
-.venv/Scripts/python.exe tools/test_ui_style.py        #  34   样式守卫：禁色值字面量 / 对比度 / 分层光效落点（要 node）
+.venv/Scripts/python.exe tools/test_ui_style.py        #  46   样式守卫：禁色值字面量 / 对比度 / 分层光效落点与常驻动画预算（要 node）
 .venv/Scripts/python.exe tools/test_stores.py          #  20   前端 store：任务队列、SSE 重连与源码守卫（要 node）
 .venv/Scripts/python.exe tools/test_preview.py         #  18   预览类型单源：图集代表行走弹窗，丢失文件不发预览（要 node）
-.venv/Scripts/python.exe tools/test_ui_e2e.py          # 103   界面端到端（真起 Electron；读真实数据的那批空库时跳过）
+.venv/Scripts/python.exe tools/test_ui_e2e.py          # 151   界面端到端（真起 Electron；读真实数据的那批空库时跳过）
 ```
 
 **架构边界**（`core/` 不许依赖 `adapters/`、`app/` 与外部库）由 `test_downloader.py` 的
