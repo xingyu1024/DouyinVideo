@@ -6,11 +6,18 @@
  * 懒加载的观察器、缺文件的三态（实线 / 虚线 / 占位图标）、角标文案、
  * GlareCard 的圆角、以及"没挂载时给什么占位符"。
  *
- * 其中一条是真会出事的：**什么时候才真挂 `<video>` / `<img>`**。
+ * 其中一条是真会出事的：**什么时候挂 `<video>` / `<img>`、什么时候把它卸掉**。
  * 一页最多 100 格，每格都可能是一个 mp4，100 个 `<video preload="metadata">`
  * 同时起来 = 100 次 Range 请求一起砸向本机内核（每张封面的首帧都要读文件头），
  * 界面会在这一屏上卡住手。所以只挂滚到附近的，其余留一枚占位符 ——
  * 类型和"不在"照样写在上面，不至于读成空白。
+ *
+ * P12 之前这里是"**见过就不再卸**"（一个只增不减的 `seenIds`）。那在分页时代
+ * 看不出问题（一页就那么多），接上无限滚动之后就成了内存敞口：一路滚下去，
+ * 几百个 `<video>` 全活着，每个都攥着一份解码后的首帧（用户原话「出屏幕的要
+ * 释放掉，防止内存溢出」）。现在改成**进出都跟**：进来看见区（提前 240px）就挂，
+ * 掉出更远那条线（720px）才卸。两条线之间那 480px 是**滞回**，
+ * 没有它的话，在边界上滚一两个像素就会把刚画的封面卸掉、再装回来。
  *
  * 点击分流留在这里（与主页当年的横带同一条口径）：能预览就交给宿主弹窗，
  * 文件已不在时既不弹空预览也不去开外部程序，只有"类型不认识但文件在"
@@ -23,6 +30,11 @@ import GlareCard from "./inspira/GlareCard.vue";
 import { canPreview, mediaLabel, previewTag } from "../utils/media";
 import { fmt, mediaSrc, openPath } from "../api";
 
+/** 进这个范围就挂媒体。 */
+const ENTER_MARGIN = "240px";
+/** 掉出这个范围才卸 —— 与上一条之间那段就是滞回，别把两个数写成一个。 */
+const KEEP_MARGIN = "720px";
+
 const props = defineProps({
   /** 要画的记录行（后端 /api/records 的原样输出）。 */
   rows: { type: Array, default: () => [] },
@@ -34,84 +46,101 @@ const props = defineProps({
   dense: { type: Boolean, default: false },
   /** 类型标签的兜底词（类型认不出来时用它）。 */
   label: { type: String, default: "作品" },
+  /** 行 → key。默认用记录 id；媒体库的**循环**里同一件作品会出现第二次，
+   *  那时 id 会撞，得由宿主给一个带轮次的 key（`(row) => row.key`）。 */
+  rowKey: { type: Function, default: null },
 });
 
 const emit = defineEmits(["open"]);
 
 const rootEl = ref(null);
-const seenIds = ref(new Set());
-let tileWatch = null;
-/** 已经交给观察器的格子（按行 id）。 */
+/** 当前**挂着 `<video>` / `<img>`** 的那些格子（按 key）。这个集合既要增也要减。 */
+const liveIds = ref(new Set());
+let enterWatch = null;
+let exitWatch = null;
+/** 已经交给观察器的格子（按 key）。 */
 let observed = new Set();
-/** 上一轮的行 id 序列 —— 用来分辨"追加了一页"与"整份换掉"，见下面的 watch。 */
-let prevIds = [];
 
-function tileObserver() {
-  if (tileWatch) return tileWatch;
-  const root = rootEl.value;
-  if (!root) return null;
-  tileWatch = new IntersectionObserver(
-    (entries) => {
-      const added = entries.filter((entry) => entry.isIntersecting);
-      if (!added.length) return;
-      for (const entry of added) tileWatch.unobserve(entry.target);
-      // Set 换整份新对象再赋值：往响应式 Set 里 add 不会惊动模板
-      const next = new Set(seenIds.value);
-      for (const entry of added) next.add(entry.target.dataset.tile);
-      seenIds.value = next;
-    },
-    { root, rootMargin: "240px" }
-  );
-  return tileWatch;
+function keyOf(row) {
+  const raw = props.rowKey ? props.rowKey(row) : row.id;
+  // 兜底回记录 id：宿主给的 key 拿不到时（还没量出行距那一瞬间）不许全撞成
+  // 同一个 "undefined"，那会让整面墙的 DOM 复用错位。
+  return String(raw === undefined || raw === null ? row.id : raw);
 }
 
-function mountTiles() {
+function tileObservers() {
   const root = rootEl.value;
-  const watch = tileObserver();
-  if (!root || !watch) return;
+  if (!root) return false;
+  if (!enterWatch) {
+    enterWatch = new IntersectionObserver(
+      (entries) => {
+        let next = null;
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          next = next || new Set(liveIds.value);
+          next.add(entry.target.dataset.tile);
+        }
+        if (next) liveIds.value = next;
+      },
+      { root, rootMargin: ENTER_MARGIN }
+    );
+  }
+  if (!exitWatch) {
+    exitWatch = new IntersectionObserver(
+      (entries) => {
+        let next = null;
+        for (const entry of entries) {
+          if (entry.isIntersecting) continue;
+          next = next || new Set(liveIds.value);
+          next.delete(entry.target.dataset.tile);
+        }
+        // Set 换整份新对象再赋值：往响应式 Set 里 add / delete 不会惊动模板
+        if (next) liveIds.value = next;
+      },
+      { root, rootMargin: KEEP_MARGIN }
+    );
+  }
+  return true;
+}
+
+/** 把观察器对齐到当前墙上的格子：多退少补。 */
+function syncTiles() {
+  const root = rootEl.value;
+  if (!root || !tileObservers()) return;
   const tiles = [...root.querySelectorAll("[data-tile]")];
   const present = new Set(tiles.map((el) => el.dataset.tile));
-  // 撤掉已经不在墙上的记录（整份换过之后）
-  for (const id of [...observed]) if (!present.has(id)) observed.delete(id);
+  for (const id of [...observed]) {
+    if (present.has(id)) continue;
+    observed.delete(id);
+    // 格子已经不在墙上了（换了筛选、或虚拟窗口把它推了出去）：它那份媒体
+    // 随元素一起没了，这里把记录也摘掉，别留一个"其实还活着"的假条目。
+    if (liveIds.value.has(id)) {
+      const next = new Set(liveIds.value);
+      next.delete(id);
+      liveIds.value = next;
+    }
+  }
   for (const el of tiles) {
     const id = el.dataset.tile;
     if (observed.has(id)) continue;
     observed.add(id);
-    watch.observe(el);
+    enterWatch.observe(el);
+    exitWatch.observe(el);
   }
 }
 
-/** 整份换掉（换筛选 / 排序 / 跳页）：已见集合与观察器都要重来。 */
-function resetTiles() {
-  seenIds.value = new Set();
-  observed = new Set();
-  if (tileWatch) tileWatch.disconnect();
-  tileWatch = null;
-}
-
-watch(() => props.rows, (rows) => {
-  const ids = rows.map((row) => String(row.id));
-  /* 追加（媒体库的无限滚动）时新序列**以旧序列为前缀**，这时绝不能清 `seenIds`：
-     已经滚上去的那些格子此刻不在视野里，清掉等于同时做两件事 —— 把它们的
-     `<video>` / `<img>` 卸掉，等用户往回滚时再装一遍，而且每加一页都重来一次。
-     整份换掉（换筛选 / 排序）才清。 */
-  const appended =
-    prevIds.length > 0 && ids.length > prevIds.length &&
-    prevIds.every((id, index) => ids[index] === id);
-  prevIds = ids;
-  if (!appended) resetTiles();
-  nextTick(mountTiles);
-});
-onMounted(() => nextTick(mountTiles));
+watch(() => props.rows, () => nextTick(syncTiles));
+onMounted(() => nextTick(syncTiles));
 onBeforeUnmount(() => {
-  if (tileWatch) tileWatch.disconnect();
-  tileWatch = null;
+  enterWatch?.disconnect();
+  exitWatch?.disconnect();
+  enterWatch = null;
+  exitWatch = null;
   observed = new Set();
-  prevIds = [];
 });
 
 function tileReady(row) {
-  return seenIds.value.has(String(row.id)) && canPreview(row);
+  return liveIds.value.has(keyOf(row)) && canPreview(row);
 }
 
 /** 没挂载 or 文件不在：给一枚安静的类型符，而不是一片黑或一个红三角。 */
@@ -164,14 +193,14 @@ function headOf(row) {
   >
     <component
       :is="dense ? AnimatedTooltip : GlareCard"
-      v-for="row in rows" :key="row.id"
+      v-for="row in rows" :key="keyOf(row)"
       :class="['tile-shell', dense ? 'tile-host' : '']"
       v-bind="dense ? { label: headOf(row), caption: captionOf(row) } : {}"
     >
       <div
         class="tile"
         :class="{ 'is-missing': row.file_exists === false }"
-        :data-tile="row.id"
+        :data-tile="keyOf(row)"
         :data-media="row.media_type || ''"
         :data-file-exists="row.file_exists === false ? 'false' : 'true'"
         :title="row.title || ''"

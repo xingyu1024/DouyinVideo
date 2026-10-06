@@ -137,6 +137,28 @@ MEDIA_WALL_JS = """
   const media = [...page.querySelectorAll('.tile-media')];
   const kinds = [...page.querySelectorAll('[data-test="media-kinds"] .seg-item')];
   const cr = card ? card.getBoundingClientRect() : null;
+  // ---- P12 虚拟窗口的三个数：一屏能放几行、墙上画了几个、离屏还剩几份媒体 ----
+  const first = items[0];
+  const gap = wall ? parseFloat(getComputedStyle(wall).rowGap) || 0 : 0;
+  const stride = first ? first.getBoundingClientRect().height + gap : 0;
+  const cols = wall ? getComputedStyle(wall).gridTemplateColumns.split(' ').length : 0;
+  const visibleRows = (stride && card) ? Math.ceil(card.clientHeight / stride) : 0;
+  // 离屏还挂着媒体的格子（离得比 MediaGrid 那条 720px 的滞回线还远）——
+  // 这个数必须是 0，否则"出屏幕的要释放掉"就没做到。
+  const stranded = cr ? items.filter((el) => {
+    const r = el.getBoundingClientRect();
+    const far = r.bottom < cr.top - 720 || r.top > cr.bottom + 720;
+    return far && el.querySelector('video,img');
+  }).length : -1;
+  // 循环接回来的直接证据：同一件作品在第二轮会带 `#1` 后缀（MediaView 的槽位 key）。
+  // 这个不依赖滚动位置有没有跟上 —— 只要墙铺到了第二轮，就一定有。
+  const lapKeys = [...new Set(items
+    .map((el) => (el.dataset.tile || '').split('#')[1])
+    .filter((s) => s !== undefined && s !== ''))];
+  const hint = (page.querySelector('[data-test="media-hint"]') || {}).textContent || '';
+  const loaded = (hint.match(/已加载\\s*(\\d+)/) || [])[1] || '';
+  const count = (hint.match(/共\\s*(\\d+)\\s*个/) || [])[1] || '';
+  const lap = (hint.match(/第\\s*(\\d+)\\s*轮/) || [])[1] || '1';
   return {
     card: card ? 1 : 0,
     empty: page.querySelector('[data-test="media-empty"]') ? 1 : 0,
@@ -144,9 +166,20 @@ MEDIA_WALL_JS = """
     active: kinds.filter((el) => el.getAttribute('aria-pressed') === 'true')
       .map((el) => el.dataset.kind),
     total: (page.querySelector('[data-test="media-total"]') || {}).textContent || '',
+    hint,
+    loaded,
+    count,
+    lap,
     items: items.length,
-    cols: wall ? getComputedStyle(wall).gridTemplateColumns.split(' ').length : 0,
+    cols: cols,
+    stride,
+    visibleRows,
+    maxTiles: cols * (visibleRows + 6),
     mediaCount: media.length,
+    stranded,
+    lapKeys,
+    scrollTop: card ? Math.round(card.scrollTop) : -1,
+    scrollH: card ? Math.round(card.scrollHeight) : -1,
     fallbacks: page.querySelectorAll('.tile-fallback').length,
     bad: media.filter((el) => !el.src.includes('/api/media?')).map((el) => el.src.slice(0, 60)),
     over: cr ? items.filter((el) => {
@@ -838,9 +871,14 @@ def _check_media(page, switch):
         print("  [跳过] 库里没有下载记录，跳过媒体库网格的量测")
         return
 
-    # 每页 60 是 MEDIA_PAGE_SIZE：这一页算的正是"它有没有真的照这个数取"
-    check("一页不超过 60 张（MEDIA_PAGE_SIZE 单源）",
-          0 < (wall.get("items") or 0) <= 60, str(wall))
+    # P12：墙是**虚拟窗口**，DOM 里的格子数由"一屏放得下几行"决定，与总条数无关。
+    # 所以这条不再钉"一页不超过 60"—— 窗口化之后那个数既不随页走（库大时窗口里会
+    # 多过 60），也不是内存敞口的指标了。改成钉"不超过一屏 + 上下各两行"：
+    # 多出来那几行是滚动与媒体挂载的余量，再多就说明窗口没在起作用。
+    check("墙上一屏的格子数不超过一屏 + 上下各两行（虚拟窗口没把整库铺出来）",
+          0 < (wall.get("items") or 0) <= (wall.get("maxTiles") or 0) + 2,
+          f"格子 {wall.get('items')} / 上限 {wall.get('maxTiles')}"
+          f"（{wall.get('cols')} 列 × 约 {wall.get('visibleRows')} 行可见）")
     check("紧凑档是多列的墙（只有一列就等于大屏下又留了一条空）",
           (wall.get("cols") or 0) >= 3, str(wall))
     check("封面格不越出网格卡片自己的左右边界，也不横向溢出",
@@ -960,21 +998,77 @@ def _check_media(page, switch):
         page.locator('[data-test="media-kinds"] [data-kind="all"]').click()
         page.wait_for_timeout(800)
 
-    # ---- 无限滚动（P10 从翻页条改过来）：滚到底该自动续下一页，而不是"到底就没了"。
-    #      库里只有一页时跳过 —— 那种情况哨兵自己会说「到这儿就是全部了」。
+    # ---- 窗口化 + 循环（P12）。
+    #      旧口径是"滚到底自动续下一页、墙上的格子变多"—— 窗口化之后那两条都不成立：
+    #      格子数是**恒定**的（这正是不爆内存的原因），增长的是已加载条数与滚动空间。
+    #      所以这里钉三件事：
+    #        ① 滚多远，DOM 里的格子数都还是一屏那么些；
+    #        ② 离屏超过 MediaGrid 那条 720px 滞回线的格子，不再挂着 <video>/<img>；
+    #        ③ 全库取完之后继续触底，墙接着往下长（回到开头），而且不多打一次接口。
     sentinel = page.locator('[data-test="media-sentinel"]')
-    label = (sentinel.inner_text() if sentinel.count() else "").strip()
-    if "还有更多" in label:
-        before = page.locator('[data-test="media-item"]').count()
+
+    def wall_now():
+        return page.evaluate(MEDIA_WALL_JS) or {}
+
+    def scroll_to_bottom():
         page.eval_on_selector(
             '[data-test="media-grid"]',
             "el => { el.scrollTop = el.scrollHeight; }")
-        page.wait_for_timeout(1500)
-        after_count = page.locator('[data-test="media-item"]').count()
-        check("滚到底自动续下一页（不是到底就没了）",
-              after_count > before, f"{before} → {after_count}")
+        page.wait_for_timeout(1100)
+
+    head = wall_now()
+    if not head.get("items"):
+        print("  [跳过] 墙上没有格子，跳过窗口化检查")
     else:
-        print(f"  [跳过] 库里只有一页（哨兵说「{label}」），跳过无限滚动检查")
+        scroll_to_bottom()
+        mid = wall_now()
+        check("滚到中段，DOM 里的格子数还是「一屏那么多」（窗口没跟着滚动距离长）",
+              (mid.get("items") or 0) <= (mid.get("maxTiles") or 0) + 2,
+              f"{head.get('items')} → {mid.get('items')}（上限 {mid.get('maxTiles')}）")
+        check("挂着的媒体不比墙上的格子多（一屏之内，没有全库铺开）",
+              0 < (mid.get("mediaCount") or 0) <= (mid.get("items") or 0) + 1,
+              f"媒体 {mid.get('mediaCount')} / 格子 {mid.get('items')}")
+        check("离屏超过 720px 的格子已经把 <video>/<img> 交还（出屏幕的要释放掉）",
+              mid.get("stranded") == 0, f"滞留在外的：{mid.get('stranded')}")
+
+        # 触底直到全库取完（哨兵不再说"还有更多"），再触一次看它是不是接着长
+        for _ in range(16):
+            label = (sentinel.inner_text() if sentinel.count() else "").strip()
+            if "还有更多" not in label:
+                break
+            scroll_to_bottom()
+        end = wall_now()
+        loaded, total_n = end.get("loaded") or "", end.get("count") or ""
+        if not loaded or not total_n or int(loaded) < int(total_n):
+            print(f"  [跳过] 还没取完（{loaded}/{total_n}），跳过「到底回到开头」检查")
+        else:
+            before_h, before_loaded = end.get("scrollH") or 0, int(loaded)
+            scroll_to_bottom()
+            lap = wall_now()
+            check("全库看完后再触底，墙接着往下长（回到开头，不是「到这儿就没了」）",
+                  (lap.get("scrollH") or 0) > before_h + 100,
+                  f"滚动高度 {before_h} → {lap.get('scrollH')}")
+            check("接着长出来的那一轮不多打接口（复用同一份行，不是把库再拉一遍）",
+                  int(lap.get("loaded") or 0) == before_loaded,
+                  f"已加载 {before_loaded} → {lap.get('loaded')}")
+            check("接回来的那段墙上真有格子，且没有滞留的媒体",
+                  (lap.get("items") or 0) > 0 and lap.get("stranded") == 0,
+                  f"格子 {lap.get('items')} / 滞留 {lap.get('stranded')}")
+            # 这条钉的是**行为**（接回来的那段墙上真的是第二轮的行），不是页脚文案 ——
+            # 文案依赖滚动位置跟没跟上，而"触底接下一轮"是异步的、位置不会自己跟上去。
+            check("接回来的那段墙上真的是第二轮的行（槽位带轮次后缀，复用同一份数据）",
+                  bool(set(lap.get("lapKeys") or []) - {"0"}),
+                  f"轮次后缀 {lap.get('lapKeys')}（0 = 第一轮）")
+            check("页脚报出当前是第几轮（循环对用户是明说的，不是「怎么又是这些」）",
+                  int(lap.get("lap") or 1) >= 2,
+                  f"轮次 {lap.get('lap')}｜页脚「{lap.get('hint')}」｜"
+                  f"scrollTop {lap.get('scrollTop')} / scrollH {lap.get('scrollH')} /"
+                  f" 格子 {lap.get('items')} / 行距 {lap.get('stride')} /"
+                  f" 可见行 {lap.get('visibleRows')}")
+            # 收回顶部：后面的检查（切页、外观）都从默认位置开始
+            page.eval_on_selector(
+                '[data-test="media-grid"]', "el => { el.scrollTop = 0; }")
+            page.wait_for_timeout(400)
 
     switch(page, "home")
     page.wait_for_timeout(400)

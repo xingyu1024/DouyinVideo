@@ -490,7 +490,7 @@ OVERLAY_CONTRACT = ("position: absolute", "inset: 0", "pointer-events: none", "b
 
 # 背景层组件是覆盖层的一个子类：它们贴的是**整个窗口**，不是某个宿主，
 # 所以 inset / 圆角这两条没有意义。共同点只有一条 —— 绝对定位 + 不吃点击。
-BACKDROP_COMPONENTS = {"PatternBackground"}
+BACKDROP_COMPONENTS = {"ParticlesBackground"}
 BACKDROP_CONTRACT = ("position: absolute", "pointer-events: none")
 
 # 长在主人身上的两个例外：它们改的是字，不是贴在表面上的膜，必须包内容。
@@ -499,14 +499,22 @@ TEXT_COMPONENTS = {"TextShimmer", "NumberTicker"}
 # 一眼"营销页"的那一族：它们表的是氛围，不表"这台机器的状态"。
 # 方案 §6.2 把极光带请出了背景层，这条守卫负责请柬不再被退回 ——
 # 组件文件与挂载点一起查，抄回来又挂着照样红。
+#
+# P12 从名单里**只摘掉 Particles/Particle**：用户点名要背景层的粒子场
+# （「背景不要有静态的方格了，改成用 inspira-ui 的动态背景 Particles Background」）。
+# 原名单把它们一起禁掉的理由是"这类组件要 motion-v 或 GSAP，为一层背景不值"
+# （D96）—— 那条理由针对的是**装包**，而这里抄的是零依赖的画布直写，不成立。
+# 其余照旧禁：极光、流星、霓虹边、3D 卡、dock 表的是另一种东西（"这页很酷"），
+# 跟"这台机器通不通"没有关系。
 BANNED_EFFECTS = (
-    "AuroraBand", "Aurora", "Meteor", "Meteors", "Particles", "Particle",
+    "AuroraBand", "Aurora", "Meteor", "Meteors",
     "NeonBorder", "Card3D", "Dock", "HtmlInCanvas", "Lamp", "WobbleCard",
 )
 
 # 每种光允许落在哪些文件 —— 这张表就是"光效预算"本身。
 # 分层的意义不是"能多挂几种光"，而是每一层只负责一件事：
-#   背景层管坐标系（一张静态网格 + 四周收暗，四页共用，不跟路由重绘，不烧帧）
+#   背景层管坐标系与氛围（P12 起是一片粒子场 + 四周收暗，五页共用，
+#                不跟路由重绘；它是**唯一**允许常驻跑帧的装饰，见 AMBIENT_ANIMATION）
 #   面板层管轮廓（GlowBorder 给可停留的卡片一圈边光）
 #   元素层管动作（BorderBeam 只给走带条、TextShimmer 只给页头标题、
 #                NumberTicker 只给会变的计数）
@@ -518,7 +526,7 @@ BANNED_EFFECTS = (
 #                AnimatedTooltip 的浮卡补的是紧凑档封面底下写不下的那行字）
 # 串层就是失控：走带条的光一旦进了某个页面，那一页和其余页就不是一套皮了。
 EFFECT_HOSTS: Dict[str, Tuple[str, ...]] = {
-    "PatternBackground": ("components/AppBackground.vue",),
+    "ParticlesBackground": ("components/AppBackground.vue",),
     "BorderBeam": ("components/TaskBar.vue",),
     "CardSpotlight": ("layouts/AppShell.vue",),
     # 封面网格抽成了 components/MediaGrid.vue，影像层的落点跟着它走 ——
@@ -571,10 +579,14 @@ RELATIVE_HOSTS = (
 
 # 允许"不靠交互就一直跑"的文件。超出这个集合就多烧一份合成帧 ——
 # 窗口里还开着数据表和内置浏览器，常驻动画的数量是性能预算，不是审美偏好。
-# 背景层不在这里：网格是静态的，收暗是一张渐变，运行前常驻动画必须是 0 个。
 # 名单里这几个都是**声明着 `infinite` 但自己停在 `paused`** 的（主按钮扫光、
 # 面板描边），真跑不跑由上面对应的检查逐条验；`TextShimmer` 自 P7 起改成
 # "扫一次就停"，连 `infinite` 都没有了，所以不在这里。
+#
+# 这张表只覆盖 **CSS 的 `animation: … infinite`**（下面那条正则扫的就是它）。
+# P12 起背景层有一份**真的常驻跑帧**的动画（粒子场），它是 JS 的 rAF 循环，
+# 正则扫不到 —— 所以它由紧跟着的一条源码级检查单独钉（停得住的三条），
+# 不在这张表里装样子。
 AMBIENT_ANIMATION = {
     "components/inspira/BorderBeam.vue",
     "components/inspira/GlowBorder.vue",
@@ -624,12 +636,13 @@ def guard_effects() -> None:
           "<AppBackground />" in shell and "isolate" in shell)
     check("背景层不接点击、落在面板底色之下（z-index 为负）",
           "pointer-events: none" in bg and "z-index: -1" in bg)
-    check("背景层只剩两层：静态网格 + 四周收暗（极光带与两团光晕已请出去）",
-          "<PatternBackground" in bg and "app-bg-vignette" in bg
+    check("背景层只剩两层：粒子场 + 四周收暗（极光带与两团光晕已请出去）",
+          "<ParticlesBackground" in bg and "app-bg-vignette" in bg
           and "glow-brand" not in bg and "glow-alt" not in bg and "Aurora" not in bg)
     check("背景层只吃令牌变量，不自己调色",
           "var(--vignette)" in bg
-          and "var(--grid-line)" in src_text("components/inspira/PatternBackground.vue"))
+          and 'default: "var(--particle)"'
+          in src_text("components/inspira/ParticlesBackground.vue"))
 
     # ---- 6.2 组件契约：抄改 Inspira 时必须守住的三条 ----
     comps = sorted(INSPIRA_DIR.glob("*.vue"))
@@ -733,8 +746,17 @@ def guard_effects() -> None:
         if re.search(r"animation\s*:[^;]*\binfinite\b", text):
             ambient.append(path.relative_to(SRC).as_posix())
     extra = sorted(set(ambient) - AMBIENT_ANIMATION)
-    check("无限循环的动画只在预算内那几处（边光 + 主按钮扫光 + 更新呼吸点，背景层不在内）",
+    check("无限循环的动画只在预算内那几处（边光 + 主按钮扫光 + 更新呼吸点）",
           not extra, "多出来的：" + ", ".join(extra))
+
+    # P12：背景层那片粒子场是全站**唯一**允许常驻跑帧的装饰（用户点名要）。
+    # 它是 rAF 循环，上面那条 CSS 正则扫不到，所以单钉三条 —— 这一层铺满整个
+    # 窗口，只要有一条不成立，它就会在最小化、切后台、"减动效"打开之后接着烧：
+    #   ① 窗口不可见就停（visibilitychange）② 减动效只画一帧 ③ 密度按面积封顶
+    part = src_text("components/inspira/ParticlesBackground.vue")
+    check("粒子背景停得住（窗口不可见就停 / 减动效只画一帧 / 密度按面积封顶）",
+          "visibilitychange" in part and "reducedMotion" in part
+          and "props.max" in part and "requestAnimationFrame" in part)
     # 常驻动画的预算由各组件自己在 scoped 块里守住：主按钮的扫光默认 paused、
     # 指针经过才 running。旧的全局 `.sheen` 规则已连着 SheenSweep 组件一起删掉
     # —— 全局规则要抢过 scoped 得带 !important，组件自己声明更老实。

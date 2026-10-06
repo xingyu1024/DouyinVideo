@@ -64,9 +64,10 @@ export function themeVars(mode = "dark", dens = "compact") {
     "--info-soft": t.infoSoft,
 
     // 光效：只在承担语义时出现（主操作、运行中、走带、网格）
+    // 光效：只在承担语义时出现（主操作、运行中、走带、背景层的粒子）
     "--glow-brand": t.glowBrand,
     "--glow-alt": t.glowAlt,
-    "--grid-line": t.gridLine,
+    "--particle": t.particle,
     "--beam-from": t.beamFrom,
     "--beam-to": t.beamTo,
     "--sheen": t.sheen,
