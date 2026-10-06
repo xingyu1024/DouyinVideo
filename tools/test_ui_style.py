@@ -750,13 +750,18 @@ def guard_effects() -> None:
           not extra, "多出来的：" + ", ".join(extra))
 
     # P12：背景层那片粒子场是全站**唯一**允许常驻跑帧的装饰（用户点名要）。
-    # 它是 rAF 循环，上面那条 CSS 正则扫不到，所以单钉三条 —— 这一层铺满整个
-    # 窗口，只要有一条不成立，它就会在最小化、切后台、"减动效"打开之后接着烧：
-    #   ① 窗口不可见就停（visibilitychange）② 减动效只画一帧 ③ 密度按面积封顶
+    # 它是 rAF 循环，上面那条 CSS 正则扫不到，所以单钉 —— 这一层铺满整个窗口，
+    # 只要有一条不成立，它就会在最小化、切后台、"减动效"打开之后接着烧，
+    # 或者在 4K 全屏上把 CPU 吃满：
+    #   ① 窗口不可见就停（visibilitychange）② 减动效只画一帧
+    #   ③ 密度按面积封顶（props.max）④ 内部绘制分辨率封顶（MAX_PIXELS）
+    #   ⑤ 帧率封顶（FRAME_GAP）—— ④⑤ 是 P13 加的：账单原本随画布面积走，
+    #      而"全屏下更明显"说的就是这件事。
     part = src_text("components/inspira/ParticlesBackground.vue")
-    check("粒子背景停得住（窗口不可见就停 / 减动效只画一帧 / 密度按面积封顶）",
+    check("粒子背景跑得省也停得住（不可见就停 / 减动效只画一帧 / 密度与分辨率封顶 / 30fps）",
           "visibilitychange" in part and "reducedMotion" in part
-          and "props.max" in part and "requestAnimationFrame" in part)
+          and "props.max" in part and "requestAnimationFrame" in part
+          and "MAX_PIXELS" in part and "FRAME_GAP" in part)
     # 常驻动画的预算由各组件自己在 scoped 块里守住：主按钮的扫光默认 paused、
     # 指针经过才 running。旧的全局 `.sheen` 规则已连着 SheenSweep 组件一起删掉
     # —— 全局规则要抢过 scoped 得带 !important，组件自己声明更老实。

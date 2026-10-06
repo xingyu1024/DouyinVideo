@@ -150,6 +150,12 @@ MEDIA_WALL_JS = """
     const far = r.bottom < cr.top - 720 || r.top > cr.bottom + 720;
     return far && el.querySelector('video,img');
   }).length : -1;
+  // 真正看得见的格子数（与卡片盒子交叠）。MediaGrid 的挂载预算是"看得见的全部
+  // + 屏外最近 12 格"，所以这个数是那条预算的比较基准（P13）。
+  const visItems = cr ? items.filter((el) => {
+    const r = el.getBoundingClientRect();
+    return r.bottom > cr.top && r.top < cr.bottom;
+  }).length : -1;
   // 循环接回来的直接证据：同一件作品在第二轮会带 `#1` 后缀（MediaView 的槽位 key）。
   // 这个不依赖滚动位置有没有跟上 —— 只要墙铺到了第二轮，就一定有。
   const lapKeys = [...new Set(items
@@ -176,6 +182,7 @@ MEDIA_WALL_JS = """
     visibleRows,
     maxTiles: cols * (visibleRows + 6),
     mediaCount: media.length,
+    visItems,
     stranded,
     lapKeys,
     scrollTop: card ? Math.round(card.scrollTop) : -1,
@@ -1025,9 +1032,16 @@ def _check_media(page, switch):
         check("滚到中段，DOM 里的格子数还是「一屏那么多」（窗口没跟着滚动距离长）",
               (mid.get("items") or 0) <= (mid.get("maxTiles") or 0) + 2,
               f"{head.get('items')} → {mid.get('items')}（上限 {mid.get('maxTiles')}）")
-        check("挂着的媒体不比墙上的格子多（一屏之内，没有全库铺开）",
-              0 < (mid.get("mediaCount") or 0) <= (mid.get("items") or 0) + 1,
-              f"媒体 {mid.get('mediaCount')} / 格子 {mid.get('items')}")
+        # P13：旧口径是"挂着的媒体 ≤ 墙上的格子数"—— 那条**永远是绿的**，
+        # 因为修复前每一格都挂着媒体（顺带把占位符的存在也掩盖了）。真正要钉的是
+        # **屏外预挂的量**：预算按格子数算（看得见的全挂 + 屏外最近 12 格），
+        # 所以"挂着的媒体 - 看得见的格子"不该超过两三行。窗口越大越能看出差别：
+        # 修复前 2200×1300 下是 110 格全挂。
+        media_n, vis_n = mid.get("mediaCount") or 0, mid.get("visItems") or 0
+        check("挂着的媒体只比看得见的多两三行（屏外不再整排预挂 <video>）",
+              0 < media_n <= vis_n + (mid.get("cols") or 0) * 3,
+              f"媒体 {media_n} / 看得见 {vis_n} / 格子 {mid.get('items')}"
+              f" / 列 {mid.get('cols')}")
         check("离屏超过 720px 的格子已经把 <video>/<img> 交还（出屏幕的要释放掉）",
               mid.get("stranded") == 0, f"滞留在外的：{mid.get('stranded')}")
 

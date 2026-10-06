@@ -7,17 +7,28 @@
  * GlareCard 的圆角、以及"没挂载时给什么占位符"。
  *
  * 其中一条是真会出事的：**什么时候挂 `<video>` / `<img>`、什么时候把它卸掉**。
- * 一页最多 100 格，每格都可能是一个 mp4，100 个 `<video preload="metadata">`
- * 同时起来 = 100 次 Range 请求一起砸向本机内核（每张封面的首帧都要读文件头），
- * 界面会在这一屏上卡住手。所以只挂滚到附近的，其余留一枚占位符 ——
- * 类型和"不在"照样写在上面，不至于读成空白。
+ * 一格就是一个 mp4 封面，几十个 `<video preload="metadata">` 同时起来 = 几十次
+ * Range 请求一起砸向本机内核（每张封面都要读文件头、解一帧），滚动当场卡住手。
+ * 所以只挂滚到附近的，其余留一枚占位符 —— 类型和"不在"照样写在上面。
  *
- * P12 之前这里是"**见过就不再卸**"（一个只增不减的 `seenIds`）。那在分页时代
- * 看不出问题（一页就那么多），接上无限滚动之后就成了内存敞口：一路滚下去，
- * 几百个 `<video>` 全活着，每个都攥着一份解码后的首帧（用户原话「出屏幕的要
- * 释放掉，防止内存溢出」）。现在改成**进出都跟**：进来看见区（提前 240px）就挂，
- * 掉出更远那条线（720px）才卸。两条线之间那 480px 是**滞回**，
- * 没有它的话，在边界上滚一两个像素就会把刚画的封面卸掉、再装回来。
+ * P12 把这里从"**见过就不再卸**"（只增不减的 `seenIds`）改成"进出都跟"，靠
+ * 240px 进 / 720px 出两条线做滞回 —— 方向对，但 P13 实测发现**那套判据一次都没
+ * 生效**，而且判据的单位本身也不对：
+ *
+ *   ① **root 给错了**。观察器的 root 之前是 `.media-grid` —— 那是**内容层**
+ *      （高度 = 全部格子），不是滚动容器。浏览器按 root 自己的盒子算交叠，而格子
+ *      全在盒子里，于是**每一格都算"相交"**，整面墙的媒体都挂上了。实测 2200×1300：
+ *      窗口里 110 格 → 挂了 110 份媒体，连视口外 400px 的 22 格也在各自解首帧
+ *      （`.tile-fallback` 计数为 0，占位符从没露过面）。现在 root 走 `watchRoot()`，
+ *      向上找最近的滚动祖先。
+ *   ② **判据不该以"像素"为单位**。rootMargin 是像素：窗口越大，划进来的格子越多，
+ *      4K 全屏下屏外那一圈能排好几行 —— 这正是用户说的"全屏下 CPU 明显"。现在改成
+ *      **按格子数**算预算：看得见的全挂，屏外最多再挂 `LIVE_EXTRA` 格（离可见区
+ *      最近的那些）。屏外预加载的量于是与窗口大小**无关**。
+ *
+ * 排序不量坐标：网格是行优先排的，DOM 顺序就等于"离视口由近及远"，从可见块的
+ * 两头交替往外取即可 —— 给每格都 `getBoundingClientRect()` 一次反而是把强制重排
+ * 引进滚动路径。
  *
  * 点击分流留在这里（与主页当年的横带同一条口径）：能预览就交给宿主弹窗，
  * 文件已不在时既不弹空预览也不去开外部程序，只有"类型不认识但文件在"
@@ -30,10 +41,10 @@ import GlareCard from "./inspira/GlareCard.vue";
 import { canPreview, mediaLabel, previewTag } from "../utils/media";
 import { fmt, mediaSrc, openPath } from "../api";
 
-/** 进这个范围就挂媒体。 */
-const ENTER_MARGIN = "240px";
-/** 掉出这个范围才卸 —— 与上一条之间那段就是滞回，别把两个数写成一个。 */
-const KEEP_MARGIN = "720px";
+/** 屏外最多**再**预挂几格（离可见区最近的那些）。
+ *  这个数是**性能预算**，不是视觉参数：它不随窗口变大而变大，所以 4K 全屏下
+ *  屏外也不会成排地起来几十个 `<video>`（见文件头第 ② 条）。 */
+const LIVE_EXTRA = 12;
 
 const props = defineProps({
   /** 要画的记录行（后端 /api/records 的原样输出）。 */
@@ -56,8 +67,9 @@ const emit = defineEmits(["open"]);
 const rootEl = ref(null);
 /** 当前**挂着 `<video>` / `<img>`** 的那些格子（按 key）。这个集合既要增也要减。 */
 const liveIds = ref(new Set());
-let enterWatch = null;
-let exitWatch = null;
+/** 这一拍**看得见**的格子（按 key）。不进响应式：它只在重建预算时被读一次。 */
+let visIds = new Set();
+let visWatch = null;
 /** 已经交给观察器的格子（按 key）。 */
 let observed = new Set();
 
@@ -68,42 +80,98 @@ function keyOf(row) {
   return String(raw === undefined || raw === null ? row.id : raw);
 }
 
-function tileObservers() {
-  const root = rootEl.value;
-  if (!root) return false;
-  if (!enterWatch) {
-    enterWatch = new IntersectionObserver(
-      (entries) => {
-        let next = null;
-        for (const entry of entries) {
-          if (!entry.isIntersecting) continue;
-          next = next || new Set(liveIds.value);
-          next.add(entry.target.dataset.tile);
-        }
-        if (next) liveIds.value = next;
-      },
-      { root, rootMargin: ENTER_MARGIN }
-    );
+/**
+ * 交叠判据的基准 —— **滚动容器**，不是这层网格（见文件头第 ① 条：给成
+ * `.media-grid` 时判据整条失效，因为格子全在它盒子里）。
+ *
+ * 向上找最近的可滚动祖先：媒体库与记录页各有一张 `.grid-card`（都是
+ * `overflow-y: auto`）。实在找不到（将来谁把网格塞进一个不滚的容器）就退回
+ * 视口 —— 宁可多挂一点，也不能整面墙停在占位符上。
+ */
+function watchRoot() {
+  let el = rootEl.value?.parentElement || null;
+  while (el && el !== document.body) {
+    const style = getComputedStyle(el);
+    if (/(auto|scroll)/.test(style.overflowY) && el.clientHeight > 0) return el;
+    el = el.parentElement;
   }
-  if (!exitWatch) {
-    exitWatch = new IntersectionObserver(
-      (entries) => {
-        let next = null;
-        for (const entry of entries) {
-          if (entry.isIntersecting) continue;
-          next = next || new Set(liveIds.value);
-          next.delete(entry.target.dataset.tile);
-        }
-        // Set 换整份新对象再赋值：往响应式 Set 里 add / delete 不会惊动模板
-        if (next) liveIds.value = next;
-      },
-      { root, rootMargin: KEEP_MARGIN }
-    );
-  }
+  return null;
+}
+
+function sameSet(a, b) {
+  if (a.size !== b.size) return false;
+  for (const value of a) if (!b.has(value)) return false;
   return true;
 }
 
-/** 把观察器对齐到当前墙上的格子：多退少补。 */
+function tileObservers() {
+  if (visWatch) return true;
+  if (!rootEl.value) return false;
+  const root = watchRoot();
+  visWatch = new IntersectionObserver((entries) => {
+    let changed = false;
+    for (const entry of entries) {
+      const id = entry.target.dataset.tile;
+      if (entry.isIntersecting) {
+        if (!visIds.has(id)) { visIds.add(id); changed = true; }
+      } else if (visIds.delete(id)) {
+        changed = true;
+      }
+    }
+    if (changed) syncLive();
+  }, root ? { root } : {});
+  return true;
+}
+
+/**
+ * 谁该挂媒体：**看得见的全部** + 屏外最近的 `LIVE_EXTRA` 格。
+ *
+ * 可见那块永远整块保留 —— 预算只在**屏外**生效，所以收得再紧也不会出现
+ * "眼前这一格停在占位符上"。屏外那几格按 DOM 顺序从可见块两头交替往外取
+ * （行优先顺序 = 离视口由近及远），不量坐标、不进滚动路径。
+ */
+function syncLive() {
+  const wall = [...(rootEl.value?.querySelectorAll("[data-tile]") || [])];
+  const next = new Set();
+  if (!wall.length) {
+    if (liveIds.value.size) liveIds.value = next;
+    return;
+  }
+  let first = -1;
+  let last = -1;
+  wall.forEach((el, index) => {
+    if (!visIds.has(el.dataset.tile)) return;
+    next.add(el.dataset.tile);
+    if (first < 0) first = index;
+    last = index;
+  });
+  if (first < 0) {
+    // 可见集合还没到位（换档 / 切页后的第一拍，观察器还没回报）：先把窗口最前面
+    // 那几格挂上，首屏不至于是空的；下一拍真正的可见块就会替换掉它们。
+    for (let i = 0; i < Math.min(wall.length, LIVE_EXTRA); i += 1) {
+      next.add(wall[i].dataset.tile);
+    }
+  } else {
+    const budget = next.size + LIVE_EXTRA;
+    let before = first - 1;
+    let after = last + 1;
+    while (next.size < budget && (before >= 0 || after < wall.length)) {
+      if (after < wall.length) {
+        next.add(wall[after].dataset.tile);
+        after += 1;
+      }
+      if (next.size >= budget) break;
+      if (before >= 0) {
+        next.add(wall[before].dataset.tile);
+        before -= 1;
+      }
+    }
+  }
+  // 换整份新对象才惊动模板；等价就不赋值（跨一行就会被叫一次，别白渲染）
+  if (!sameSet(liveIds.value, next)) liveIds.value = next;
+}
+
+/** 把观察器对齐到当前墙上的格子：多退少补，然后按预算重算该挂谁。 */
 function syncTiles() {
   const root = rootEl.value;
   if (!root || !tileObservers()) return;
@@ -112,31 +180,26 @@ function syncTiles() {
   for (const id of [...observed]) {
     if (present.has(id)) continue;
     observed.delete(id);
-    // 格子已经不在墙上了（换了筛选、或虚拟窗口把它推了出去）：它那份媒体
-    // 随元素一起没了，这里把记录也摘掉，别留一个"其实还活着"的假条目。
-    if (liveIds.value.has(id)) {
-      const next = new Set(liveIds.value);
-      next.delete(id);
-      liveIds.value = next;
-    }
+    // 格子已经不在墙上了（换了筛选、或虚拟窗口把它推了出去）：可见集合里也别
+    // 留着 —— 它那份媒体随元素一起没了，留着会让后来拿到同一个 key 的那次白挂。
+    visIds.delete(id);
   }
   for (const el of tiles) {
     const id = el.dataset.tile;
     if (observed.has(id)) continue;
     observed.add(id);
-    enterWatch.observe(el);
-    exitWatch.observe(el);
+    visWatch.observe(el);
   }
+  syncLive();
 }
 
 watch(() => props.rows, () => nextTick(syncTiles));
 onMounted(() => nextTick(syncTiles));
 onBeforeUnmount(() => {
-  enterWatch?.disconnect();
-  exitWatch?.disconnect();
-  enterWatch = null;
-  exitWatch = null;
+  visWatch?.disconnect();
+  visWatch = null;
   observed = new Set();
+  visIds = new Set();
 });
 
 function tileReady(row) {

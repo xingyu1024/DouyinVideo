@@ -27,6 +27,15 @@
  *   6. 去掉 fpsLimit / 八种交互模式 / 预设变体这些原件的可配项，只留实际用到的 grab
  *      一种（push 那种"点一下冒四个粒子"在桌面应用里是噪音）。
  *
+ * P13（用户报"全屏下滚动时 CPU 偏高"）又给这一层加了两条**跟着窗口面积走**的闸门。
+ * 粒子数上面已经封顶了，可账单还随画布面积涨：4K + HiDPI 下画布是上千万设备像素，
+ * 每帧清一次再重画一遍，24 寸和 27 寸的差别直接变成 CPU 的差别。所以：
+ *   · **内部绘制分辨率封顶**（`MAX_PIXELS`）——超了按面积等比缩，交给 CSS 拉伸。
+ *     点与线本来就是软的，"按真实 DPR 铺满"换不来任何看得见的东西。
+ *   · **帧率降到 30fps**（`FRAME_GAP`）——漂移是 0.3px/帧（60fps 基准），用时间步长
+ *     补偿之后肉眼无差，主线程的工作量却少一半。
+ * 两条都不改观感，只把这一层的账单钉死。
+ *
  * 用法：绝对铺满宿主（宿主 position: fixed/absolute），纯装饰、不吃指针。
  */
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
@@ -55,11 +64,23 @@ const LINK_ALPHA = 0.5;
 const GRAB_ALPHA = 0.55;
 const TAU = Math.PI * 2;
 
+/** 画布设备像素的上限（约 2MP）。4K + HiDPI 的铺满式画布有上千万像素，
+ *  每帧 `clearRect` + 重画的代价随面积线性涨，而这一层只有稀而软的点与线。
+ *  超了就按面积等比缩、由 CSS 拉伸回来 —— 观感无差，账单封顶。 */
+const MAX_PIXELS = 2_000_000;
+/** 设备像素比的上限。3 倍屏上再乘一遍面积是纯浪费。 */
+const MAX_DPR = 2;
+/** 帧率闸门（秒）。原件的 fpsLimit 是 60；这里 30 —— 用时间步长补偿速度，
+ *  看起来一模一样，主线程少跑一半。留一点余量，免得 60Hz 上抖成 20fps。 */
+const FRAME_GAP = 1 / 31;
+
 const rootRef = ref(null);
 const canvasRef = ref(null);
 
 let ctx = null;
 let raf = null;
+/** 上一帧的时间戳（ms）。`frame` 靠它把 30fps 的闸门与步长算出来。 */
+let last = 0;
 let ro = null;
 let mo = null;
 let themeWatch = null;
@@ -112,21 +133,27 @@ function resize() {
   const rect = host.getBoundingClientRect();
   size.w = Math.max(1, rect.width);
   size.h = Math.max(1, rect.height);
-  const dpr = window.devicePixelRatio || 1;
-  canvas.width = Math.round(size.w * dpr);
-  canvas.height = Math.round(size.h * dpr);
+  // 内部绘制分辨率 = 设备像素比，但**两道封顶**：dpr 封到 MAX_DPR，
+  // 总面积再封到 MAX_PIXELS（超了按面积等比缩）。绘制坐标仍按 CSS px 走，
+  // 所以下面的几何、`link`/`grab` 这些像素半径都不用改。
+  const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
+  const area = size.w * size.h * dpr * dpr;
+  const scale = area > MAX_PIXELS ? dpr * Math.sqrt(MAX_PIXELS / area) : dpr;
+  canvas.width = Math.max(1, Math.round(size.w * scale));
+  canvas.height = Math.max(1, Math.round(size.h * scale));
   canvas.style.width = `${size.w}px`;
   canvas.style.height = `${size.h}px`;
   // setTransform 而不是 scale：尺寸没变的那次调用里 scale 会叠上去（Sparkles 那条）
-  if (ctx) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  if (ctx) ctx.setTransform(scale, 0, 0, scale, 0, 0);
   seed(true);
   if (raf === null) paint();
 }
 
-function step() {
+/** 推进一帧。`k` 是"折合多少个 60fps 帧"，用来把速度换算到真实经过的时间上。 */
+function step(k) {
   for (const d of dots) {
-    d.x += d.vx;
-    d.y += d.vy;
+    d.x += d.vx * k;
+    d.y += d.vy * k;
     // 碰壁反弹（原件的 outModes: bounce）—— 比绕回边界更"物理"，也不会在边上撕出断点
     if (d.x < 0) { d.x = 0; d.vx = Math.abs(d.vx); }
     else if (d.x > size.w) { d.x = size.w; d.vx = -Math.abs(d.vx); }
@@ -183,16 +210,23 @@ function paint() {
   }
 }
 
-function frame() {
-  step();
-  paint();
+function frame(now) {
   raf = requestAnimationFrame(frame);
+  if (!last) { last = now; return; }   // 第一帧只记时间，不画
+  const elapsed = (now - last) / 1000;
+  // 30fps 的闸门：屏幕是 60Hz 就隔一帧画一次。闸门在前，`paint` 才不会白跑。
+  if (elapsed < FRAME_GAP) return;
+  last = now;
+  // 切回标签页 / 缩放窗口后 elapsed 会很大，夹一下，免得粒子"瞬移"出界再弹回来
+  step(Math.min(3, elapsed * 60));
+  paint();
 }
 
 function start() {
   if (raf !== null || reducedMotion.value || document.hidden) return;
   if (!ctx) ctx = canvasRef.value?.getContext("2d") || null;
   if (!ctx) return;
+  last = 0;
   raf = requestAnimationFrame(frame);
 }
 
