@@ -4,12 +4,15 @@
 from __future__ import annotations
 
 import json
+import urllib.error
 import urllib.parse
+import urllib.request
 from pathlib import Path
 
 from app.api import app as api_app_module
 from app.api import handler as api_handler_module
 from app.server import ApiApp
+from tools.netutil import safe_url
 from tools.suites.server.harness import Client
 from tools.testkit import check, section
 
@@ -224,6 +227,39 @@ def scenario_path_guard(client: Client, app: ApiApp, tmp: Path) -> None:
         status, data = client.request(
             "GET", "/api/media?path=..%2Froot_evil%2Fsecret.txt")
         check("媒体接口拒绝兄弟目录（403）", status == 403, f"{status} {data}")
+
+        # ---- P15：媒体响应要能被浏览器复用。
+        #      这条守的是一个**只在真机上量得出来**的回归：一律 `no-store` 时，
+        #      媒体库每滚一行、每开一次预览都把同一个文件重读一遍（实测一轮来回
+        #      94 次请求、19MB）。改成 ETag + 短 max-age 之后回滚过线 0KB。
+        #      Client.request 不回头给响应头，所以这里直接拿 urllib 走一遍。
+        def media(headers=None):
+            url = (f"{client.base}/api/media?"
+                   + urllib.parse.urlencode({"path": "ok/fine.txt", "token": client.token}))
+            req = urllib.request.Request(safe_url(url), headers=headers or {})
+            try:
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    return resp.status, dict(resp.headers), resp.read()
+            except urllib.error.HTTPError as exc:      # 304 也走这一路
+                return exc.code, dict(exc.headers), exc.read()
+
+        st, hd, body = media()
+        check("媒体响应带 ETag，且不再一律 no-store",
+              bool(hd.get("ETag")) and "no-store" not in (hd.get("Cache-Control") or "")
+              and body == b"fine", f"{st} {hd} {body!r}")
+        st, hd, body = media({"Range": "bytes=0-1"})
+        check("缓存头没碰坏 Range（206 与 Content-Range 照旧）",
+              st == 206 and hd.get("Content-Range") == "bytes 0-1/4" and body == b"fi",
+              f"{st} {hd.get('Content-Range')} {body!r}")
+        st, _, body = media({"If-None-Match": hd.get("ETag", "")})
+        check("If-None-Match 命中回 304，一个字节都不重传",
+              st == 304 and body == b"", f"{st} {body!r}")
+        st, _, body = media({"If-None-Match": hd.get("ETag", ""), "Range": "bytes=2-3"})
+        check("带 Range 的条件请求同样回 304（它问的是“这份变了吗”，不是“给我哪段”）",
+              st == 304 and body == b"", f"{st} {body!r}")
+        st, _, body = media({"If-None-Match": '"m0-0"'})
+        check("ETag 对不上时照常回 200 全量（文件被覆盖过就得重取）",
+              st == 200 and body == b"fine", f"{st} {body!r}")
 
         # save_dir 可以落在 DATA_ROOT 之外；预览接口和 file_exists 必须用同一套
         # 根目录，否则记录显示“文件在”，点开却被 403 拒绝。

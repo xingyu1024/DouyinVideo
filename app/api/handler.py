@@ -26,6 +26,23 @@ from app.api.app import (
 )
 
 
+def _etag_matches(header: str, etag: str) -> bool:
+    """`If-None-Match` 的弱比较：认 `*`、认逗号分隔的一串、认 `W/` 前缀。
+
+    写成弱比较是因为客户端回传的正是我们发出去的那个，本来就该逐字相等；但
+    Chromium 在部分路径上会加 `W/`，逐字比就会永远不命中 —— 那等于悄悄退回
+    "每次都重传整个文件"，而这条只在真机上量得出来，单测很容易写成自证的。
+    """
+    text = (header or "").strip()
+    if not text:
+        return False
+    wanted = etag.removeprefix("W/").strip('"')
+    for item in text.split(","):
+        if item.strip().removeprefix("W/").strip('"') == wanted:
+            return True
+    return False
+
+
 class ApiHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "DouyinKernel/1.0"
@@ -143,6 +160,15 @@ class ApiHandler(BaseHTTPRequestHandler):
         记录里的 file_path 是**相对数据根**存的，这里按同一个基准还原。
 
         支持 Range：<video> 拖进度条要靠它，没有 Range 就只能从头播到尾。
+
+        允许缓存（P15）：这条曾经一律 `no-store`，于是同一件作品每挂一次格子、
+        每开一次预览都重新读一遍盘 —— 媒体库一轮来回滚动能有 90 多次请求、
+        20MB 读盘，全花在**同一个文件**上。改成 `max-age=60 + ETag`：一屏之内
+        来回滚、点开预览都命中浏览器自己的缓存，一次请求都不发到我们这儿；
+        60 秒之后拿 `If-None-Match` 复核，代价是一次 stat。
+        上限刻意压得很短：重新下载会就地覆盖同一个路径，而 ETag 里的 mtime
+        只有过期复核时才用得上，60 秒就是"文件换了内容最多一分钟后面自己恢复"
+        与"浏览期间一次都不必复核"之间的折中。
         """
         raw = urllib.parse.parse_qs(
             urllib.parse.urlparse(self.path).query
@@ -163,9 +189,26 @@ class ApiHandler(BaseHTTPRequestHandler):
             return self._fail("文件已不在磁盘上（可能被移动或删除）", 404)
 
         ctype = MEDIA_TYPES.get(target.suffix.lower(), "application/octet-stream")
-        size = target.stat().st_size
+        info = target.stat()
+        size = info.st_size
+        # 体积 + 修改时间：文件被重新下载覆盖过一次，这两个数就一起变了，
+        # 不用另做一套失效通知。
+        etag = f'"m{size:x}-{info.st_mtime_ns:x}"'
         start, end, status = 0, max(0, size - 1), 200
-        extra: Dict[str, str] = {"Accept-Ranges": "bytes"}
+        extra: Dict[str, str] = {
+            "Accept-Ranges": "bytes",
+            "Cache-Control": "private, max-age=60, must-revalidate",
+            "ETag": etag,
+        }
+
+        # 条件请求排在 Range 之前：客户端说"这一份我有了"，那就一个字都不发。
+        # 带着 Range 一起来也要照回 304 —— 它问的是"表示变了吗"，不是"给我哪一段"。
+        if _etag_matches(self.headers.get("If-None-Match", ""), etag):
+            self.send_response(304)
+            for key, value in extra.items():
+                self.send_header(key, value)
+            self.end_headers()
+            return
 
         spec = self.headers.get("Range", "")
         if size and spec.startswith("bytes="):
@@ -190,7 +233,6 @@ class ApiHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(length))
-        self.send_header("Cache-Control", "no-store")
         for key, value in extra.items():
             self.send_header(key, value)
         self.end_headers()

@@ -143,12 +143,13 @@ MEDIA_WALL_JS = """
   const stride = first ? first.getBoundingClientRect().height + gap : 0;
   const cols = wall ? getComputedStyle(wall).gridTemplateColumns.split(' ').length : 0;
   const visibleRows = (stride && card) ? Math.ceil(card.clientHeight / stride) : 0;
-  // 离屏还挂着媒体的格子（离得比 MediaGrid 那条 720px 的滞回线还远）——
-  // 这个数必须是 0，否则"出屏幕的要释放掉"就没做到。
+  // 离屏还挂着画面的格子（离得比 MediaGrid 那条 720px 的滞回线还远）——
+  // 这个数必须是 0，否则"出屏幕的要释放掉"就没做到。P15 之后"挂着"看的是
+  // 那一格还有没有 canvas：位图归缓存管，格子本身出预算就该整个撤掉。
   const stranded = cr ? items.filter((el) => {
     const r = el.getBoundingClientRect();
     const far = r.bottom < cr.top - 720 || r.top > cr.bottom + 720;
-    return far && el.querySelector('video,img');
+    return far && el.querySelector('.tile-media');
   }).length : -1;
   // 真正看得见的格子数（与卡片盒子交叠）。MediaGrid 的挂载预算是"看得见的全部
   // + 屏外最近 12 格"，所以这个数是那条预算的比较基准（P13）。
@@ -188,7 +189,11 @@ MEDIA_WALL_JS = """
     scrollTop: card ? Math.round(card.scrollTop) : -1,
     scrollH: card ? Math.round(card.scrollHeight) : -1,
     fallbacks: page.querySelectorAll('.tile-fallback').length,
-    bad: media.filter((el) => !el.src.includes('/api/media?')).map((el) => el.src.slice(0, 60)),
+    bad: media.filter((el) => !String(el.dataset.src || '').includes('/api/media?'))
+      .map((el) => String(el.dataset.src || el.tagName).slice(0, 60)),
+    // P15：墙上不再挂活的媒体元素，画面是 canvas 上的一张位图。
+    // `liveMedia` 必须是 0 —— 它是"每格一个 <video>"那一版唯一的残留信号。
+    liveMedia: page.querySelectorAll('video,img').length,
     over: cr ? items.filter((el) => {
       const r = el.getBoundingClientRect();
       return r.left < cr.left - 1 || r.right > cr.right + 1;
@@ -285,7 +290,8 @@ RECORDS_GRID_JS = """
     tableGone: !document.querySelector('[data-test="records-table"]'),
     mediaCount: media.length,
     fallbacks: grid.querySelectorAll('.tile-fallback').length,
-    bad: media.filter((el) => !el.src.includes('/api/media?')).map((el) => el.src.slice(0, 60)),
+    bad: media.filter((el) => !String(el.dataset.src || '').includes('/api/media?'))
+      .map((el) => String(el.dataset.src || el.tagName).slice(0, 60)),
     sheets: grid.querySelectorAll('.glare-card').length,
     titles: items.filter((el) => el.querySelector('.tile-title')).length,
     opsRest: ops ? parseFloat(getComputedStyle(ops).opacity) : -1,
@@ -892,6 +898,11 @@ def _check_media(page, switch):
           wall.get("over") == 0 and wall.get("overflowX") == 0, str(wall))
     check("封面画面全部来自本地 /api/media（不出现 file:// 与站外地址）",
           wall.get("bad") == [], str(wall.get("bad")))
+    # P15：这一页不再往 DOM 里放 `<video>`/`<img>` —— 解码用的元素住在 thumbQueue
+    # 的元素池里（不在文档内），墙上只有画好的一张张 canvas。
+    # 这条钉住"别退回每格一个活媒体"：那一版每滚一行就要造/毁几十个解码器。
+    check("墙上一个活的媒体元素都没有（画面走 canvas + ImageBitmap）",
+          wall.get("liveMedia") == 0, f"活媒体 {wall.get('liveMedia')} 个")
 
     def open_and_close(target) -> bool:
         """点一格，看预览弹窗有没有起来，起来后用 Esc 收掉。"""
@@ -1042,8 +1053,50 @@ def _check_media(page, switch):
               0 < media_n <= vis_n + (mid.get("cols") or 0) * 3,
               f"媒体 {media_n} / 看得见 {vis_n} / 格子 {mid.get('items')}"
               f" / 列 {mid.get('cols')}")
-        check("离屏超过 720px 的格子已经把 <video>/<img> 交还（出屏幕的要释放掉）",
+        check("离屏超过 720px 的格子已经把画面交还（出屏幕的要释放掉）",
               mid.get("stranded") == 0, f"滞留在外的：{mid.get('stranded')}")
+
+        # ---- P14：拖窗口不许连锁取数、也不许把用户挪走。
+        #      用户口径：「缩放窗口会导致疯狂滚动进而导致疯狂加载」。修复前实测
+        #      （贴底拖一轮）：位置被甩回顶部、期间连发 4~7 个请求。
+        #      现场必须挑「贴底 + 还没取完」—— 只有 hasMore 为真时触底才会真的去
+        #      取下一页，取完之后触底只是加轮，"疯狂"也就无从体现了。
+        zoom_hits: list = []
+
+        def count_zoom(route):
+            zoom_hits.append(route.request.url)
+            route.continue_()
+
+        zoom_pattern = re.compile(r"/api/records\?")
+        origin = page.evaluate("() => [window.innerWidth, window.innerHeight]")
+        page.route(zoom_pattern, count_zoom)
+        try:
+            page.set_viewport_size({"width": origin[0], "height": origin[1]})
+            page.wait_for_timeout(600)
+            scroll_to_bottom()
+            page.wait_for_timeout(1000)
+            before = wall_now()
+            hits0 = len(zoom_hits)
+            for w in (origin[0] - 280, origin[0] + 120,
+                      origin[0] - 160, origin[0]):
+                page.set_viewport_size({"width": w, "height": origin[1]})
+            page.wait_for_timeout(1500)
+            after = wall_now()
+        finally:
+            page.unroute(zoom_pattern)
+            page.set_viewport_size({"width": origin[0], "height": origin[1]})
+            page.wait_for_timeout(500)
+
+        moved = abs((after.get("scrollTop") or 0) - (before.get("scrollTop") or 0))
+        drift = max((after.get("stride") or 0) * 6, 200)
+        check("缩放窗口不再连锁取数（拖窗口不等于往下滚）",
+              len(zoom_hits) - hits0 <= 1,
+              f"缩放期间新发 {len(zoom_hits) - hits0} 个 /api/records"
+              f"（已加载 {before.get('loaded')} → {after.get('loaded')}）")
+        check("缩放窗口不把用户挪走（拖完还在他看的那一段）",
+              (after.get("scrollTop") or 0) > 0 and moved <= drift,
+              f"scrollTop {before.get('scrollTop')} → {after.get('scrollTop')}"
+              f"（容差 {round(drift)}，行距 {after.get('stride')}）")
 
         # 触底直到全库取完（哨兵不再说"还有更多"），再触一次看它是不是接着长
         for _ in range(16):

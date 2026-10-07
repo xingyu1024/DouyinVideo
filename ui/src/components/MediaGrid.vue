@@ -6,10 +6,11 @@
  * 懒加载的观察器、缺文件的三态（实线 / 虚线 / 占位图标）、角标文案、
  * GlareCard 的圆角、以及"没挂载时给什么占位符"。
  *
- * 其中一条是真会出事的：**什么时候挂 `<video>` / `<img>`、什么时候把它卸掉**。
- * 一格就是一个 mp4 封面，几十个 `<video preload="metadata">` 同时起来 = 几十次
- * Range 请求一起砸向本机内核（每张封面都要读文件头、解一帧），滚动当场卡住手。
- * 所以只挂滚到附近的，其余留一枚占位符 —— 类型和"不在"照样写在上面。
+ * 其中一条是真会出事的：**什么时候给这一格要画面、什么时候把它交还**
+ * （P15 之前那一条写的是"什么时候挂 `<video>` / `<img>`"，判据没变，变的是格子里
+ * 放的东西）。一格就是一个 mp4 封面，几十个 `<video preload="metadata">` 同时起来 =
+ * 几十次 Range 请求一起砸向本机内核（每张封面都要读文件头、解一帧），滚动当场卡住手。
+ * 所以只要滚到附近的，其余留一枚占位符 —— 类型和"不在"照样写在上面。
  *
  * P12 把这里从"**见过就不再卸**"（只增不减的 `seenIds`）改成"进出都跟"，靠
  * 240px 进 / 720px 出两条线做滞回 —— 方向对，但 P13 实测发现**那套判据一次都没
@@ -30,6 +31,16 @@
  * 两头交替往外取即可 —— 给每格都 `getBoundingClientRect()` 一次反而是把强制重排
  * 引进滚动路径。
  *
+ * P15 换掉的是**挂进预算的那一样东西**：预算只管"几格"，这一版管"格子里是什么"。
+ * 以前一进预算就造一个 `<video preload="metadata">`（图片是 `<img>`），出预算连元素
+ * 一起扔 —— 于是每一路过都是完整一整套：发请求 + 起解码器 + 留一层合成，
+ * 扔掉时这三样全丢。基线实测"滚 20 行再滚回来"：挂载 +181/−181、`/api/media`
+ * 94 次、**重复读盘 20.7MB**、渲染主线程 2143ms，而其中只有 35ms 是我们自己的脚本
+ * —— CPU 全花在解码上，并且"往回看"比"头一次看"还贵，因为零缓存。
+ * 现在格子里是一块 canvas：图由 `thumbQueue` 按并发 4 生成（元素池复用、可取消、
+ * 带超时），落成 ImageBitmap 进 `thumbCache`（按字节封顶），回到屏上只剩一次
+ * `drawImage`。**格子本身不再攥着活的解码器** —— 全页只有队列手上那 ≤6 个。
+ *
  * 点击分流留在这里（与主页当年的横带同一条口径）：能预览就交给宿主弹窗，
  * 文件已不在时既不弹空预览也不去开外部程序，只有"类型不认识但文件在"
  * 才退回资源管理器。宿主只管把 `open` 事件接到自己的预览弹窗上。
@@ -39,12 +50,17 @@ import AppIcon from "./AppIcon.vue";
 import AnimatedTooltip from "./inspira/AnimatedTooltip.vue";
 import GlareCard from "./inspira/GlareCard.vue";
 import { canPreview, mediaLabel, previewTag } from "../utils/media";
+import { getBitmap, putBitmap, thumbKey, thumbSize } from "../utils/thumbCache";
+import { cancel, cancelAll, forgetFailures, schedule } from "../utils/thumbQueue";
 import { fmt, mediaSrc, openPath } from "../api";
 
 /** 屏外最多**再**预挂几格（离可见区最近的那些）。
  *  这个数是**性能预算**，不是视觉参数：它不随窗口变大而变大，所以 4K 全屏下
  *  屏外也不会成排地起来几十个 `<video>`（见文件头第 ② 条）。 */
 const LIVE_EXTRA = 12;
+/** 首屏这几格走最高优先级（队列那边同时短时把并发提到 6）：第一次进这页的
+ *  观感全在这一批上，晚一步做的图都会让首屏缺一块。 */
+const FIRST_SCREEN = 16;
 
 const props = defineProps({
   /** 要画的记录行（后端 /api/records 的原样输出）。 */
@@ -167,6 +183,8 @@ function syncLive() {
       }
     }
   }
+  // 优先级的原点也在这一次算出来：队列按"离视口中心多远"排序，别再量一遍坐标
+  centerIndex = first < 0 ? 0 : Math.round((first + last) / 2);
   // 换整份新对象才惊动模板；等价就不赋值（跨一行就会被叫一次，别白渲染）
   if (!sameSet(liveIds.value, next)) liveIds.value = next;
 }
@@ -193,17 +211,170 @@ function syncTiles() {
   syncLive();
 }
 
-watch(() => props.rows, () => nextTick(syncTiles));
-onMounted(() => nextTick(syncTiles));
+/* —— 缩略图：预算定了"哪几格要图"，这一节决定"图从哪来" ——
+   命中缓存就是 `drawImage` 一次；没命中才向队列要一条任务，做好了由回调画上去。
+   格子出预算时只 `cancel`：那张位图如果在缓存里就留着（下次回来不用重解），
+   如果还在队列里就直接摘掉。 */
+
+/** 已经画上的格子（按 key）。canvas 在但没画时，上面盖着 `.tile-fallback`。 */
+const painted = ref(new Set());
+/** 这一轮向队列要过的 key —— 用来把"已经不在预算里"的那些撤掉。 */
+let requested = new Set();
+/** 优先级的原点：可见块的中心在第几格（离它越远越晚做）。 */
+let centerIndex = 0;
+
+function measureCanvas(canvas) {
+  if (!canvas.clientWidth || !canvas.clientHeight) return null;
+  return thumbSize(canvas.clientWidth, canvas.clientHeight);
+}
+
+function paint(canvas, bitmap, key) {
+  // 已经画过且尺寸没变就别重来：`canvas.width = …` 会把整块擦掉，
+  // 而 reconcile 每滚一行就跑一遍，重复擦画等于白要一次合成。
+  if (canvas.dataset.painted === "1"
+    && canvas.width === bitmap.width && canvas.height === bitmap.height) return;
+  canvas.width = bitmap.width;
+  canvas.height = bitmap.height;
+  const ctx = canvas.getContext("2d");
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  canvas.dataset.painted = "1";
+  if (!painted.value.has(key)) {
+    const next = new Set(painted.value);
+    next.add(key);
+    painted.value = next;
+  }
+}
+
+/** 回调可能在一两秒之后才到，那时这一格可能已经被窗口换掉了 —— 按 key 现查。
+ *  不用 `[data-tile="…"]` 选择器：key 里有 `#`（轮次后缀），塞进选择器要么转义
+ *  要么截断，而 `dataset.tile` 是原样比较，压根没有这一类问题。 */
+function canvasOf(key) {
+  const wall = rootEl.value?.querySelectorAll("[data-tile]") || [];
+  for (const el of wall) {
+    if (el.dataset.tile === key) return el.querySelector(".tile-media");
+  }
+  return null;
+}
+
+function tileKind(row) {
+  const tag = previewTag(row);
+  return tag === "video" || tag === "img" ? tag : "";
+}
+
+function reconcileThumbs() {
+  const wall = [...(rootEl.value?.querySelectorAll("[data-tile]") || [])];
+  const byKey = new Map(props.rows.map((row) => [keyOf(row), row]));
+  const wanted = new Set();
+  const onWall = new Set();
+  wall.forEach((el, index) => {
+    const key = el.dataset.tile;
+    onWall.add(key);
+    if (!liveIds.value.has(key)) return;
+    const canvas = el.querySelector(".tile-media");
+    const row = byKey.get(key);
+    if (!canvas || !row) return;
+    const kind = tileKind(row);
+    if (!kind) return;
+    const size = measureCanvas(canvas);
+    // 还没布局出尺寸（换档那一拍、或格子刚挂上）：下一拍再要，别拿 0×0 去解码
+    if (!size) return;
+    const thumb = thumbKey(row, size.w, size.h);
+    wanted.add(thumb);
+    const hit = getBitmap(thumb);
+    if (hit) {
+      paint(canvas, hit, key);
+      return;
+    }
+    const first = index < FIRST_SCREEN;
+    schedule({
+      key: thumb,
+      // 缓存与失败档案都跟**作品**走，不跟轮次走：同一件作品在第二轮不该重解一遍
+      id: row.id,
+      src: mediaSrc(row),
+      kind,
+      w: size.w,
+      h: size.h,
+      priority: first ? index - FIRST_SCREEN : Math.abs(index - centerIndex),
+      first,
+      onDone: (bitmap) => {
+        if (!bitmap) return;
+        putBitmap(thumb, bitmap);
+        const live = canvasOf(key);
+        if (live) paint(live, bitmap, key);
+      },
+    });
+  });
+  for (const key of requested) if (!wanted.has(key)) cancel(key);
+  requested = wanted;
+  if (painted.value.size) {
+    // 不在墙上的画过标记要跟着收掉：格子会被回收重建，留着会让复用的新 canvas 空白着
+    const next = new Set([...painted.value].filter((k) => onWall.has(k)));
+    if (next.size !== painted.value.size) painted.value = next;
+  }
+}
+
+/** 换档 / 切筛选：数据集整份换了，失败档案得跟着清 —— 不然老 id 的失败一路跟着走。 */
+function resetForNewData() {
+  cancelAll();
+  forgetFailures();
+  requested = new Set();
+}
+
+/* 首屏那一批的"看过没有"用行数据的第一条判断：`switchFilter` 会把 slice 整份换掉，
+   而无限滚动只是在尾部接一段 —— 头一条没变就不是新数据集，别把失败档案清了。 */
+let lastHeadId = null;
+
+watch(liveIds, () => nextTick(reconcileThumbs));
+watch(() => props.rows, () => {
+  const head = props.rows[0]?.id;
+  if (head !== lastHeadId) resetForNewData();
+  lastHeadId = head;
+  nextTick(() => {
+    syncTiles();
+    reconcileThumbs();
+  });
+});
+
+/* 格子尺寸变了要重新对账：缓存键里带着尺寸，所以旧尺寸那批会被 LRU 自然淘汰，
+   不必像 V2 第二十三条那样整份清空 —— 键已经分开了，清掉反而是把"拖回去还得
+   重新解码一遍"这笔账算给用户。 */
+let sizeWatch = null;
+let sizeTimer = 0;
+
+onMounted(() => {
+  nextTick(() => {
+    syncTiles();
+    reconcileThumbs();
+  });
+  if (typeof ResizeObserver === "undefined") return;
+  sizeWatch = new ResizeObserver(() => {
+    clearTimeout(sizeTimer);
+    sizeTimer = setTimeout(() => nextTick(reconcileThumbs), 200);
+  });
+  if (rootEl.value) sizeWatch.observe(rootEl.value);
+});
+
 onBeforeUnmount(() => {
   visWatch?.disconnect();
   visWatch = null;
   observed = new Set();
   visIds = new Set();
+  clearTimeout(sizeTimer);
+  sizeWatch?.disconnect();
+  sizeWatch = null;
+  cancelAll();
+  requested = new Set();
 });
 
 function tileReady(row) {
-  return liveIds.value.has(keyOf(row)) && canPreview(row);
+  // 有画面 = 在挂载预算里 + 类型真能解出画面（音频没有封面，硬挂只会得一片空白）
+  return liveIds.value.has(keyOf(row)) && canPreview(row) && tileKind(row) !== "";
+}
+
+/** 画上了没有。没画上的那一格上面盖着类型符，而不是一片黑 —— 解码是异步的。 */
+function tilePainted(row) {
+  return painted.value.has(keyOf(row));
 }
 
 /** 没挂载 or 文件不在：给一枚安静的类型符，而不是一片黑或一个红三角。 */
@@ -273,15 +444,16 @@ function headOf(row) {
         @keydown.enter.prevent="onOpen(row)"
       >
         <div class="tile-stage">
-          <video
-            v-if="tileReady(row) && previewTag(row) === 'video'"
-            :src="mediaSrc(row)" class="tile-media" preload="metadata" muted playsinline
+          <!-- 画面是一块 canvas：它只负责"把命中的位图画出来"，不当缓存对象。
+               `data-src` 是探针的锚点（画面只许来自本地 /api/media，见 e2e 里
+               那条 `bad`）—— canvas 没有 `.src`，这条契约得换个地方说。 -->
+          <canvas
+            v-if="tileReady(row)"
+            class="tile-media"
+            :data-src="mediaSrc(row)"
+            :data-kind="previewTag(row)"
           />
-          <img
-            v-else-if="tileReady(row)"
-            :src="mediaSrc(row)" class="tile-media" alt="" loading="lazy"
-          />
-          <div v-else class="tile-fallback">
+          <div v-if="!tilePainted(row)" class="tile-fallback">
             <AppIcon :name="tileFallbackIcon(row)" :size="20" />
           </div>
           <span class="tile-tag num">
@@ -349,16 +521,21 @@ function headOf(row) {
   aspect-ratio: 3 / 4;
 }
 .tile-media {
+  /* canvas 的宽高由绘制时按格子尺寸设定（见 paint），这里只管铺满。
+     位图本身就是按这一格的长宽比裁出来的，所以拉伸不会变形。 */
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
-  object-fit: cover;
   display: block;
 }
 .tile-fallback {
+  /* 压在 canvas 之上：解码回来之前它盖着，之后由 `tilePainted` 收掉。
+     留在这儿而不是 v-else，是因为画是异步的 —— 中间那一段必须给点东西看。 */
+  position: absolute;
+  inset: 0;
   display: grid;
   place-items: center;
-  width: 100%;
-  height: 100%;
   color: var(--text-3);
   background: var(--fill-soft);
 }

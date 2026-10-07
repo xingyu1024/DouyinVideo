@@ -1,0 +1,406 @@
+/**
+ * 缩略图生成管线 —— 队列 + 元素池 + 取消令牌 + 超时 + 重试。
+ *
+ * 这一层只管"怎么把一张封面做出来"，不碰 DOM、不认识格子。谁要图就往
+ * `schedule()` 里塞一条任务，做好了通过 `onDone(bitmap)` 交回去；bitmap 的
+ * 所有权随之转移给调用方（要么 `putBitmap` 进缓存，要么 `close()`）。
+ *
+ * 四件事各自封一个数，缺一个都会漏（V2 方案第五条的核心判断）：
+ *   ① 队列限**任务数**（并发 4，首屏短时 6）；
+ *   ② 元素池限**同时活着的解码器数**（池 = 并发，用完归还，不再"每格现造现毁"）；
+ *   ③ 取消令牌限**已经没价值的任务还能占多久**（三个检查点）；
+ *   ④ 超时限**一条不回来的任务占死一个池位**——这条文档没写，但必须有：
+ *      文件坏了 / 被搬走时 `loadeddata` 永远不回，没有超时就是一次永久泄漏，
+ *      池子空了之后整面墙停在占位符上。
+ *
+ * **取帧不 seek**，这一点与 V2 第三十七、三十八条不同，是实测改的：seek 是整条
+ * 管线里最贵的一笔（下滚 1.68 → 4.27 个核），而且贵得与"往后解了多少帧"无关 ——
+ * 封顶 5 秒与封顶 1 秒几乎等价（4.27 / 3.89），说明它是每次 seek 的固定开销。
+ * 当初加 seek 是为了绕开"抓出来一墙黑"，那个黑其实不是片头黑帧，是**抓早了**：
+ * `loadeddata` 只说"有数据"，那一帧还没交到元素的当前画面上。等一次
+ * `requestVideoFrameCallback` 就拿到了与改前 `<video>` 一模一样的画面，一分钱不花。
+ *
+ * 取帧走 Chromium 原生解码，不引 FFmpeg；结果落成 ImageBitmap，不落盘。
+ * 图片格子走同一条路（`<img>` 元素池 + `createImageBitmap(img)`），所以这里
+ * 也**不引入 Blob / Object URL**：字节复用交给浏览器的 HTTP 缓存
+ * （见 `app/api/handler.py` 的 `/api/media` 缓存头）。
+ */
+
+/** 正常并发。再高就是拿解码器数量换首屏速度，收益递减、抖动线性涨。 */
+const CONCURRENCY = 4;
+/** 首屏短时并发：只有还有"首屏任务"在队里或手上时才用这个数。 */
+const BOOST_CONCURRENCY = 6;
+const T_METADATA = 6000;
+/** 单条任务的总闸。分段超时都在它之内，这条兜的是"某个环节压根不回调"。 */
+const T_TASK = 12000;
+
+/** 排队中的任务，按 priority 升序（越小越先做）。 */
+const queue = [];
+/** key → 任务（含已在手上、尚未出结果的）。一条 key 只允许存在一份。 */
+const pending = new Map();
+let active = 0;
+/** 还在等结果的首屏任务数 —— 它决定并发档，归零就退回 CONCURRENCY。 */
+let boost = 0;
+/** 永久失败的作品 id：第二次失败之后不再自动入队（坏文件不许反复占队列）。 */
+const failedIds = new Set();
+
+class ElementPool {
+  constructor(size, create, reset) {
+    this.idle = [];
+    this.made = 0;
+    this.size = size;
+    this.create = create;
+    this.reset = reset;
+  }
+
+  /** 池子空着且不满员时才造新的；满了返回 null，由调用方把任务塞回队列。 */
+  acquire() {
+    if (this.idle.length) return this.idle.pop();
+    if (this.made >= this.size) return null;
+    this.made += 1;
+    return this.create();
+  }
+
+  release(el) {
+    this.reset(el);
+    this.idle.push(el);
+  }
+}
+
+/**
+ * 池位元素的宿主：**离屏但仍在文档里**。
+ *
+ * 为什么不能游离：`drawImage(游离的 <video>)` 在 `loadeddata` 那一刻拿不到帧，
+ * 画出来是一整块黑（实测：一墙 27 格全黑，而改前挂在 DOM 里的 `<video>` 显示的是
+ * 正常画面）。补一次 seek 能"解出来"，但那是每次 1.2 个核的固定开销（实测下滚
+ * 1.63 → 4.27 核），拿它来绕开一个挂载问题不值。
+ *
+ * 不能用 `display:none` / `visibility:hidden`：那样合成器同样不出帧。离屏定位 +
+ * 1px 裁剪是这条路唯一被验证过的写法。
+ */
+let poolHost = null;
+function host() {
+  if (poolHost && poolHost.isConnected) return poolHost;
+  poolHost = document.createElement("div");
+  poolHost.setAttribute("aria-hidden", "true");
+  poolHost.style.cssText =
+    "position:fixed;left:-9999px;top:0;width:1px;height:1px;overflow:hidden;pointer-events:none";
+  document.body.appendChild(poolHost);
+  return poolHost;
+}
+
+/** 归还时把 src 摘掉并 `load()`：否则那台解码器还攥着上一部片子。 */
+const videoPool = new ElementPool(BOOST_CONCURRENCY,
+  () => {
+    const v = document.createElement("video");
+    v.muted = true;
+    v.preload = "metadata";
+    v.playsInline = true;
+    host().appendChild(v);
+    return v;
+  },
+  (v) => {
+    v.pause();
+    v.removeAttribute("src");
+    v.load();
+  });
+
+const imgPool = new ElementPool(BOOST_CONCURRENCY,
+  () => {
+    const img = new Image();
+    host().appendChild(img);
+    return img;
+  },
+  (img) => { img.removeAttribute("src"); });
+
+/** 等一个事件；同时监听 error，并带超时。先挂监听再动手，否则会漏掉即刻到来的那一次。 */
+function waitFor(el, event, ms) {
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      el.removeEventListener(event, onEvent);
+      el.removeEventListener("error", onError);
+      clearTimeout(timer);
+    };
+    const onEvent = () => { cleanup(); resolve(); };
+    const onError = () => { cleanup(); reject(new Error(`${event} 之前先报了 error`)); };
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error(`${event} 超时 ${ms}ms`));
+    }, ms);
+    el.addEventListener(event, onEvent);
+    el.addEventListener("error", onError);
+  });
+}
+
+/** cover 裁剪框：等比放大到铺满 w×h，取中间那块源区域（竖幅不许被拉成 16:10）。 */
+function coverCrop(sw, sh, tw, th) {
+  if (!sw || !sh) return { sx: 0, sy: 0, sw: tw, sh: th };
+  const scale = Math.max(tw / sw, th / sh);
+  const cw = Math.max(1, Math.min(sw, Math.round(tw / scale)));
+  const ch = Math.max(1, Math.min(sh, Math.round(th / scale)));
+  return { sx: Math.round((sw - cw) / 2), sy: Math.round((sh - ch) / 2), sw: cw, sh: ch };
+}
+
+/**
+ * 取帧 → 小位图，走"一块临时 canvas"而不是 `createImageBitmap(el, …, {resizeWidth})`。
+ *
+ * 这不是口味问题，是实测出来的：库里的作品是 2160×3840，`createImageBitmap` 的
+ * resize 档会在**主线程**上把整帧按过滤核缩小九倍，`TaskDuration` 反而比改造前
+ * 还高（下滚 2512 → 3781ms）。换成 `drawImage(source, 裁剪框 → 小 canvas)`，
+ * 缩放交给合成路径去做，再从这块小 canvas 拷一张 1:1 的位图 —— 拷贝不缩放，
+ * 才是这条路上唯一必须发生在主线程上的活。
+ *
+ * 每个池位配一块自己的 scratch：并发 4~6 条任务同时在跑，共用一块会互相覆盖。
+ */
+async function blit(source, sw, sh, w, h) {
+  const scratch = source.__scratch || (source.__scratch = document.createElement("canvas"));
+  const box = coverCrop(sw, sh, w, h);
+  scratch.width = w;
+  scratch.height = h;
+  const ctx = scratch.getContext("2d");
+  ctx.clearRect(0, 0, w, h);
+  ctx.drawImage(source, box.sx, box.sy, box.sw, box.sh, 0, 0, w, h);
+  return createImageBitmap(scratch);
+}
+
+/** 池子被占满时的回退信号：这条任务要重新排队，但不算失败。 */
+const BUSY = { busy: true };
+
+/**
+ * 等**真正呈现出来的**那一帧。
+ *
+ * `loadeddata` 只说"有数据了"，此刻 `drawImage(video)` 抓到的是黑块（实测一整墙
+ * 27 格全黑）。`requestVideoFrameCallback` 才是"这一帧已经交到当前画面上了"。
+ * 兜一个 250ms 的超时：暂停中的元素只呈现一帧，回调可能永远不来，那时宁可抓
+ * 一张可能黑的图，也不要把这条任务白占一个池位。
+ */
+function nextFrame(v, ms = 250) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(finish, ms);
+    if (typeof v.requestVideoFrameCallback === "function") {
+      v.requestVideoFrameCallback(finish);
+    } else {
+      finish();
+    }
+  });
+}
+
+/** 三个取消检查点之外的共同收尾：把元素干净地还回池子。 */
+async function fromVideo(src, w, h, token) {
+  const v = videoPool.acquire();
+  if (!v) return BUSY;
+  try {
+    v.src = src;
+    await waitFor(v, "loadeddata", T_METADATA);
+    if (token.cancelled) return null;
+    await nextFrame(v);
+    if (token.cancelled) return null;
+
+    return await blit(v, v.videoWidth, v.videoHeight, w, h);
+  } finally {
+    videoPool.release(v);
+  }
+}
+
+async function fromImage(src, w, h, token) {
+  const img = imgPool.acquire();
+  if (!img) return BUSY;
+  try {
+    img.src = src;
+    await waitFor(img, "load", T_METADATA);
+    if (token.cancelled) return null;
+    return await blit(img, img.naturalWidth, img.naturalHeight, w, h);
+  } finally {
+    imgPool.release(img);
+  }
+}
+
+/** 整条任务的总闸：分段超时都兜不住"某个环节根本不回调"。 */
+function withDeadline(task) {
+  const work = task.kind === "video"
+    ? fromVideo(task.src, task.w, task.h, task.token)
+    : fromImage(task.src, task.w, task.h, task.token);
+  let fired = false;
+  // 超时之后那条活还是会跑完（元素在它的 finally 里归还，池子因此能自愈）。
+  // 它要是真做出了一张图，这里当场关掉 —— 已经没人等它了，留着就是白占。
+  const guarded = work.then((out) => {
+    if (fired && out && typeof out.close === "function") out.close();
+    return out;
+  });
+  return Promise.race([
+    guarded,
+    new Promise((resolve, reject) => {
+      setTimeout(() => {
+        fired = true;
+        reject(new Error(`单任务超过 ${T_TASK}ms`));
+      }, T_TASK);
+    }),
+  ]);
+}
+
+function insertSorted(task) {
+  let i = queue.length;
+  while (i > 0 && queue[i - 1].priority > task.priority) i -= 1;
+  queue.splice(i, 0, task);
+}
+
+function limit() {
+  return boost > 0 ? BOOST_CONCURRENCY : CONCURRENCY;
+}
+
+async function execute(task) {
+  // 最多一次重试（V2 第三十四、三十五条）：坏文件试两遍就定性，不再自动入队
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (task.token.cancelled) {
+      task.onDone(null);
+      return;
+    }
+    try {
+      const bitmap = await withDeadline(task);
+      if (bitmap === BUSY) {
+        // 没做出图、也没失败：等元素归还再排一次，别记它的账
+        task.busy = true;
+        return;
+      }
+      if (!bitmap) {
+        // 走到这儿只有两种可能：被取消、或这个文件此前已定性失败。都不算新的一次失败
+        task.onDone(null);
+        return;
+      }
+      if (task.token.cancelled) {
+        bitmap.close();
+        task.onDone(null);
+        return;
+      }
+      task.onDone(bitmap);
+      return;
+    } catch (error) {
+      if (attempt === 1) {
+        failedIds.add(task.id);
+        task.onDone(null);
+        return;
+      }
+    }
+  }
+}
+
+function settle(task) {
+  active -= 1;
+  task.running = false;
+  if (task.first) boost -= 1;
+  pump();
+}
+
+/**
+ * 池子满了（只可能在一批任务全部超时不回来的时候发生）：塞回队列，
+ * 但**延迟再泵**。就地重试会变成热循环 —— 队列里全是抢不到池位的任务，
+ * 每轮 pump 都空转一次。等一个"应该有元素归还了"的时间再试。
+ */
+function requeue(task) {
+  active -= 1;
+  task.running = false;
+  insertSorted(task);
+  setTimeout(pump, 250);
+}
+
+function pump() {
+  while (active < limit() && queue.length) {
+    const task = queue.shift();
+    if (pending.get(task.key) !== task) continue;   // 排队期间被取消或换掉了
+    task.running = true;
+    active += 1;
+    // 收尾只走这一条：`onDone` 里是画布操作，它抛了也不能把这一个池位算漏 ——
+    // active 少减一次，队列就会在一次异常之后永久地缩掉一格。
+    const finish = () => {
+      if (task.busy) {
+        requeue(task);   // 池位没拿到：`pending` 要留着，否则下面 pump 认不出它
+        return;
+      }
+      if (pending.get(task.key) === task) pending.delete(task.key);
+      settle(task);
+    };
+    execute(task).catch(() => {
+      failedIds.add(task.id);
+    }).then(finish, finish);
+  }
+}
+
+/**
+ * 要一张封面。`priority` 越小越先做（离视口中心的距离就是这个数）。
+ *
+ * 同一个 key 只留一条：滚动会反复路过同一批格子，不拦的话一次路过就排一次队。
+ * 已经在队里但这次离视口更近了，就改它的优先级并重排 —— 已经在手上的不动，
+ * 让它做完（半路掐掉一条 seek 中的任务省不下什么，反而多解一次）。
+ */
+export function schedule(task) {
+  if (failedIds.has(task.id)) {
+    task.onDone(null);
+    return;
+  }
+  const existing = pending.get(task.key);
+  if (existing) {
+    if (!existing.running && task.priority < existing.priority) {
+      const at = queue.indexOf(existing);
+      if (at >= 0) queue.splice(at, 1);
+      existing.priority = task.priority;
+      insertSorted(existing);
+    }
+    return;
+  }
+  const queued = {
+    ...task,
+    token: { cancelled: false },
+    running: false,
+    first: Boolean(task.first),
+  };
+  pending.set(task.key, queued);
+  if (queued.first) boost += 1;
+  insertSorted(queued);
+  pump();
+}
+
+/**
+ * 撤一条。排队中的直接摘掉；已经在手上的只立令牌，由它自己在
+ * metadata / 呈现 / 出图 三个检查点上发现"这格早就不需要了"然后立刻归还。
+ */
+export function cancel(key) {
+  const task = pending.get(key);
+  if (!task) return;
+  if (!task.running) {
+    const at = queue.indexOf(task);
+    if (at >= 0) queue.splice(at, 1);
+    pending.delete(key);
+    if (task.first) boost -= 1;
+    return;
+  }
+  task.token.cancelled = true;
+}
+
+/** 队列整份作废（resize / 换档 / 切筛选）：先立令牌，再清空排队的那些。 */
+export function cancelAll() {
+  for (const task of [...pending.values()]) cancel(task.key);
+  queue.length = 0;
+}
+
+/** 换数据集后清掉失败档案，否则老 id 的失败会跟着一路走过去。 */
+export function forgetFailures() {
+  failedIds.clear();
+}
+
+/** 给探针读的四个数：排队、在手、首屏档、已定性失败的条数。 */
+export function queueStats() {
+  return {
+    queued: queue.length,
+    active,
+    boost,
+    failed: failedIds.size,
+    limit: limit(),
+  };
+}
