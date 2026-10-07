@@ -156,8 +156,16 @@ r2 把 M1 的**范围收窄**：只验"Python 内核能不能脱离 `.venv` 冻�
 .venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --noconsole `
   --name douyin-kernel --distpath dist\kernel --workpath build\kernel `
   --specpath packaging --paths . `
-  --collect-all playwright --collect-all greenlet --collect-all rich app\server.py
+  --collect-all playwright --collect-all greenlet --collect-all rich `
+  --exclude-module PIL app\server.py
 ```
+
+> `--exclude-module PIL` 是 **2026-10-07** 加的，不是当初那条命令的一部分：那天起
+> `.venv` 里多出了 Pillow（`pip show pillow` 的 Required-by 为空，没人依赖它），
+> `rich → pygments.formatters.img` 里那句可选导入 `try: from PIL import Image` 就顺着解析得到，
+> PyInstaller 再挂上 PIL 自己的钩子，把整套 `*ImagePlugin` 收进包 ——
+> 实测 `_internal\PIL` **13.4MB**，冻结内核 131MB → 145MB（详见笔记 N53）。
+> 内核这条链运行时一个像素都不处理，排掉之后 `GET /api/health` 照旧 200。
 
 验收（逐项打勾，全部要在冻结 exe 上跑）：
 
@@ -371,6 +379,27 @@ r2 之后，**"冻结内核能不能接管 Electron 的 Chromium"是整条方案
 一键脚本 `BUILD_EXIT=0`，两产物 130.6MB / 182.8MB、zip 仍 769 条目且不含任何 `.db`；
 `D:\tmp\m4\probe.py` **27/27 全绿**，包内 `resources/ui-dist` 的 JS 里能搜到本次新增的
 `taskbar-batch` 锚点（证明装出去的是新前端，不是存货）。
+
+**2026-10-07 复跑**（v1.0.5，D110 头像那条链 + D111 等待验证那条状态之后）：
+
+- **本机第一次撞上 github 直连不通**：第一遍跑到第 5 步 `read ECONNRESET` 停住。缺的是
+  `electron-builder\Cache` 里没有的 `winCodeSign` —— electron 本体与 `nsis` 都有缓存，
+  **缺哪样才取哪样**，所以同一台机器会时通时不通。本机代理没开（7897 未监听、注册表
+  `ProxyEnable=0`），改走 npmmirror 的两个镜像变量就通（口径已写进运行手册 §2）。
+- 第二遍带 `-SkipKernel`（内核第一遍已经重打过）：`BUILD_EXIT=0`，两产物 **134.9 / 189.8MB**
+  —— 比 1.0.4 重 4.5 / 7.2MB，按目录做差查出来是 Pillow 进了包（笔记 **N53**）。
+- 补上 `--exclude-module PIL` 后**全量重打**：PyInstaller 36s，`BUILD_EXIT=0`，
+  两产物回到 **Setup 130.5MB / portable.zip 182.7MB**（zip 767 条目，顶层同时有
+  `DouyinVideo.exe` 与 `PORTABLE`），`_internal` 里不再有 `PIL/`，内核目录 `du -sm` = **131**
+  （与 1.0.4 齐平）。
+- **冻结态复验**（不是源码态）：直接起包内 `resources\kernel\douyin-kernel.exe --port 0`
+  → `READY http://127.0.0.1:11274`，`GET /api/health` 回 `version: 1.0.5` 且带本次新增的
+  `account: {nickname, avatar_url}` —— 说明 D110/D111 那笔代码真在包里，而排掉 PIL 没伤到运行时；
+  包内 `resources/ui-dist` 的 bundle 里搜得到 `/api/account/refresh`、`no-referrer`、
+  `waiting_captcha` 和 dock 那句「需要完成一次人机验证」。
+- 凭据红线照旧：整个载荷与 zip 里没有任何 `.db`；portable 的 `data\`（含用户那份
+  `config\config.db`）在第 1b 步挪走、压完 zip 放回，第一遍失败也照样放回了（`finally` 那段）。
+- **仍未做**：干净 VM 的双产物复测还是 §8 那份清单，本机不敢拿 `%APPDATA%\DouyinVideo` 试装。
 
 ### M5 — 发布与自动更新 ✅ 发布接线已落地，实发与干净 VM 复测待执行（2026-10-05）
 
