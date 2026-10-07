@@ -101,6 +101,10 @@ if ($SkipKernel) {
 } else {
     Step "3/6 冻结 Python 内核（PyInstaller onedir）"
     # 参数与设计稿 §5 M1 逐字一致；--noconsole 已实测不破坏 READY 行管道
+    # --exclude-module PIL 是**这行不能删**：rich → pygments.formatters.img 里那句
+    # `try: from PIL import Image` 是可选导入，.venv 一旦装了 Pillow（2026-10-07 起装了），
+    # PyInstaller 就顺着它加 PIL 的钩子，把整套 *ImagePlugin 收进包 —— 实测 _internal\PIL
+    # 13.4MB（冻结内核 131MB → 145MB）。内核这条链运行时不处理像素，排掉零影响。
     & $Python -m PyInstaller --noconfirm --clean --noconsole `
         --name douyin-kernel `
         --distpath (Join-Path $Root "dist\kernel") `
@@ -108,6 +112,7 @@ if ($SkipKernel) {
         --specpath (Join-Path $Root "packaging") `
         --paths . `
         --collect-all playwright --collect-all greenlet --collect-all rich `
+        --exclude-module PIL `
         app\server.py
     if ($LASTEXITCODE -ne 0) { throw "PyInstaller 失败" }
 }
