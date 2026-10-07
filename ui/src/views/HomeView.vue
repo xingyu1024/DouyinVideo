@@ -143,8 +143,12 @@ onBeforeUnmount(() => clearTimeout(timer));
     <!-- margin:auto 而不是 justify-content:center —— 前者在内容比容器高时
          不会把上半截顶到滚动区外面去，窗口压到很矮也切不到输入框。 -->
     <section class="launcher" data-test="home-command">
-      <div class="cmd-row">
-        <GlowingInput class="cmd-input">
+      <!-- 融合式命令条：GlowingInput 是整条栏的外壳，内层那口内凹井就是「命令槽」。
+           输入框铺在井里、红主按钮内嵌在右端——三者同高同圆角，不再像三个控件并排。
+           追光（focus-within 才亮）与扫光都保留，只是从「各亮各的」收进同一条栏。 -->
+      <GlowingInput class="cmd-bar">
+        <div class="bar">
+          <AppIcon name="link" :size="16" class="bar-icon" />
           <n-input
             v-model:value="url"
             :bordered="false"
@@ -152,59 +156,74 @@ onBeforeUnmount(() => clearTimeout(timer));
             clearable
             placeholder="粘贴作品或主播主页链接，也可以直接粘整段分享文案"
             data-test="home-url"
+            class="bar-input"
             @input="onInput"
             @keyup.enter="start"
+          />
+          <ShimmerButton
+            class="bar-go"
+            border-radius="var(--r-md)"
+            data-test="home-start"
+            :disabled="!canStart"
+            :loading="busy"
+            @click="start"
           >
-            <template #prefix>
-              <AppIcon name="link" :size="16" />
-            </template>
-          </n-input>
-        </GlowingInput>
-        <ShimmerButton data-test="home-start" :disabled="!canStart" :loading="busy" @click="start">
-          {{ actionText }}
-        </ShimmerButton>
+            {{ actionText }}
+          </ShimmerButton>
+        </div>
+      </GlowingInput>
+
+      <!-- 命令栏下方：左边是识别/失败反馈，右边是「只加入清单」动作，同一行各司其职。
+           「只加入清单」从主按钮位降级为文字按钮，不再和「下载整页」抢同一排。 -->
+      <div
+        v-if="failure || info?.ok || info?.empty === false || canRegister"
+        class="under-row"
+      >
+        <!-- 失败：一条窄条 + 一个就近动作，不用满屏红字 -->
+        <div v-if="failure" class="echo is-failure" data-test="home-failure">
+          <AppIcon name="warning" :size="14" />
+          <span class="clip flex-1">{{ failure.text }}</span>
+          <n-button v-if="failure.actionLabel" quaternary size="tiny" @click="act">
+            {{ failure.actionLabel }}
+          </n-button>
+          <n-button quaternary size="tiny" @click="failure = null">
+            <template #icon><AppIcon name="close" :size="12" /></template>
+          </n-button>
+        </div>
+
+        <!-- 识别结果：只在粘贴后出现，告诉你这一按会下什么 -->
+        <div
+          v-else-if="info?.ok || info?.empty === false"
+          class="echo"
+          data-test="home-recognized"
+          :data-kind="info?.kind || ''"
+        >
+          <template v-if="info?.ok">
+            <AppIcon
+              :name="info.kind === 'video' ? 'play' : info.kind === 'collection' ? 'album' : 'home'"
+              :size="13"
+            />
+            <span>已识别：{{ info.label }}</span>
+            <span class="clip t-dim" :title="info.url">{{ info.url }}</span>
+          </template>
+          <template v-else>
+            <AppIcon name="warning" :size="13" />
+            <span>没识别出抖音链接</span>
+          </template>
+        </div>
+
+        <div v-else class="echo" aria-hidden="true" />
+
         <n-button
           v-if="canRegister"
-          size="large"
+          class="reg-btn"
+          size="small"
           quaternary
           data-test="home-register"
           @click="registerOnly"
         >
           只加入清单
         </n-button>
-      </div>
-
-      <!-- 失败：一条窄条 + 一个就近动作，不用满屏红字 -->
-      <div v-if="failure" class="echo is-failure" data-test="home-failure">
-        <AppIcon name="warning" :size="14" />
-        <span class="clip flex-1">{{ failure.text }}</span>
-        <n-button v-if="failure.actionLabel" quaternary size="tiny" @click="act">
-          {{ failure.actionLabel }}
-        </n-button>
-        <n-button quaternary size="tiny" @click="failure = null">
-          <template #icon><AppIcon name="close" :size="12" /></template>
-        </n-button>
-      </div>
-
-      <!-- 识别结果：只在粘贴后出现，告诉你这一按会下什么 -->
-      <div
-        v-else-if="info?.ok || info?.empty === false"
-        class="echo"
-        data-test="home-recognized"
-        :data-kind="info?.kind || ''"
-      >
-        <template v-if="info?.ok">
-          <AppIcon
-            :name="info.kind === 'video' ? 'play' : info.kind === 'collection' ? 'album' : 'home'"
-            :size="13"
-          />
-          <span>已识别：{{ info.label }}</span>
-          <span class="clip t-dim" :title="info.url">{{ info.url }}</span>
-        </template>
-        <template v-else>
-          <AppIcon name="warning" :size="13" />
-          <span>没识别出抖音链接</span>
-        </template>
       </div>
     </section>
   </div>
@@ -223,53 +242,88 @@ onBeforeUnmount(() => clearTimeout(timer));
   overflow-y: auto;
 }
 /* 上下都 auto = 垂直水平同时居中；内容比窗口高时它退化成"从顶部开始排"，
-   不会像 justify-content:center 那样把第一行顶到滚动区上面。 */
+   不会像 justify-content:center 那样把第一行顶到滚动区上面。
+   融合式命令条把层级反过来讲：发射台本身是「抬起面板」（bg-surface + 顶部内高光），
+   命令栏才是「内凹井」——井嵌在面板里，比原来"井里再套一口浅井"读得清。 */
 .launcher {
   width: 100%;
   max-width: 680px;
   margin: auto;
-  padding: var(--sp-md);
-  border: 1px solid var(--line);
-  border-radius: var(--r-lg);
-  background: var(--bg-well);
-  /* 输入区是「井」那一档：井口内阴影让它读成嵌进面板，而不是浮在面板上
-     （材质四档见 docs/DESIGN.md §2）*/
-  box-shadow: inset 0 2px 6px var(--well-depth);
+  padding: var(--sp-lg);
   display: flex;
   flex-direction: column;
   gap: var(--sp-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  box-shadow: inset 0 1px 0 var(--edge-top);
 }
-.cmd-row {
+/* 命令栏独占一行、宽度铺满（column flex 默认 stretch），所以这里**不能**给
+   flex: 1 1 <basis>——那是纵向主轴，basis 会变成高度把栏拉成 320px 高。
+   :deep 把 GlowingInput 的内层从 --input-bg 改判成井色 + 井口内阴影，
+   于是红按钮内嵌在井里，靠材质落差而不是靠发光讲层级。 */
+.cmd-bar {
+  flex: none;
+  min-width: 0;
+}
+.cmd-bar :deep(.glowing-inner) {
+  background: var(--bg-well);
+  box-shadow: inset 0 2px 6px var(--well-depth);
+}
+.bar {
   display: flex;
   align-items: center;
   gap: var(--sp-sm);
-  flex-wrap: wrap;
+  height: 48px;
+  padding: 0 5px 0 var(--sp-md);
 }
-/*
-  输入框吃满剩余宽度，主按钮跟在同一行。不能靠默认值：Naive 的 n-input 是
-  width:100%，在 flex-wrap 容器里换行按各元素的假设宽度算，它一个人就等于
-  整行，按钮必然被挤到第二行左对齐（2026-10-04 的 docs/images/ui-home.png）。
-  按 240px 起算再伸缩：够宽就同排，窄到放不下时仍旧换行。
-*/
-.cmd-input {
-  flex: 1 1 240px;
+.bar-icon {
+  flex: none;
+  color: var(--text-3);
+}
+.bar-input {
+  flex: 1;
   min-width: 0;
-  border-radius: var(--r-lg);
 }
-.cmd-input :deep(.n-input) {
+.bar-input :deep(.n-input) {
   background: transparent;
+}
+/* 内嵌主按钮从令牌的 28px 抬到 38px，跟 large 输入框同基线；
+   上下各留 5px 缝到井口，就是"嵌进去"而不是"贴在旁边"。 */
+.cmd-bar :deep(.shimmer-btn) {
+  height: 38px;
+}
+/* 命令栏下方那一行：左侧识别/失败反馈吃满剩余宽度，右侧「只加入清单」贴右。 */
+.under-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-sm);
+  min-height: 20px;
 }
 .echo {
   display: flex;
   align-items: center;
   gap: var(--sp-sm);
-  min-height: 20px;
-  padding: 0 var(--sp-xs);
+  flex: 1;
+  min-width: 0;
   font-size: var(--fs-aux);
   line-height: var(--lh-aux);
   color: var(--text-2);
 }
 .is-failure {
   color: var(--err);
+}
+/* 识别行：标签「已识别：X」不许换行，长 URL 那一截吃掉剩余宽度并省略号截断。
+   否则右侧「只加入清单」一挤，标签就被压成两行。 */
+.echo > span:not(.clip) {
+  flex: none;
+  white-space: nowrap;
+}
+.echo > .clip {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.reg-btn {
+  flex: none;
 }
 </style>
