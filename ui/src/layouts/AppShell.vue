@@ -9,8 +9,9 @@
  * 这一版把外壳当"机器"重排了三件事：
  *   侧栏  186px 带字 → 64px 图标轨。标签只在悬停时从右侧浮出（纯 CSS，
  *         不包 tooltip），计数干脆不放在这里 —— 侧栏管"去哪"，数字归页面标题。
- *   标题栏 只留品牌、状态灯、两个功能图标、窗口控制。cookie 条数并进账号的
- *         tooltip，接管状态改成浏览器按钮自己的亮法：遥测回到它描述的那个东西身上。
+ *   标题栏 只留品牌、状态灯、两个功能图标、窗口控制。接管状态改成浏览器按钮自己的
+ *         亮法：遥测回到它描述的那个东西身上。cookie 条数这类读数不在界面上常驻
+ *         （要看去设置页），侧栏那枚账号位只剩头像 + 登录点。
  *   任务条 从标题栏下面移到窗口下沿（走带条），出现/消失不再推动内容区。
  *
  * 内嵌浏览器（Electron 原生层）**不常驻**：折叠时被挪到窗口左上角 1×1 像素处，
@@ -28,7 +29,7 @@ import TaskDetailDrawer from "../components/TaskDetailDrawer.vue";
 import UpdateDialog from "../components/UpdateDialog.vue";
 import AppBackground from "../components/AppBackground.vue";
 import CardSpotlight from "../components/inspira/CardSpotlight.vue";
-import { answerAsk, browser, dialogOpen, dialogStyle, downloading, hasDesktop, hasNews, loggedIn, openBrowser, popOverlay, pushOverlay, ready, session, task, taskbarHidden, taskbarTall, update } from "../api";
+import { answerAsk, browser, dialogOpen, dialogStyle, downloading, hasDesktop, hasNews, loggedIn, openBrowser, popOverlay, post, pushOverlay, ready, session, task, taskbarHidden, taskbarTall, update } from "../api";
 import { parkBrowserView } from "../utils/browser-view";
 import { avatarChar as pickAvatarChar } from "../utils/format";
 
@@ -119,23 +120,41 @@ const detailOpen = ref(false);
 
 /* —— 图标轨底部的账号位 ——
    登录态与主页的「去登录」同一个口径，都以内核的 logged_in 为准（看有没有
-   sessionid 之类的凭据，而不是 cookie 条数）。昵称、cookie 条数、配置库版本
-   全部收进 tooltip：图标轨上没有文字的位置，而这三样都是"点开才要看"的。 */
+   sessionid 之类的凭据，而不是 cookie 条数）。
+
+   这一版把 tooltip 整个撤了：那串"已登录 · 62 条 Cookie · 配置库 v4 · 打开内嵌
+   浏览器"横着伸进内容区两三百像素，读起来像公告栏，而且后两项本来就不是账号的事
+   （配置库版本设置页「数据与诊断」已经报了）。悬停改成照导航那几枚的标签浮出
+   「账号」两个字 —— 图标轨上没有放文字的位置，但"这枚能点"总得说一句。
+   cookie 条数这类读数不再常驻：要看去设置页，那里是它们该待的地方。 */
 const accountName = computed(() => session.health.account?.nickname || "");
-const cookieCount = computed(() => session.health.cookies || 0);
+const accountAvatar = computed(() => session.health.account?.avatar_url || "");
 
-const accountTip = computed(() =>
-  [
-    loggedIn.value
-      ? `已登录${accountName.value ? " · " + accountName.value : ""}`
-      : "未登录，点此扫码登录",
-    `已保存 ${cookieCount.value} 条 Cookie`,
-    `配置库 v${session.system.schema || "—"}`,
-  ].join(" · ")
-);
+/** 头像直链是抖音 CDN 的**签名地址**（带 x-expires，实测约 47 小时就失效）：
+    坏了先安静退回字母章，同时带 force 再向内核要一次 —— 一张新的直链。
+    每个直链只追要一次（直链换新后计数复位），追要也没用就一直停在字母章。 */
+const avatarBroken = ref(false);
+let avatarRefetched = false;
+watch(accountAvatar, () => {
+  avatarBroken.value = false;
+  avatarRefetched = false;
+});
 
-/** 头像占位：取昵称首个字符，与主页清单共用 utils/format.avatarChar；没昵称时用「抖」。 */
+function onAvatarError() {
+  avatarBroken.value = true;
+  if (avatarRefetched) return;
+  avatarRefetched = true;
+  post("/api/account/refresh", { force: true }).catch(() => {});
+}
+
+/** 字母章：取昵称首个字符，与主页清单共用 utils/format.avatarChar；没昵称时用「抖」。 */
 const avatarChar = computed(() => pickAvatarChar(accountName.value, "抖"));
+
+/** 没有 tooltip 不等于没有名字：读屏与键盘焦点要靠 aria-label 知道这枚是什么。 */
+const accountLabel = computed(() =>
+  loggedIn.value
+    ? `账号${accountName.value ? " · " + accountName.value : ""} · 打开内嵌浏览器`
+    : "账号 · 未登录，点此扫码登录");
 
 function openAccount() {
   openBrowser(loggedIn.value ? "manual" : "login");
@@ -329,18 +348,25 @@ onMounted(() => {
             {{ updateTip }}
           </n-tooltip>
 
-          <n-tooltip trigger="hover" placement="right">
-            <template #trigger>
-              <button
-                class="rail-btn account" :class="{ on: loggedIn }"
-                data-test="account-card" @click="openAccount"
-              >
-                <span class="account-avatar">{{ avatarChar }}</span>
-                <span class="account-state" :class="{ on: loggedIn }" />
-              </button>
-            </template>
-            {{ accountTip }} · 打开内嵌浏览器
-          </n-tooltip>
+          <!-- 账号位：真头像 + 右下角一枚登录小点，悬停浮出「账号」（与导航那几枚
+               同一套标签）。画面来自抖音 CDN，这是全站唯一一处站外取图 —— 用户
+               2026-10-07 明确"头像可以站外取图"；媒体墙那条禁令照旧。
+               `referrerpolicy="no-referrer"`：不把本机源（http://127.0.0.1:端口）递给
+               第三方。注意这**不是**为了绕防盗链 —— 实测这张签名直链带不带 Referer
+               都是 200，Referer 那套规则管的是作品 CDN，不是头像。 -->
+          <button
+            class="rail-btn account" :class="{ on: loggedIn }"
+            data-test="account-card" :aria-label="accountLabel" @click="openAccount"
+          >
+            <img
+              v-if="accountAvatar && !avatarBroken"
+              class="account-photo" :src="accountAvatar"
+              referrerpolicy="no-referrer" alt="" @error="onAvatarError"
+            >
+            <span v-else class="account-avatar">{{ avatarChar }}</span>
+            <span class="account-state" :class="{ on: loggedIn }" />
+            <span class="nav-label" aria-hidden="true">账号</span>
+          </button>
         </div>
       </nav>
 
@@ -590,7 +616,10 @@ onMounted(() => {
   transition: opacity var(--mo-fast) var(--ease), transform var(--mo-fast) var(--ease);
 }
 .nav-item:hover .nav-label,
-.nav-item:focus-visible .nav-label {
+.nav-item:focus-visible .nav-label,
+/* 轨底那枚账号位共用这套标签：它和导航项一样是"图标轨上没有文字"的位置。 */
+.rail-btn:hover .nav-label,
+.rail-btn:focus-visible .nav-label {
   opacity: 1;
   transform: translate(0, -50%);
 }
@@ -651,8 +680,9 @@ onMounted(() => {
   50% { opacity: 0.35; }
 }
 
-/* 账号位：图标轨上只剩这枚头像。登录态用头像着色 + 右下角一枚小点表达，
-   昵称 / cookie 条数 / 配置库版本全在 tooltip 里——它们是排查时才看的东西。 */
+/* 账号位：图标轨上只剩这枚头像。登录态用头像着色 + 右下角一枚小点表达。
+   有真头像画真头像（.account-photo），没有就退成昵称首字这一枚 —— 两者同一
+   尺寸同一圆心，切换时轨上不会跳一下。 */
 .account-avatar {
   display: grid;
   place-items: center;
@@ -665,9 +695,21 @@ onMounted(() => {
   font-weight: var(--fw-medium);
   line-height: 1;
 }
+.account-photo {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: var(--bg-hover);
+  object-fit: cover;
+}
 .account.on .account-avatar {
   background: var(--brand-soft);
   color: var(--brand-text);
+}
+/* 真头像没有底色可着色，登录态改由这一圈边界说（与小点同进同退） */
+.account.on .account-photo {
+  border-color: var(--brand);
 }
 .account-state {
   position: absolute;

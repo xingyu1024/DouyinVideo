@@ -5,10 +5,10 @@
  * 退回默认端口，方便单独调样式（此时没有内嵌浏览器与窗口按钮）。
  */
 
-import { reactive } from "vue";
+import { reactive, watch } from "vue";
 import { applyTokens } from "../theme/apply";
 import { initMotion } from "../theme/motion";
-import { conn, get } from "./http";
+import { conn, get, post } from "./http";
 import { notify } from "./ui";
 import {
   data,
@@ -37,6 +37,26 @@ export const session = reactive({
 // task.js 需要读写连接状态，但两个 store 不能互相 import（会成环），
 // 所以在模块初始化时把引用交过去。
 bindSession(session);
+
+/**
+ * 「已登录但没有账号头像」时向内核要一次账号信息。
+ *
+ * 为什么由界面发起：内核那边只在被问的时候才去敲抖音（`/api/account/refresh`）。
+ * 埋在 health 里最省事，但那是每 3 秒一次的轮询，等于没人让它联网它自己联网。
+ * 一次会话只问一次（`profileAsked`）：内核读不到时会写日志而不是给图，
+ * 反复追问只会把外网请求变成骚扰；登出再登录会把这个闸门放回去。
+ */
+let profileAsked = false;
+watch(
+  () => [Boolean(session.health.logged_in), session.health.account?.avatar_url || ""],
+  ([on, avatar]) => {
+    if (!on) { profileAsked = false; return; }
+    if (profileAsked || avatar) return;
+    profileAsked = true;
+    post("/api/account/refresh").catch(() => {});
+  },
+  { immediate: true },
+);
 
 /**
  * SSE 断线重连时由 task.js 调用：重新问一次内核地址再探活。

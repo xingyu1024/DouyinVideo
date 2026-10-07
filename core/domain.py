@@ -68,6 +68,11 @@ class AuthorInfo:
 
         candidates: List[Dict[str, Any]] = []
         for path in (("user", "user"), ("user",), ("userInfo", "user"), ("userInfo",),
+                     # 本人页（/user/self）的 SSR 根是 `{app: {user: {info, isLogin, ...}}}`，
+                     # 别人的主页没有这一层。2026-10-07 拿真页面量出来的：整页 82 万字符、
+                     # RENDER_DATA 顶层只有 `app` 一个键，此前这些路径一条都不命中，
+                     # 于是"读得到页面、读不出人"——头像一直是空的。
+                     ("app", "user", "info"), ("app", "user", "user"),
                      ("aweme", "detail", "authorInfo"), ("aweme", "detail", "author")):
             node: Any = data
             for key in path:
@@ -93,8 +98,11 @@ class AuthorInfo:
         user = max(candidates, key=scored)
 
         sec_uid = _first_str(user, "sec_uid", "secUid") or (fallback_sec_uid or "")
+        # 头像在本人页给的是两个**字符串**直链（avatar300Url / avatarUrl，都是带
+        # x-expires 的签名地址），在作品接口里则是 {url_list:[...]} 那种对象，
+        # 所以两套名字都要试，且先取大图（300 优先，界面上只有 28px 也够用不糊）。
         avatar = _first_str(user, "avatar300Url", "avatarLarger", "avatarThumb",
-                            "avatar_url", "avatar_thumb")
+                            "avatarUrl", "avatar_url", "avatar_thumb")
         if isinstance(avatar, str) and avatar.startswith("//"):
             avatar = "https:" + avatar
         # 页面在没有短号时给的是字符串 "0"，当真值存进去会在界面上显示 "0"

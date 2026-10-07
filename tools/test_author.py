@@ -249,6 +249,31 @@ def scenario_front_page_fields():
     author = AuthorInfo.from_front_page(snake)
     check("蛇形 sec_uid 仍然认", author and author.sec_uid == "MS4wLjABAAAA_snake", author)
 
+    # 本人页（/user/self）是第三种长相：根只有一个 `app`，人在 app.user.info 里。
+    # 2026-10-07 拿真页面量出来的（整页 82 万字符、顶层只有 app 一个键）。
+    # 这条以前一条路径都不命中 → 返回 None → 侧栏头像永远是空的，画出来是昵称首字符。
+    self_page = {"app": {"user": {
+        "isLogin": True, "statusCode": 0,
+        "info": {
+            "secUid": "MS4wLjABAAAAself", "uid": "7500068716793824314",
+            "nickname": "🍡",
+            "avatar300Url": "https://p3-pc-sign.douyinpic.com/aweme-avatar/x"
+                            "~tplv-8yspqt5zfm-300x300.webp?x-expires=1700000000",
+            "avatarUrl": "https://p3-pc-sign.douyinpic.com/aweme/100x100/y.jpeg",
+        },
+    }}}
+    author = AuthorInfo.from_front_page(self_page)
+    check("本人页那种 app.user.info 的层能认出来（以前整页解析成 None，头像一直空）",
+          author is not None and author.nickname == "🍡", author)
+    check("头像取 300 那张（不是 100x100，也不是空）",
+          author is not None
+          and author.avatar_url.startswith("https://p3-pc-sign.douyinpic.com/aweme-avatar/"),
+          author.avatar_url if author else None)
+    check("本人页的 secUid 也拿得到（界面上「打开我的主页」要用）",
+          author is not None and author.sec_uid == "MS4wLjABAAAAself", author)
+    check("别人的主页不受影响（app.user.info 缺席时照旧走 user.user）",
+          AuthorInfo.from_front_page(camel).nickname == "一只懒羊羊")
+
     # 只有昵称、没有主键：靠地址里的那一段兜底
     lossy = {"aweme": {"detail": {"authorInfo": {"nickname": "无名氏"}}}}
     page = "https://www.douyin.com/user/MS4wLjABAAAAfromurl"

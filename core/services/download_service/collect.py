@@ -11,10 +11,37 @@ from core.downloader import BatchOutcome
 from core.errors import NoneDataError
 from core.naming import truncate_desc
 
-from ._constants import MAX_EMPTY_ROUNDS
+from ._constants import CAPTCHA_POLL, CAPTCHA_WAIT, MAX_EMPTY_ROUNDS
+from .pacing import monotonic, sleep
 
 
 class CollectMixin:
+    def _wait_for_captcha(self) -> bool:
+        """一轮取不到数据时先看是不是被人机验证挡住了；是就等人处理。
+
+        返回 True 表示"这一轮时间花在验证上"（不算空转，调用方直接回到循环顶），
+        False 表示没检测到验证、或等到超时/被取消。
+
+        `ctx.state("waiting_captcha", …)` 是这件事在界面上的**唯一出口**：
+        stores/task.js 认这个状态，会把内嵌浏览器面板推出来（`openBrowser("captcha")`），
+        所以这里只管报状态，不自己碰窗口。验证解完（探测回 False）继续采集，
+        状态由循环顶部翻回 `collecting`，那枚"等待验证"的黄点自己就灭了。
+        """
+        if not self.browser.detect_captcha():
+            return False
+        self.ctx.state("waiting_captcha", "浏览器里出现了人机验证，请手动完成")
+        deadline = monotonic() + CAPTCHA_WAIT
+        while monotonic() < deadline:
+            if self.token.is_cancelled():
+                self.ctx.log("收到停止信号，不再等待验证", "warn")
+                return True
+            sleep(CAPTCHA_POLL)
+            if not self.browser.detect_captcha():
+                self.ctx.log("验证已通过，继续采集", "success")
+                return True
+        self.ctx.log(f"等待验证超时（{int(CAPTCHA_WAIT)} 秒）仍未通过，按无数据继续", "error")
+        return False
+
     def _collect_loop(self, listen_path: str) -> None:
         """滚动采集 → 解析 → 并发下载，直到没有更多数据或被停止。"""
         empty_rounds = 0
@@ -31,9 +58,17 @@ class CollectMixin:
 
             responses = self.browser.take_responses(listen_path)
             if not responses:
+                # 一轮空转有两种可能：页面还在加载（等一等就有），和**页面上压着一次
+                # 人机验证**（等多久都没，只有人伸手过去才能解）。后者必须当场说出来：
+                # 状态一翻成 waiting_captcha，界面就会把内嵌浏览器推到人面前，
+                # 否则用户只看到"采集卡在 0 条"，根本不知道要去看什么。
+                if self._wait_for_captcha():
+                    continue
                 empty_rounds += 1
                 if empty_rounds >= MAX_EMPTY_ROUNDS:
-                    raise NoneDataError(f"连续 {empty_rounds} 次未获取到数据")
+                    raise NoneDataError(
+                        f"连续 {empty_rounds} 次未获取到数据"
+                        "（可能被风控或人机验证挡住了，看一眼内嵌浏览器里的页面）")
                 self.ctx.log(f"未获取到数据，滚动页面重试（{empty_rounds}/{MAX_EMPTY_ROUNDS}）")
                 self.browser.scroll(int(self.settings.get("scroll_wait", 5) or 5))
                 continue

@@ -82,12 +82,18 @@ class FakeBrowser(BrowserPort):
                               "sec_uid": "MS4wLjABAAAA"}}
         }
         self.payloads: List[Dict[str, Any]] = payloads or []
+        # 逐轮排演的取数脚本：一格 None 表示"这一轮接口什么都没回来"
+        # （撞见人机验证时就是这个样子），给了它才能测"空转 → 等验证 → 有数据"这条链。
+        self.script: List[Optional[Dict[str, Any]]] = []
         self.visited: List[str] = []
         self.scrolls = 0
         self.listened: List[str] = []
         self.ready = False
         self.cookie_calls = 0
         self.self_profile: Optional[Dict[str, str]] = None
+        # 人机验证的探测脚本：每次调用消费一格，用完按"没有验证"（BrowserPort 的默认）
+        self.captcha: List[bool] = []
+        self.captcha_probes = 0
 
     def ensure_ready(self) -> None:
         self.ready = True
@@ -110,12 +116,19 @@ class FakeBrowser(BrowserPort):
 
     def take_responses(self, url_contains: str) -> List[Dict[str, Any]]:
         self.listened.append(url_contains)
+        if self.script:
+            item = self.script.pop(0)
+            return [] if item is None else [item]
         if not self.payloads:
             return []
         return [self.payloads.pop(0)]
 
     def scroll(self, wait_seconds: int = 5) -> None:
         self.scrolls += 1
+
+    def detect_captcha(self) -> bool:
+        self.captcha_probes += 1
+        return self.captcha.pop(0) if self.captcha else False
 
     def home(self) -> None:
         pass
@@ -529,6 +542,56 @@ def test_no_data() -> None:
         check("抛出 NoneDataError", raised)
         # 探测 6 次、其中前 5 次各滚动一次，第 6 次判定超限后直接放弃
         check("探测 6 次、滚动 5 次后放弃", browser.scrolls == 5, f"滚动 {browser.scrolls} 次")
+        service.close()
+        service.db.close()
+
+
+def test_captcha_wait() -> None:
+    section("[9b] 采集撞见人机验证：报出状态、等人解、解完继续")
+    url = "https://www.douyin.com/user/MS4wLjABAAAA"
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+        # 第一轮空转（页面上压着验证），验证解开的下一轮数据才回来
+        browser = FakeBrowser()
+        browser.script = [None, payload([video_aweme()])]
+        browser.captcha = [True, False]
+        fetcher = FakeFetcher()
+        states: List[str] = []
+        service = make_service(tmp, browser, fetcher, states=states)
+        service.download_home(url)
+        check("撞见验证时报出 waiting_captcha（界面据此把内嵌浏览器推出来）",
+              "waiting_captcha" in states, str(states))
+        check("验证过后状态翻回 collecting，那颗黄点自己就灭了",
+              "collecting" in states[states.index("waiting_captcha") + 1:], str(states))
+        check("验证挡住的那轮不算空转，任务照旧把作品下下来",
+              len(fetcher.jobs) == 1, f"下了 {len(fetcher.jobs)} 个")
+        check("验证解开会落一句给人的话",
+              any("验证已通过" in m for m in service._logs), str(service._logs)[-200:])
+        service.close()
+        service.db.close()
+
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+        # 一直解不过去：等到超时后按老路走（记空转 → 超限报错），不把任务永远挂住
+        browser = FakeBrowser(payloads=[])
+        browser.captcha = [True] * 500
+        fetcher = FakeFetcher()
+        states = []
+        service = make_service(tmp, browser, fetcher, states=states)
+        raised = False
+        err_text = ""
+        try:
+            service.download_home(url)
+        except NoneDataError as exc:
+            raised = "验证" in str(exc) or "风控" in str(exc)
+            err_text = str(exc)
+        check("一直解不过去最终仍按无数据结束（不会永远等在验证上）", raised)
+        check("报错文案指向内嵌浏览器（用户知道去哪儿看一眼）",
+              "浏览器" in err_text, err_text[:160])
+        check("超时会落一句日志",
+              any("等待验证超时" in m for m in service._logs), str(service._logs)[-200:])
+        check("没检测到验证时一次探测都不多做（默认桩不吃预算）",
+              FakeBrowser(payloads=[]).detect_captcha() is False)
         service.close()
         service.db.close()
 
@@ -1168,6 +1231,7 @@ def main() -> int:
     test_batch_error_mark()
     test_cancel()
     test_no_data()
+    test_captcha_wait()
     test_image_album()
     test_codec_choice()
     test_collect_authors()

@@ -644,6 +644,41 @@ def guard_effects() -> None:
           and 'default: "var(--particle)"'
           in src_text("components/inspira/ParticlesBackground.vue"))
 
+    # ---- 6.1b 侧栏账号位：全站唯一一处站外取图，两条契约钉在源码上 ----
+    # 这两条都只在真机上看得见（图要么有要么是块破洞），e2e 那边没有账号头像可画，
+    # 只能钉源码。理由按 2026-10-07 的实测写：头像直链是**签名地址、约 47 小时后失效**
+    # （所以必须有 @error 的退路，还要能带 force 再要一张）；而 Referer 那条防盗链规则
+    # 管的是作品 CDN，头像带不带 Referer 都回 200 —— no-referrer 是"不把本机源递给
+    # 第三方"的隐私默认，别把它当成绕风控的开关（那样下一个人会不敢删它）。
+    check("账号头像带 no-referrer（不把本机源递给第三方 CDN）",
+          'referrerpolicy="no-referrer"' in shell and "account-photo" in shell)
+    check("直链坏了回落到字母章，并向内核追要一张新的（签名地址约 47 小时过期）",
+          "@error=" in shell and "avatarBroken" in shell and "account-avatar" in shell
+          and 'force: true' in shell)
+    check("账号位不再挂 tooltip（那串读数撤下了图标轨）",
+          "accountTip" not in shell)
+    # 站外取图只放开"账号自己那张脸"这一处；媒体墙那条禁令照旧由 e2e 的 bad 判据守。
+    hardcoded = [p.relative_to(SRC).as_posix() for p in list(SRC.rglob("*.vue"))
+                 + list(SRC.rglob("*.js"))
+                 if re.search(r'src="https?://(?!127\.0\.0\.1)', p.read_text(encoding="utf-8"))]
+    check("界面里不许写死站外图片地址（画面一律走内核或绑定变量）",
+          hardcoded == [], str(hardcoded))
+
+    # ---- 6.1c 撞见人机验证：状态要报对名字，还要把浏览器推出来 ----
+    # e2e 那侧能验的是"内嵌浏览器自己弹出来 + 原因上了屏"（见 interface.py 的
+    # waiting_captcha 两项），但**那颗胶囊的头一个词**在桩里没有真内核，会退成
+    # 「内核未连接」（connected 由 health / EventSource 决定，不是 task.state），
+    # 所以"waiting_captcha → 等待验证"这条映射只能在源码上钉。
+    # 另一半更要紧：这个状态**自己**要触发 openBrowser，否则用户看到验证页面在
+    # 等，却不知道去哪儿动手（用户 2026-10-07 点名的就是这个）。
+    task_store = src_text("stores/task.js")
+    check("waiting_captcha 有中文状态名（不是把内核的英文取值直接画给用户）",
+          'waiting_captcha: { text: "等待验证"' in shell)
+    check("内核报 waiting_captcha 时界面自己把内嵌浏览器推出来",
+          'payload.state === "waiting_captcha"' in task_store
+          and 'openBrowser(payload.state === "waiting_captcha" ? "captcha" : "login")'
+          in task_store)
+
     # ---- 6.2 组件契约：抄改 Inspira 时必须守住的三条 ----
     comps = sorted(INSPIRA_DIR.glob("*.vue"))
     check(f"inspira 目录有组件（当前 {len(comps)} 个）", bool(comps))

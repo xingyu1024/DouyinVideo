@@ -498,6 +498,44 @@ class PlaywrightBrowser(BrowserPort):
             pass
         self.page.wait_for_timeout(int(wait_seconds) * 1000)
 
+    def detect_captcha(self) -> bool:
+        """页面上是否正压着一次人机验证（滑块 / 点选 / 图形码）。
+
+        **判据刻意保守，宁可漏报也不误报**：这一条没有真机样本可量（要撞上一次
+        抖音风控才算数），所以只用三类强特征：
+          ① 盖在页面上的**大块** iframe，src 里带 captcha / verify / challenge；
+          ② id/class 里带 captcha 且**尺寸够大**（≥200×120）的元素；
+          ③ 页面正文里同时出现「验证」与「拖动 / 滑块 / 图形 / 请完成」这类动作词。
+        为什么不认 `[class*="verify"]`：抖音自己就有一堆带 verify 字样的元素
+        （官方认证、实名标），拿它当验证会把用户叫到屏幕前而根本没验证。
+        漏报的兜底是现成的：采集拿不到数据会按老路重试，最终报
+        「连续 N 次未获取到数据」，那句文案现在会指向内嵌浏览器让人去看。
+        """
+        if not self.page:
+            return False
+        try:
+            return bool(self.page.evaluate(
+                """() => {
+                    const big = (el) => {
+                        const r = el.getBoundingClientRect();
+                        return r.width >= 200 && r.height >= 120;
+                    };
+                    for (const f of document.querySelectorAll('iframe')) {
+                        const src = `${f.getAttribute('src') || ''} ${f.getAttribute('data-src') || ''}`;
+                        if (/captcha|verify|challenge/i.test(src) && big(f)) return true;
+                    }
+                    for (const el of document.querySelectorAll('[id*="captcha" i], [class*="captcha" i]')) {
+                        if (big(el)) return true;
+                    }
+                    const text = (document.body && document.body.innerText) || '';
+                    if (/验证/.test(text)
+                        && /拖动|滑块|图形|请完成|点击验证/.test(text)) return true;
+                    return false;
+                }"""
+            ))
+        except Exception:  # noqa: BLE001 - 认不出就当没有，不能因为探测本身把任务带崩
+            return False
+
     # ---------- 数据抓取 ----------
 
     def _on_response(self, response: Any) -> None:
@@ -663,22 +701,28 @@ class PlaywrightBrowser(BrowserPort):
             return 0
 
     def read_self_profile(self) -> Optional[Dict[str, str]]:
-        """读当前登录账号的昵称，只在页面停在个人页时有效。
+        """读当前登录账号的昵称与头像，只在页面停在个人页时有效。
 
         登录流程里浏览器恰好停在 /user/self，而这一页的 SSR 数据描述的就是账号本人 ——
-        直接复用主页那套解析（AuthorInfo.from_ssr），不另写一份脆弱的 DOM 选择器。
+        直接复用主页那套解析（`AuthorInfo.from_front_page`），不另写一份脆弱的 DOM 选择器。
 
         读不到就返回 None：页面不在个人页、抖音改版、没登录都会走到这里，
         调用方不该把它当错误（界面上只是"还没有昵称可显示"）。
+
+        这条方法名一度写成 `AuthorInfo.from_ssr`（不存在），于是每次调用都抛
+        `AttributeError` 并被下面那个裸 `except` 吞掉 —— 昵称从来没同步成功过，
+        而界面看上去只是"没拿到昵称"。Electron 接管模式下这条本来也不会跑
+        （内核连不到那个持久化分区），账号信息现在另有 `adapters/self_profile.py`
+        那条路，见 N49。
         """
         if not self.page:
             return None
         try:
             if "/user/self" not in (self.page.url or ""):
                 return None
-            author = AuthorInfo.from_ssr(self.front_page_data() or {})
+            author = AuthorInfo.from_front_page(self.front_page_data() or {})
         except Exception:
             return None
         if author is None or not author.nickname or author.nickname == "Unknown":
             return None
-        return {"nickname": author.nickname}
+        return {"nickname": author.nickname, "avatar_url": author.avatar_url or ""}

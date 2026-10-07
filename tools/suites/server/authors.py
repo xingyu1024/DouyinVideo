@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from urllib.parse import quote
 
@@ -466,14 +467,131 @@ def scenario_records_runs(client: Client, app: ApiApp) -> None:
     check("同步结果带 logged_in", isinstance(synced.get("logged_in"), bool),
           str(synced)[:160])
 
-    # 昵称是登录时从个人页记进 meta 的，界面侧栏的账号卡读它
+    # ---- 账号信息（昵称 + 头像）：侧栏那枚头像的数据源。
+    #      昵称早就有，头像是新加的 —— 两个都从个人页的 SSR 里读，落在 meta 上。
     db.set_meta("account_nickname", "测试昵称")
+    db.set_meta("account_avatar", "https://p3.douyinpic.com/a.jpeg")
     _, named = client.request("GET", "/api/health")
     check("health 带上了账号昵称",
           (named.get("account") or {}).get("nickname") == "测试昵称",
           str(named.get("account"))[:160])
+    check("health 带上了账号头像",
+          (named.get("account") or {}).get("avatar_url") == "https://p3.douyinpic.com/a.jpeg",
+          str(named.get("account"))[:160])
     db.set_meta("account_nickname", "")
+    db.set_meta("account_avatar", "")
     _, unnamed = client.request("GET", "/api/health")
-    check("没昵称时给空串而不是报错",
-          (unnamed.get("account") or {}).get("nickname") == "",
+    check("没昵称 / 没头像时给空串而不是报错",
+          (unnamed.get("account") or {}).get("nickname") == ""
+          and (unnamed.get("account") or {}).get("avatar_url") == "",
           str(unnamed.get("account"))[:160])
+
+    # 取数那条链：只在**已登录**时才去敲抖音，而且只由界面开口要（/api/account/refresh）。
+    # 这里不碰真网络：把适配器整个换掉，钉的是"什么时候调、拿到之后写哪儿"。
+    from types import SimpleNamespace  # noqa: PLC0415
+
+    from app.api import app as api_app_module  # noqa: PLC0415
+
+    class _FakeDb:
+        #: health() 会把它拼进读数，这里只要有个值就行
+        db_path = "fake.db"
+
+        def __init__(self, logged_in):
+            self.meta = {}
+            self.logged_in = logged_in
+
+        def has_login(self):
+            return self.logged_in
+
+        def get_cookie_header(self):
+            return "sessionid=fake" if self.logged_in else ""
+
+        def get_meta(self, key):
+            return self.meta.get(key)
+
+        def set_meta(self, key, value):
+            self.meta[key] = value
+
+        def cookie_count(self):
+            return 1 if self.logged_in else 0
+
+    original_fetch = api_app_module.fetch_self_profile
+    probe = ApiApp()
+    try:
+        api_app_module.fetch_self_profile = lambda *a, **kw: (_ for _ in ()).throw(
+            AssertionError("未登录时不该发外网请求"))
+        probe.runtime = SimpleNamespace(db=_FakeDb(logged_in=False), browser=None)
+        offline = probe.refresh_account_profile()
+        check("未登录时直接回「未登录」，一次外网请求都不发",
+              offline.get("ok") is False and offline.get("reason") == "未登录",
+              str(offline)[:160])
+
+        api_app_module.fetch_self_profile = lambda *a, **kw: {
+            "nickname": "新昵称", "avatar_url": "https://p3.douyinpic.com/b.jpeg",
+            "sec_uid": "sec-9"}
+        probe.runtime = SimpleNamespace(db=_FakeDb(logged_in=True), browser=None)
+        probe._account_known = False
+        online = probe.refresh_account_profile()
+        check("读到之后昵称与头像一起落库",
+              online.get("ok") is True
+              and online["nickname"] == "新昵称"
+              and probe.account() == {"nickname": "新昵称",
+                                      "avatar_url": "https://p3.douyinpic.com/b.jpeg"},
+              str(online)[:200])
+        check("账号信息齐了以后标记落地（不再反复去要）",
+              probe._account_known is True)
+
+        # 头像直链是**签名地址**（实测约 47 小时后失效）。图挂了的时候界面会带 force
+        # 再来要一次 —— 那道"读到即止"的闸门得让路，但退避与"同时只跑一个"照旧管着。
+        calls = []
+        api_app_module.fetch_self_profile = lambda *a, **kw: (
+            calls.append(1),
+            {"nickname": "新昵称", "avatar_url": "https://p3.douyinpic.com/c.jpeg",
+             "sec_uid": "sec-9"})[1]
+        probe.runtime = SimpleNamespace(db=_FakeDb(logged_in=True), browser=None)
+
+        probe._profile_at = 0.0
+        probe.maybe_refresh_account_profile()
+        if probe._profile_thread:
+            probe._profile_thread.join(timeout=3)
+        check("读到过就不再自发（无 force 时闸门关着，一次新请求都不发）",
+              calls == [], str(calls))
+
+        probe._profile_at = 0.0
+        probe.maybe_refresh_account_profile(force=True)
+        if probe._profile_thread:
+            probe._profile_thread.join(timeout=3)
+        check("图坏了带 force 能追要一张新直链",
+              len(calls) == 1
+              and probe.account()["avatar_url"] == "https://p3.douyinpic.com/c.jpeg",
+              f"{calls} {probe.account()}")
+
+        probe._profile_at = time.time()
+        before = len(calls)
+        probe.maybe_refresh_account_profile(force=True)
+        check("force 也不越过退避（300 秒内反复要也只发一次）",
+              len(calls) == before, str(calls))
+        probe._profile_at = 0.0
+        probe._account_known = False
+
+        api_app_module.fetch_self_profile = lambda *a, **kw: None
+        probe._account_known = False
+        probe._profile_at = 0.0
+        probe.runtime = SimpleNamespace(db=_FakeDb(logged_in=True), browser=None)
+        missed = probe.refresh_account_profile()
+        check("个人页读不出账号信息时回一句原因，不抛",
+              missed.get("ok") is False and "个人页" in str(missed.get("reason", "")),
+              str(missed)[:160])
+
+        # 登出：昵称与头像必须一起清，否则界面会张冠李戴显示上一任的脸
+        probe._clear_account_meta()
+        check("清账号信息时昵称与头像一起清",
+              probe.account() == {"nickname": "", "avatar_url": ""}
+              and probe._account_known is False, str(probe.account())[:160])
+
+        _, refreshed = client.request("POST", "/api/account/refresh")
+        check("刷新账号信息的接口立刻回话（不等外网）",
+              refreshed.get("ok") is True and isinstance(refreshed.get("account"), dict),
+              str(refreshed)[:160])
+    finally:
+        api_app_module.fetch_self_profile = original_fetch

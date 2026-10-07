@@ -566,6 +566,127 @@ check("非 200 不留", len(_kept) == 2, str(_kept))
 check("取走之后缓冲清空", _resp_browser.take_responses("nothing-matches") == []
       and _resp_browser._responses == [])
 
+# ============================================================ 账号个人页取数
+
+section("adapters/self_profile：用库里那份 cookie 读账号的昵称与头像")
+
+import json as _json  # noqa: E402
+import urllib.parse as _urlparse  # noqa: E402
+
+from adapters.self_profile import extract_ssr_data, fetch_self_profile  # noqa: E402
+
+_SELF_USER = {"userInfo": {"user": {
+    "nickname": "小明", "secUid": "sec-1",
+    "avatarThumb": "//p3.douyinpic.com/a.jpeg"}}}
+
+
+def _self_page(script_id: str, payload, urlencoded: bool = True) -> str:
+    body = _urlparse.quote(_json.dumps(payload)) if urlencoded else _json.dumps(payload)
+    return (f'<html><head><script id="{script_id}" type="application/json">'
+            f"{body}</script></head></html>")
+
+
+check("RENDER_DATA（URL 编码过）能取出来",
+      extract_ssr_data(_self_page("RENDER_DATA", _SELF_USER)) == _SELF_USER)
+check("_ROUTER_DATA（没编码）也能取出来",
+      extract_ssr_data(_self_page("_ROUTER_DATA", _SELF_USER, urlencoded=False))
+      == _SELF_USER)
+check("别的 script 不算数", extract_ssr_data(_self_page("OTHER_DATA", _SELF_USER)) is None)
+check("空页 / 不是 JSON 都给 None 而不是抛",
+      extract_ssr_data("") is None
+      and extract_ssr_data('<script id="RENDER_DATA">not json</script>') is None)
+check("库里没 cookie 时根本不该发请求", fetch_self_profile("") is None)
+
+
+class _SelfOpener:
+    """假 requests：只记调用，返回一整页 HTML。"""
+
+    def __init__(self, html):
+        self.html = html
+        self.calls: list = []
+
+    def get(self, url, **kwargs):
+        self.calls.append((url, kwargs))
+        response = type("_Resp", (), {"encoding": "utf-8"})()
+        response.text = self.html
+        return response
+
+
+class _BoomOpener:
+    def get(self, url, **kwargs):
+        raise RuntimeError("连接被重置")
+
+
+_opener = _SelfOpener(_self_page("RENDER_DATA", _SELF_USER))
+_profile = fetch_self_profile("sessionid=x; ttwid=y", opener=_opener)
+check("读到昵称，斜杠开头的头像补成 https",
+      bool(_profile) and _profile["nickname"] == "小明"
+      and _profile["avatar_url"] == "https://p3.douyinpic.com/a.jpeg", str(_profile))
+check("请求打的是个人页、带上了 cookie 头",
+      len(_opener.calls) == 1
+      and _opener.calls[0][0].endswith("/user/self")
+      and _opener.calls[0][1]["headers"].get("cookie") == "sessionid=x; ttwid=y",
+      str(_opener.calls))
+check("登录墙（SSR 里没有本人节点）给 None 而不是抛",
+      fetch_self_profile("a=b", opener=_SelfOpener("<html></html>")) is None)
+check("网络异常也吞成 None（读不到头像不是故障）",
+      fetch_self_profile("a=b", opener=_BoomOpener()) is None)
+
+# ---- PlaywrightBrowser.read_self_profile：页面停在个人页时那条老路径
+#    这里钉的是一个**静默失效**：方法名一度写成 AuthorInfo.from_ssr（不存在），
+#    AttributeError 被方法里那个裸 except 吞掉，于是昵称从来没同步成功过。
+
+
+class _SelfLocation:
+    def __init__(self, url):
+        self.url = url
+
+
+_self_probe = browser_mod.PlaywrightBrowser()
+_self_probe.front_page_data = lambda: _SELF_USER
+_self_probe.page = _SelfLocation("https://www.douyin.com/user/self")
+check("个人页在场时读出昵称与头像（不再是被吞掉的 AttributeError）",
+      _self_probe.read_self_profile()
+      == {"nickname": "小明", "avatar_url": "https://p3.douyinpic.com/a.jpeg"},
+      str(_self_probe.read_self_profile()))
+_self_probe.page = _SelfLocation("https://www.douyin.com/")
+check("页面不在个人页时不给数据", _self_probe.read_self_profile() is None)
+
+# ============================================================ 【13】
+section("【13】detect_captcha：认不出就当真没有，绝不让探测本身把任务带崩")
+
+# 这条判据没有真机验证样本可量（要撞上一次风控才算数），所以能钉的只有它的**姿势**：
+# 命中→True、没有→False、页面不在→False、评估抛异常→False。
+# 误报会把用户凭空叫到屏幕前，漏报只是回到老路（重试到超时报错），所以默认必须保守。
+
+
+class _CaptchaPage:
+    def __init__(self, result=None, boom=False):
+        self.result = result
+        self.boom = boom
+        self.calls = 0
+
+    def evaluate(self, script):
+        self.calls += 1
+        if self.boom:
+            raise RuntimeError("页面在跳转，evaluate 没接上")
+        return self.result
+
+
+_probe = browser_mod.PlaywrightBrowser()
+_probe.page = None
+check("没有页面时回 False（不抛）", _probe.detect_captcha() is False)
+
+_probe.page = _CaptchaPage(True)
+check("探测命中时报 True", _probe.detect_captcha() is True)
+
+_probe.page = _CaptchaPage(False)
+check("探测没命中时报 False", _probe.detect_captcha() is False)
+
+_probe.page = _CaptchaPage(boom=True)
+check("评估抛异常（页面正在跳、被导航打断）也只当没有验证",
+      _probe.detect_captcha() is False)
+
 # ============================================================ 汇总
 
 finish()

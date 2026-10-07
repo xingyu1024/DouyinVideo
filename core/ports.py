@@ -285,7 +285,7 @@ class BrowserPort(abc.ABC):
 
     @abc.abstractmethod
     def read_self_profile(self) -> Optional[Dict[str, str]]:
-        """读当前登录账号的昵称（只在个人页有效），读不到返回 None。"""
+        """读当前登录账号的昵称与头像（只在个人页有效），读不到返回 None。"""
 
     @abc.abstractmethod
     def take_responses(self, url_contains: str) -> List[Dict[str, Any]]:
@@ -294,6 +294,15 @@ class BrowserPort(abc.ABC):
     @abc.abstractmethod
     def scroll(self, wait_seconds: int = 5) -> None:
         """滚动页面触发下一批数据。"""
+
+    def detect_captcha(self) -> bool:
+        """页面上是否正压着一次人机验证（滑块 / 点选）。
+
+        **不是抽象方法**：能答的只有真浏览器实现，其余实现（CLI 桩、测试桩）
+        一律按"没有"处理 —— 认不出就当没有，宁可让采集按老路重试到超时报错，
+        也不能凭一个猜的选择器把用户叫到屏幕前。默认值 False 因此是刻意的保守。
+        """
+        return False
 
     @abc.abstractmethod
     def home(self) -> None:

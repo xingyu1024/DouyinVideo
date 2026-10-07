@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from adapters.browser import BROWSER_VIEW_MARKER
+from adapters.self_profile import fetch_self_profile
 from core.naming import PLACEHOLDERS, SAMPLE_VARIABLES, TEMPLATE_SPECS
 from core.naming import check_template, preview_template
 from core.paths import DATA_ROOT
@@ -230,6 +231,10 @@ class ApiApp:
         # 早先那条接口是起个线程 os._exit(0)，把 main() 的 finally 整个跳过 ——
         # runtime.close() 里的 WAL checkpoint、断开浏览器、日志落盘全没了。
         self.stop_event = threading.Event()
+        # 账号信息（昵称 / 头像）那次出站请求的状态，见 refresh_account_profile。
+        self._profile_at = 0.0
+        self._profile_thread: Optional[threading.Thread] = None
+        self._account_known = False
 
     # ---------- 内核装配 ----------
 
@@ -538,15 +543,102 @@ class ApiApp:
                         if self.runtime else False,
         }
 
-    def account(self) -> Dict[str, str]:
-        """当前登录账号（目前只有昵称）。界面侧栏的账号卡用它。
+    # ---------- 账号信息：昵称与头像 ----------
 
-        昵称是登录时从个人页顺手记下来的 —— 没登录或读不到就是空串，
-        界面据此显示"未登录"，不该当错误。
+    #: 读不到时隔多久再试一次。没有这道闸，抖音哪天不给页面就会变成
+    #: 每 3 秒（界面的 health 轮询间隔）一次的出站请求。
+    ACCOUNT_PROFILE_RETRY = 300.0
+    ACCOUNT_PROFILE_TIMEOUT = 10
+
+    def account(self) -> Dict[str, str]:
+        """当前登录账号（昵称 + 头像直链）。界面侧栏的账号位用它。
+
+        两个值都是从个人页顺手记下来的，没登录或读不到就是空串 —— 界面据此
+        回退成昵称首字 / 「抖」字章，不该当错误。
         """
         if not self.db:
-            return {"nickname": ""}
-        return {"nickname": self.db.get_meta("account_nickname") or ""}
+            return {"nickname": "", "avatar_url": ""}
+        try:
+            return {
+                "nickname": self.db.get_meta("account_nickname") or "",
+                "avatar_url": self.db.get_meta("account_avatar") or "",
+            }
+        except Exception:  # noqa: BLE001 - 读账号信息失败不该把 health 整个拖倒
+            return {"nickname": "", "avatar_url": ""}
+
+    def refresh_account_profile(self) -> Dict[str, Any]:
+        """带库里那份 cookie 读一次个人页，把昵称与头像写进库。
+
+        **同步**方法，会发一次出站 HTTP —— 别在 HTTP 处理线程里直接调它
+        （界面轮 health 会跟着卡住），走 `maybe_refresh_account_profile` 那条
+        后台线程。也不排 `in_kernel_thread`：那条队列只有**一个** worker，
+        一次 10 秒的外网请求会把正在跑的下载任务整个堵住，而这里根本不碰
+        Playwright，没必要跟它抢同一个线程。
+        """
+        db = self.db
+        if not db:
+            return {"ok": False, "error": "内核未就绪"}
+        if not db.has_login():
+            return {"ok": False, "reason": "未登录"}
+        profile = fetch_self_profile(
+            db.get_cookie_header(),
+            timeout=self.ACCOUNT_PROFILE_TIMEOUT,
+            on_log=self._log_sync,
+        )
+        if not profile:
+            return {"ok": False, "reason": "个人页没读出账号信息"}
+        db.set_meta("account_nickname", profile["nickname"])
+        db.set_meta("account_avatar", profile.get("avatar_url", ""))
+        self._account_known = bool(profile["nickname"] and profile.get("avatar_url"))
+        # 界面在轮 health，但"扫完码头像自己浮出来"这件事不该等下一个轮询
+        self.bus.publish("health", health=self.health())
+        return {"ok": True, **profile}
+
+    def maybe_refresh_account_profile(self, force: bool = False) -> None:
+        """后台补一次账号信息，立刻返回（不等网络）。
+
+        只由 `POST /api/account/refresh` 驱动，**不挂在 `health()` 上**：那条是
+        界面每 3 秒轮一次的热点，把一次出站 HTTP 埋在里面，测试套件（作者那套会
+        真的写进 sessionid）就会在没人要求的情况下去敲抖音一次 —— 慢、飘、而且
+        是"没人让它联网它自己联了"。谁需要这张图，谁来要。
+        读到过一次就不再发（`_account_known`），头像一年改不了几次。
+
+        `force` 是给"图挂了"留的门：头像直链是带 `x-expires` 的签名地址（实测约
+        47 小时有效），过期后库里那条 URL 就画不出来了。渲染端 `@error` 时会带着
+        force 再来要一次，拿一张新的；退避与"同一个时刻只跑一个"两道闸门照旧生效。
+        """
+        if not self.db:
+            return
+        if self._account_known and not force:
+            return
+        if self._profile_thread and self._profile_thread.is_alive():
+            return
+        if time.time() - self._profile_at < self.ACCOUNT_PROFILE_RETRY:
+            return
+        self._profile_at = time.time()        # 先占坑再发请求：失败也按退避算
+
+        def worker() -> None:
+            try:
+                outcome = self.refresh_account_profile()
+                if not outcome.get("ok") and outcome.get("reason"):
+                    self._log_sync(f"账号信息未同步（{outcome['reason']}）", "warn")
+            except Exception as exc:  # noqa: BLE001 - 头像读不到不影响任何功能
+                self._log_sync(f"账号信息未同步（{exc}）", "warn")
+
+        self._profile_thread = threading.Thread(
+            target=worker, name="account-profile", daemon=True)
+        self._profile_thread.start()
+
+    def _clear_account_meta(self) -> None:
+        """把账号信息清干净（登出 / 清空 cookie）。留着会让界面张冠李戴。"""
+        self._account_known = False
+        if not self.db:
+            return
+        for key in ("account_nickname", "account_avatar"):
+            try:
+                self.db.set_meta(key, "")
+            except Exception:  # noqa: BLE001
+                pass
 
     # ---------- cookie：外壳是真实来源 ----------
 
@@ -588,12 +680,13 @@ class ApiApp:
         if changed:
             if after[1] and not before[1]:
                 self._log_sync(f"已从内嵌浏览器同步登录态（{count} 条 cookie）", "success")
+                # 刚登录：上一任的账号信息（若有）先清掉，再把"读不到"的退避计时
+                # 归零 —— 下面那次 publish 会顺手把新账号的昵称与头像要回来。
+                self._clear_account_meta()
+                self._profile_at = 0.0
             elif before[1] and not after[1]:
-                # 登出/凭据失效：上一任账号的昵称也一并清掉，别让界面张冠李戴
-                try:
-                    self.db.set_meta("account_nickname", "")
-                except Exception:  # noqa: BLE001
-                    pass
+                # 登出/凭据失效：上一任账号的昵称与头像也一并清掉，别让界面张冠李戴
+                self._clear_account_meta()
                 self._log_sync("内嵌浏览器的登录态已失效，需要重新登录", "warn")
             elif before[0] == 0 or after[0] == 0:
                 self._log_sync(f"Cookie 已同步（{count} 条）", "info")
@@ -865,11 +958,9 @@ class ApiApp:
             return {"ok": False, "error": "内核未就绪"}
         before = int(self.db.cookie_count())
         self.db.clear_cookies()
-        # 账号卡别留着上一任的昵称
-        try:
-            self.db.set_meta("account_nickname", "")
-        except Exception:  # noqa: BLE001
-            pass
+        # 账号卡别留着上一任的昵称与头像；重新登录时会再要一次
+        self._clear_account_meta()
+        self._profile_at = 0.0
 
         live = 0
         browser = self.runtime.browser if self.runtime else None
@@ -915,6 +1006,9 @@ class ApiApp:
                 profile = browser.read_self_profile() or {}
                 if profile.get("nickname"):
                     self.db.set_meta("account_nickname", profile["nickname"])
+                    # 头像可能是空串（这一页没给），空着别把已经存好的那张擦掉
+                    if profile.get("avatar_url"):
+                        self.db.set_meta("account_avatar", profile["avatar_url"])
                 return {"cookies": count}
 
             result = self.in_kernel_thread(action, timeout=8)

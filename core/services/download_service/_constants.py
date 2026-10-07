@@ -28,6 +28,12 @@ LISTEN_PATHS = {
 }
 
 MAX_EMPTY_ROUNDS = 6
+
+# 撞见人机验证时等人处理多久。人工过滑块本来就要十几秒到几十秒，180 秒给的是
+# "人去倒杯水回来还能接上"的余量；超时之后按老路继续重试，最终仍会报
+# 「连续 N 次未获取到数据」——不把一次任务永远挂在等待上。
+CAPTCHA_WAIT = 180.0
+CAPTCHA_POLL = 3.0              # 探测间隔：一次 evaluate 很轻，但 3 秒足够反应
 SELF_URL = "https://www.douyin.com/user/self"
 FAVORITE_URL = "https://www.douyin.com/user/self?showTab=favorite_collection"
 
@@ -53,6 +59,8 @@ __all__ = [
     "MODE_DIRS",
     "LISTEN_PATHS",
     "MAX_EMPTY_ROUNDS",
+    "CAPTCHA_WAIT",
+    "CAPTCHA_POLL",
     "SELF_URL",
     "FAVORITE_URL",
     "SETTLE_AFTER_GOTO",

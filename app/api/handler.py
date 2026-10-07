@@ -522,6 +522,14 @@ class ApiHandler(BaseHTTPRequestHandler):
         if path == "/api/browser/init":
             return self._browser_init()
 
+        # 账号信息（昵称 / 头像）：界面缺这张图时自己来问一次。
+        # 刻意不挂在 /api/health 上顺手做 —— 那条每 3 秒轮一次，把一次外网请求埋在
+        # 热点里，等于"没人让它联网它自己联了"（见 ApiApp.maybe_refresh_account_profile）。
+        # force 由渲染端在 @error（签名直链过期，实测约 47 小时）时带上。
+        if path == "/api/account/refresh":
+            app.maybe_refresh_account_profile(force=bool(payload.get("force")))
+            return {"ok": True, "account": app.account()}
+
         if path == "/api/cookies/sync":
             return app.sync_cookies()
 

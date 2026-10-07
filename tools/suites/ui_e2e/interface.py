@@ -339,6 +339,28 @@ def _check_shell_and_home(page, views, switch):
           and page.locator('[data-test="pipe-node-browser"][data-state]').count() == 1
           and page.locator('[data-test="account-card"]').count() == 1)
 
+    # ---- 侧栏账号位：tooltip 撤了，换成"悬停浮出标签 + 真头像"
+    account = page.locator('[data-test="account-card"]')
+    idle_label = account.locator(".nav-label").evaluate(
+        "el => getComputedStyle(el).opacity")
+    account.hover()
+    page.wait_for_timeout(220)
+    shown_label = account.locator(".nav-label").evaluate(
+        "el => getComputedStyle(el).opacity")
+    check("账号位静止时不常驻文字、悬停才浮出「账号」（与导航那几枚同一套标签）",
+          float(idle_label) == 0 and float(shown_label) > 0.9
+          and account.locator(".nav-label").inner_text().strip() == "账号",
+          f"静止 {idle_label} / 悬浮 {shown_label}")
+    check("账号位没有 tooltip 弹层（那串读数撤下了图标轨）",
+          page.locator(".n-tooltip").count() == 0)
+    check("账号位有可读名字（撤了 tooltip 不等于读屏也没名字）",
+          (account.get_attribute("aria-label") or "").startswith("账号"),
+          str(account.get_attribute("aria-label")))
+    check("头像位恰好一枚：有直链画直链，没有就退回字母章",
+          account.locator(".account-photo").count()
+          + account.locator(".account-avatar").count() == 1)
+    page.wait_for_timeout(120)          # 让指针离开这枚，后面的主页检查不受悬停态影响
+
     # ---- 主页：一行发射台（取代旧的"三段式主控段"）
     check("默认落在主页", page.locator('[data-page="home"]').count() == 1)
     console = page.evaluate(HOME_CONSOLE_JS) or {}
@@ -1482,6 +1504,35 @@ def _check_overlays(page, switch) -> None:
               f"桩命中 {len(hits)} 次 " + str(logs)[:200])
         check("日志箱是「井」那一档材质，不是外壳底色",
               logs["bg"] == logs["well"], f"{logs['bg']} vs {logs['well']}")
+
+        # 采集撞见人机验证（用户 2026-10-07 点名：过验证时界面一声不响，人不知道该
+        # 看哪儿）。内核那条现在会报 waiting_captcha，界面认这个状态自己把浏览器推出来。
+        page.unroute(EVENTS_API)
+        page.route(EVENTS_API, lambda route: route.fulfill(
+            status=200, content_type="text/event-stream; charset=utf-8",
+            body=sse_body([("state", {"state": "waiting_captcha",
+                                      "detail": "浏览器里出现了人机验证，请手动完成"})])))
+        page.reload(wait_until="domcontentloaded")
+        page.wait_for_selector('[data-test="browser-dock"]', timeout=8000)
+        page.wait_for_timeout(600)
+        check("内核报 waiting_captcha 时内嵌浏览器自己弹出来（不该让用户去找按钮）",
+              page.locator('[data-test="browser-dock"]').count() == 1)
+        # 报"为什么多了半屏"的是 dock 自己那条头（BrowserDock 的 REASONS.captcha）：
+        # 下沿走带条 `v-if="task.running"`，卡住时恰恰没进度可画；标题栏那颗胶囊的
+        # 头一个词在桩里又会退成「内核未连接」（connected 由真 health / EventSource 决定），
+        # 所以「waiting_captcha → 等待验证」这条映射由守卫【6.1c】在源码上钉，
+        # 这侧只验"原因真上了屏"。
+        head = ""
+        if page.locator('[data-test="browser-dock"] .dock-head').count():
+            head = page.locator('[data-test="browser-dock"] .dock-head') \
+                .inner_text().replace("\n", " ")
+        check("弹出来的同时 dock 那条头把原因写在脸上（人知道要动手干什么）",
+              "人机验证" in head, head[:200])
+        pill = ""
+        if page.locator('[data-test="status-pill"]').count():
+            pill = page.locator('[data-test="status-pill"]').inner_text().replace("\n", " ")
+        check("标题栏那颗胶囊也带上内核那句原文（状态与原因同一个出处）",
+              "人机验证" in pill, pill[:200])
     finally:
         page.unroute(EVENTS_API)
         try:
