@@ -20,6 +20,19 @@
  *     加一轮，接着从第一件往下列，中间没有断点。行数据仍是**一份**（槽位按
  *     `% rows.length` 取），所以循环不会让内存跟着翻倍。
  *
+ * P14 修掉缩放窗口的两个连锁反应（用户口径：「缩放窗口会导致疯狂滚动进而导致疯狂
+ * 加载」+「格子还可以大一些，这样可以少加载一些媒体资源」）：
+ *   · **缩放按事务办**：拖窗口时每帧一次 ResizeObserver 回调，每次都要重排整面墙；
+ *     而墙高 = 槽位 × 行距。中间那几帧里放任浏览器把 `scrollTop` 夹到新边界，用户就
+ *     看到"页面自己往上滚"，夹完又正好落在哨兵附近 → 连发好几个请求。现在拖拽期间
+ *     只测量、不取数、也不动滚动位置（位置留给停手后复位一次），停手 160ms 再 settle。
+ *   · **取数前还要确认真的到底了**（`nearBottom`）：哨兵进视野只说明"几何把它送到
+ *     那儿了"，不等于用户滚下去了。
+ *   · 格子由 `min: 164` 提到 `220`：1440 视口下从 6 列降到 5 列、全屏下从 10 列降到 7 列，
+ *     加上行高变大（封面是 `3:4`，格宽涨了高就跟着涨），一屏的格子少了一截 ——
+ *     挂着的媒体随之同比减少。挂载预算是"看得见的全部 + 屏外最近 12 格"，
+ *     所以这两项都直接落在媒体的数量上。
+ *
  * 与「下载记录」页刻意分工，不要合并：
  *   · 下载记录问的是"**哪一次**任务下了什么"，所以它按任务维度组织、按下载时间排；
  *   · 媒体库问的是"**库里**有什么东西"，所以它按作品自己的时间线排、可按类型筛。
@@ -97,6 +110,9 @@ async function switchFilter(patch) {
   await refreshMedia({ page: 1, ...patch });
   laps.value = 1;
   scrollTop.value = 0;
+  // 锚点也要清：留着上一档的位置，下面的 measure 会把人拉回原来的高度
+  anchorSlot = -1;
+  appliedTop = -1;
   const card = gridCardEl.value;
   if (card) card.scrollTop = 0;
   await nextTick();
@@ -179,6 +195,21 @@ const rowGap = ref(0);
 /** 上下各多铺几行。少了会在快滚时露出没渲染的空白。 */
 const OVERSCAN = 2;
 
+/**
+ * 缩放时的锚点：**视口顶部那一件**在槽位上的位置。
+ *
+ * 存成状态、不是每帧从 `scrollTop` 反推 —— 反推是递归的：步距是量出来的（带
+ * 亚像素噪声），`scrollTop / stride × cols` 每帧都会把噪声放大一点，几十帧就
+ * 累积成一屏的漂移（实测拖一轮 76 步，位置自己跑了 596px，几何明明回到了原样）。
+ * 锚点定住之后，每帧都是"从同一个槽位算回像素"，误差不累积。
+ *
+ * `-1` 表示作废，下次拖拽的第一帧重新取（`captureAnchor`）。用户自己滚过就作废
+ * （见 `onScroll`）—— 不然缩放会把用户拉回他"上次缩放前"看的位置。
+ */
+let anchorSlot = -1;
+/** 我们最后一次替用户设的 `scrollTop`：用来分辨这一次滚动是谁造成的。 */
+let appliedTop = -1;
+
 /** 全库都取回来了没有 —— "到底"这件事只有取完才成立，没取完的底部只是这一批的底部。 */
 const allLoaded = computed(() => rows.value.length > 0 && rows.value.length >= total.value);
 /** 已取到的内容占多少行。 */
@@ -249,6 +280,15 @@ function rowKeyOf(row) {
   return row.key || row.id;
 }
 
+/**
+ * 重新量窗口几何（列数 / 行距 / 可视高）。**只测量，不碰滚动位置。**
+ *
+ * 曾经想过在这里顺手把位置按锚点复位（"缩放时让用户看的那一件不动"），结论是
+ * 不能放在这一层：`measure` 是每帧都跑的，每帧都改一次 `scrollTop` 等于在缩放
+ * 过程中把内容"飞速滚动"给用户看（实测 110 次 scroll 里 76 次跳变超过 400px）。
+ * 拖拽过程中跟浏览器的默认行为一致就好（内容随缩放自己重排），复位放在
+ * `reanchor`，由停手后的 `settleLayout` 调一次。
+ */
 function measure() {
   const card = gridCardEl.value;
   if (!card) return;
@@ -266,6 +306,38 @@ function measure() {
   }
 }
 
+/**
+ * 把**拖拽前记下的那一件**放回视口顶部（`settleLayout` 在停手后调一次）。
+ *
+ * 为什么需要：整面墙的高度 = 槽位 × 行距，列数一变行距就跟着变（`auto-fill`
+ * 自己算的列宽）。`scrollTop` 是像素，几何一变它对应的"第几件作品"就变了 ——
+ * 拖出去再拖回来，位置会永久地少掉一块（实测一轮 8px 步长的来回，丢了约 600px）。
+ * 复位之后，用户拖窗口只看得到"封面重新排版"，不会发现自己被挪了地方。
+ *
+ * 锚点是**槽位**（第几件）不是**行号**：6 列的第 12 行与 5 列的第 12 行装的是
+ * 完全不同的两批作品，按行号复位等于把用户看的那一件换掉（试过，比不复位还乱）。
+ * 槽位还有个附带好处 —— 它天然落在内容范围内，复位落点不会越界、也就不会被
+ * 浏览器再夹一次。
+ */
+function reanchor() {
+  const card = gridCardEl.value;
+  if (!card || anchorSlot <= 0 || rowStride.value <= 0 || cols.value <= 0) return;
+  const want = Math.round((anchorSlot / cols.value) * rowStride.value);
+  if (Math.abs(card.scrollTop - want) > 1) {
+    card.scrollTop = want;
+    appliedTop = card.scrollTop;
+  }
+  scrollTop.value = card.scrollTop;
+}
+
+/** 拖拽的第一帧就把锚点定下来 —— 之后每帧的行距/列数都在变，那时再取就成了
+ *  "按已经变过的几何取"，取到的不是用户真正在看的位置。 */
+function captureAnchor() {
+  const card = gridCardEl.value;
+  if (!card || anchorSlot >= 0 || rowStride.value <= 0 || cols.value <= 0) return;
+  anchorSlot = (card.scrollTop / rowStride.value) * cols.value;
+}
+
 let layoutWatch = null;
 let scrollRaf = 0;
 
@@ -276,7 +348,13 @@ function onScroll() {
   scrollRaf = requestAnimationFrame(() => {
     scrollRaf = 0;
     const card = gridCardEl.value;
-    if (card) scrollTop.value = card.scrollTop;
+    if (!card) return;
+    scrollTop.value = card.scrollTop;
+    /* 位置不是我们刚设的那个 —— 通常是人滚的（或惯性），锚点作废，下次拖拽
+       时重新取。但**拖拽期间不算**：那段时间里位置的变化是布局引起的（内容变矮
+       时浏览器会把 scrollTop 夹回来），不是用户的意图。把它当成"用户滚了"就等于
+       把拖拽前记下的锚点扔掉，"拖出去再拖回来"的复位也就无从谈起了。 */
+    if (!frozen && Math.abs(card.scrollTop - appliedTop) > 1) anchorSlot = -1;
   });
 }
 
@@ -285,13 +363,79 @@ function onScroll() {
 watch(() => rows.value.length, () => nextTick(measure));
 watch(() => cols.value, () => nextTick(measure));
 
+/* —— 窗口缩放 ——
+   拖窗口边缘是一次**高频**事件：每帧一次 ResizeObserver 回调，每次回调都要重排
+   整面墙，而重排又会改"墙有多高"。中间那几帧若放任浏览器把 `scrollTop` 夹到新
+   边界上，就会连着触发触底加载 —— 用户看到的就是"缩放窗口导致疯狂滚动 + 疯狂
+   加载"。所以这一整段按**事务**办：
+
+     · 拖拽期间只重排（`measure` 带锚点，位置不跳）但**不取数**（`frozen`）；
+     · 停手 160ms 之后再统一重排一次，重排完让哨兵按新几何重新判一次。
+
+   下限 160ms 是"人已经松手"的尺度：比它短，拖拽中的抖动仍会漏进来；比它长，
+   松手之后要等太久才恢复取数。 */
+let resizeTimer = 0;
+/** 尺寸还没稳 —— 这段时间内不响应触底（见上面那段）。 */
+let frozen = false;
+
+/* 重排之后的一小段**降噪窗口**。
+   只靠 `frozen` 不够：拖窗口常是"拖一下、停一下"（松手间隔超过去抖的 160ms），
+   于是每次停手都会 settle 一次、每次都判定一次触底 —— 实测拖一轮窗口连发了
+   6 个请求。而用户在那段时间里**根本没有往下滚**，是几何把他送到了底部附近。
+   所以重排之后再过一小会儿才接受触底判定，并且到点补判一次（否则"库比一屏还小"
+   那种本该取数的情形会因为没再滚一下而卡住）。 */
+const QUIET_MS = 320;
+let quietUntil = 0;
+let quietTimer = 0;
+
+function onCardResize() {
+  // 第一帧先记下"用户在看第几件"（用拖拽前的几何），然后全程只测量
+  if (!frozen) captureAnchor();
+  frozen = true;
+  measure();
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(settleLayout, 160);
+}
+
+function settleLayout() {
+  resizeTimer = 0;
+  measure();
+  // 停手了：把用户看的那一件放回原处（拖拽过程中刻意没动过位置，见 reanchor）
+  reanchor();
+  anchorSlot = -1;
+  frozen = false;
+  quietUntil = Date.now() + QUIET_MS;
+  clearTimeout(quietTimer);
+  quietTimer = setTimeout(() => {
+    quietTimer = 0;
+    rearm();
+  }, QUIET_MS);
+}
+
 /* —— 触底 ——
    还有页就取下一页；全库取完了就**再加一轮**：槽位继续往下长，接回开头，
    中间没有"到这儿就是全部了"那种断点（用户口径：「滚动到底后从头开始加载，
    中间不能断」）。滚动空间因此会一直长 —— 这就是"能一直往下看"的代价，
    而 DOM 与媒体始终只有一屏。 */
+
+/**
+ * 滚动条确实快到底了没有。
+ *
+ * 哨兵进视野只是**充分**条件之一：几何一变（缩放、换档、加轮），它就可能被
+ * "送到"视野里，而用户根本还没往下滚。少了这道确认，拖一次窗口就能连发好几个
+ * 请求。阈值比哨兵那条 320px 的 rootMargin 宽一点（480），所以"提前取"仍然成立，
+ * 拦掉的只有"不是滚过来的"那种触发。
+ */
+function nearBottom() {
+  const card = gridCardEl.value;
+  if (!card) return false;
+  return card.scrollHeight - card.scrollTop - card.clientHeight <= 480;
+}
+
 async function reachBottom() {
-  if (loadingMore.value) return;
+  if (frozen || loadingMore.value) return;
+  if (Date.now() < quietUntil) return;
+  if (!nearBottom()) return;
   if (hasMore.value) {
     loadingMore.value = true;
     try {
@@ -370,9 +514,8 @@ onMounted(async () => {
   await nextTick();
   // 先量再挂哨兵：行距量不出来时窗口整份收下，量出来之后才会收敛到一屏
   measure();
-  layoutWatch = new ResizeObserver(() => {
-    measure();
-  });
+  // 尺寸变化走 onCardResize 那段事务：拖拽期间只重排、不取数（见那里的说明）
+  layoutWatch = new ResizeObserver(onCardResize);
   if (gridCardEl.value) layoutWatch.observe(gridCardEl.value);
   bindMore();
   rearm();
@@ -381,6 +524,11 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   if (moreWatch) moreWatch.disconnect();
   moreWatch = null;
+  clearTimeout(resizeTimer);
+  resizeTimer = 0;
+  clearTimeout(quietTimer);
+  quietTimer = 0;
+  quietUntil = 0;
   layoutWatch?.disconnect();
   layoutWatch = null;
   if (scrollRaf) cancelAnimationFrame(scrollRaf);
@@ -453,7 +601,7 @@ onBeforeUnmount(() => {
           :row-key="rowKeyOf"
           test-id="media-item"
           label="作品"
-          :min="164"
+          :min="220"
           dense
           @open="openPreview"
         >
