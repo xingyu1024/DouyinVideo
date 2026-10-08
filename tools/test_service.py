@@ -1028,6 +1028,58 @@ def test_check_authors() -> None:
         service.db.close()
 
 
+def test_check_authors_single() -> None:
+    section("[17d] 检测更新「只查这一位」：开一个人的主页，不许顺带把整批刷一遍")
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+        url_a = "https://www.douyin.com/user/MS4wLjABAAAA_a"
+        url_b = "https://www.douyin.com/user/MS4wLjABAAAA_b"
+        states: List[str] = []
+        browser = FakeBrowser(front_data=new_author_front("MS4wLjABAAAA_a", "主播甲"))
+        service = make_service(tmp, browser, FakeFetcher(), states=states)
+        db = service.db
+        service.register_author(url_a)
+        browser.front_data = new_author_front("MS4wLjABAAAA_b", "主播乙")
+        service.register_author(url_b)
+        check("两位都建了档（都从 37 起算）",
+              len(db.get_authors()) == 2
+              and db.get_author_by_sec_uid("MS4wLjABAAAA_a")["total_works"] == 37,
+              str(len(db.get_authors())))
+
+        browser.front_data = new_author_front("MS4wLjABAAAA_a", "主播甲")
+        browser.front_data["user"]["user"]["aweme_count"] = 40
+        browser.visited.clear()
+        service.check_authors(url_a)
+
+        check("只开了一次主页，而且开的是这一位的",
+              browser.visited == [url_a], str(browser.visited))
+        a = db.get_author_by_sec_uid("MS4wLjABAAAA_a")
+        b = db.get_authors()
+        check("甲刷到当下 40", bool(a) and a["total_works"] == 40,
+              str(a and a["total_works"]))
+        check("乙没被顺带刷（一个页面都没开过，数还是建档时那个）",
+              all(row["total_works"] == 37 for row in b
+                  if row["sec_uid"] == "MS4wLjABAAAA_b"),
+              str([(row["sec_uid"], row["total_works"]) for row in b]))
+        check("结论点名到这一位，不是整批口吻的「全部对得上」",
+              any("「主播甲」有新作品：37 → 40" in line for line in service._logs),
+              str([line for line in service._logs if "检测更新" in line or "作品" in line][-3:]))
+        check("状态说的是「检查 主播甲 的更新」",
+              "checking" in states
+              and any("检查「主播甲」的作品数" in line for line in service._logs),
+              str(states) + str([line for line in service._logs if "检查" in line][:3]))
+
+        # 认不出档案：明确说明并结束，绝不能退化成整批扫描。
+        browser.visited.clear()
+        service.check_authors("https://www.douyin.com/user/MS4wLjABAAAA_ghost")
+        check("地址对不上档案时报「没找到这位主播」，一个页面都不开",
+              browser.visited == []
+              and any("清单里没找到这位主播" in line for line in service._logs),
+              f"{browser.visited} / {str([l for l in service._logs if '没找到' in l])}")
+        service.close()
+        service.db.close()
+
+
 def test_check_authors_empty() -> None:
     section("[17c] 检测更新：清单为空时给一句话，不是静悄悄什么都没发生")
     with tempfile.TemporaryDirectory() as raw:
@@ -1353,6 +1405,7 @@ def main() -> int:
     test_register_author()
     test_register_author_failure()
     test_check_authors()
+    test_check_authors_single()
     test_check_authors_empty()
     test_wait_front_page()
     test_short_link_entry()

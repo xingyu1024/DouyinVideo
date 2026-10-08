@@ -145,6 +145,37 @@ def scenario_task_and_events(client: Client, app: ApiApp) -> None:
     check("authors 模式路由到 download_authors", "authors" in app.service.calls,
           str(app.service.calls)[:160])
 
+    # 「检测更新」有两条路：不带地址 = 整批挨个开主页；带地址 = 只查这一位
+    # （清单行内那枚按钮）。同一条 mode=refresh，所以地址必须原样送到内核手里，
+    # 而且同一位主播的两次点击只排一次队。
+    def wait_idle(limit: float = 6.0) -> None:
+        deadline = time.time() + limit
+        while time.time() < deadline and (app.runner.busy or app.runner.status()["queued"]):
+            time.sleep(0.05)
+
+    app.service.calls.clear()
+    status, data = client.request("POST", "/api/tasks", {"mode": "refresh"})
+    check("整批检测更新被受理", status == 200 and data.get("ok") is True, str(data)[:160])
+    wait_idle()
+    check("整批那次不带地址（内核才会去数整张清单）",
+          ("refresh", None) in app.service.calls, str(app.service.calls)[:200])
+
+    check_url = "https://www.douyin.com/user/MS4wLjABAAAACheckOne"
+    app.service.calls.clear()
+    status, first = client.request(
+        "POST", "/api/tasks", {"mode": "refresh", "url": check_url}
+    )
+    check("单人检测更新被受理", status == 200 and first.get("ok") is True, str(first)[:160])
+    status, again = client.request(
+        "POST", "/api/tasks", {"mode": "refresh", "url": check_url}
+    )
+    check("同一位主播的第二次点击不去排第二趟检查",
+          status == 200 and again.get("duplicate") is True, str(again)[:160])
+    wait_idle()
+    check("交给内核的就是这一位的地址，而且只跑了一次",
+          app.service.calls.count(("refresh", check_url)) == 1,
+          str(app.service.calls)[:220])
+
     status, data = client.request("POST", "/api/tasks", {"mode": "不存在的模式"})
     check("未知模式被拒绝", data.get("ok") is False, str(data)[:160])
 

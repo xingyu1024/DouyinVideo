@@ -83,3 +83,10 @@ class FakeService:
     def register_author(self, url=None):
         self.calls.append(("author", url))
         return FakeResult()
+
+    def check_authors(self, url=None):
+        # 睡一下是有意的：整批与「只查这一位」共用 mode=refresh，去重要落在
+        # "运行中 + 待跑"那一批上，立刻返回就永远撞不到 duplicate。
+        self.calls.append(("refresh", url))
+        time.sleep(0.8)
+        return FakeResult()

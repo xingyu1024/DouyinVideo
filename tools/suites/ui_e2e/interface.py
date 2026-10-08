@@ -479,6 +479,9 @@ def _check_authors(page, switch):
         check("每一行都有单独的采集按钮",
               page.locator('[data-test="row-collect"]').count() == row_count,
               f"{row_count} 行 / {page.locator('[data-test=\"row-collect\"]').count()} 个按钮")
+        check("每一行都有单独的「检查这一位有没有更新」按钮",
+              page.locator('[data-test="row-check"]').count() == row_count,
+              f"{row_count} 行 / {page.locator('[data-test=\"row-check\"]').count()} 个按钮")
     else:
         print("  [跳过] 清单里没有数据，跳过行内采集按钮的检查")
     # 表格必须被卡片包住：滚动只发生在卡片内，窗口收窄时不顶破页面边界
@@ -1450,6 +1453,17 @@ def _check_settings_and_tasks(page, home_input, row_count, switch):
                   last.get("mode") == "home"
                   and str(last.get("url", "")).startswith("https://"),
                   str(last)[:160])
+
+            page.locator('[data-test="row-check"]').first.click()
+            page.wait_for_timeout(500)
+            last = calls[-1] if calls else {}
+            check("行内「检查这一位」发的是带地址的 refresh（不是整批、也不是采集）",
+                  last.get("mode") == "refresh"
+                  and str(last.get("url", "")).startswith("https://"),
+                  str(last)[:160])
+            check("任务标签点名到这一位（任务条上看的是一句人话）",
+                  str(last.get("label", "")).startswith("检查 "),
+                  repr(last.get("label")))
         finally:
             page.unroute(re.compile(r"/api/tasks$"))
     else:

@@ -117,19 +117,37 @@ class AuthorTasksMixin:
 
     # ---------- 检测更新：只看计数，不采集 ----------
 
-    def check_authors(self) -> TaskStats:
+    def check_authors(self, url: Optional[str] = None) -> TaskStats:
         """检测主页清单里的主播有没有新作品：逐个开页面读计数，不采集、不下载。
 
         它真正刷新的只有 `author.total_works`（抖音主页 SSR 给的 aweme_count）。
         清单里存的那个数是上一次采集/建档时记下的，可能早就过期了 —— 这正是
         要单独刷它一次的原因；「有没有更新」就是把这次的数与存着的数比出来。
 
+        **给了 `url` 就只查这一位**（清单行里那枚「检查这一位」）：整批要挨个开
+        主页，一百位主播是几十分钟，而"这位到底涨没涨"不该等那一趟。认不出档案
+        时直接说明并结束 —— 不能退回整批，那是把用户点的一次点击放大成他没要的
+        一次全库扫描。
+
         与「加入主页清单」同一条道理，**不留任务历史**：一个文件都没下，
         记进流水账只有满屏的 0（见 D44）。结束时发一条正式通知，因为
         "哪几位有新作品"是用户点这个按钮唯一想要的结果，埋进日志等于没说。
         """
         self.apply_settings()
-        rows = self.db.get_authors()
+        only = None
+        if (url or "").strip():
+            from core.services.author_service import find_record_by_url
+            only = find_record_by_url(self.db, url.strip())
+            if not only:
+                self.ctx.log(f"清单里没找到这位主播：{url}", "warn")
+                self.ctx.notice("检测更新", "清单里没找到这位主播，先确认他还在清单里")
+                return self.stats
+            rows = [only]
+        else:
+            rows = self.db.get_authors()
+        one = ""
+        if only:
+            one = only["nickname"] or only["canonical_url"] or only["homepage_url"] or "这位主播"
         if not rows:
             self.ctx.log("主页清单为空，先去主页采集一个主播", "warn")
             self.ctx.notice("检测更新", "主页清单是空的，先加一位主播再来检查")
@@ -137,21 +155,28 @@ class AuthorTasksMixin:
 
         targets = []
         for row in rows:
-            url = row["canonical_url"] or row["homepage_url"]
-            if not url:
+            addr = row["canonical_url"] or row["homepage_url"]
+            if not addr:
                 self.ctx.log(f"跳过「{row['nickname']}」：档案里没有主页链接", "warn")
                 continue
-            targets.append((row, url))
+            targets.append((row, addr))
         if not targets:
-            self.ctx.log("主页清单里没有可检查的地址", "warn")
-            self.ctx.notice("检测更新", "清单里没有可检查的主页链接")
+            if one:
+                self.ctx.log(f"「{one}」的档案里没有主页链接，没法检查", "warn")
+                self.ctx.notice("检测更新", f"「{one}」的档案里没有主页链接，去主页重新采集一次补上")
+            else:
+                self.ctx.log("主页清单里没有可检查的地址", "warn")
+                self.ctx.notice("检测更新", "清单里没有可检查的主页链接")
             return self.stats
 
         total = len(targets)
         # 状态用 checking 而不是 collecting：这一趟一个文件都不下，
         # 标题栏那颗胶囊写"采集中"会让人以为在下东西（界面的 STATUS 表里有这一档）
-        self.ctx.state("checking", f"检测更新：共 {total} 位主播")
-        self.ctx.log(f"检查主页清单，共 {total} 位主播（只看作品数，不下载）", "info")
+        self.ctx.state("checking", f"检查 {one} 的更新" if one else f"检测更新：共 {total} 位主播")
+        self.ctx.log(
+            f"检查「{one}」的作品数（只看计数，不下载）" if one
+            else f"检查主页清单，共 {total} 位主播（只看作品数，不下载）", "info")
+
         grown: List[Tuple[str, int, int]] = []   # 昵称 / 之前 / 现在
         behind: List[Tuple[str, int]] = []       # 昵称 / 还没下的条数
         missed = 0
@@ -186,7 +211,7 @@ class AuthorTasksMixin:
                 behind.append((display, gap))
 
         self._finish(True, "检测更新")
-        self._report_check(grown, behind, missed, total)
+        self._report_check(grown, behind, missed, total, one)
         return self.stats
 
     def _read_author_page(self, url: str) -> Tuple[Optional[Dict[str, Any]], bool]:
@@ -261,8 +286,25 @@ class AuthorTasksMixin:
         behind: List[Tuple[str, int]],
         missed: int,
         total: int,
+        one: str = "",
     ) -> None:
-        """把结论说成一句人话：用户要的是"谁有更新"，不是一串数字。"""
+        """把结论说成一句人话：用户要的是"谁有更新"，不是一串数字。
+
+        `one` 是行内「检查这一位」点的那一位：单人的结论必须带着名字 ——「全部
+        对得上」是整批的口吻，一个人听一句"全部"只会反问"全部是谁"。
+        """
+        if one:
+            if grown:
+                name, before, after = grown[0]
+                body = f"「{name}」有新作品：{before} → {after}"
+            elif behind:
+                body = f"「{one}」作品数没变，还有 {sum(gap for _, gap in behind)} 条没下"
+            elif missed:
+                body = f"「{one}」这次没检查成功，原因见日志"
+            else:
+                body = f"「{one}」作品数没变，没有新增"
+            self.ctx.notice("检测更新", body)
+            return
         if grown:
             head = "、".join(name for name, _, _ in grown[:3])
             if len(grown) > 3:

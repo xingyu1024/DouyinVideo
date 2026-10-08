@@ -6,7 +6,7 @@
  * author 表上），所以合并成一页，不再有第二个"看起来也是主页列表"的页面。
  *
  * 三处刻意的取舍：
- *  - **链接列窄、操作列宽**：链接靠 tooltip 补全，操作要放四个按钮；
+ *  - **链接列窄、操作列宽**：链接靠 tooltip 补全，操作要放五个按钮；
  *  - **不放次级信息**：行高统一，作品数、采集数、已下载数各自一列，不再拆小字；
  *  - **状态不占列**：每行左侧一道 2px 状态脊（红=上次采集报错、灰=已停用、
  *    绿=已下满），失败原因仍挂在编号前那颗小红点上，悬停看全文。
@@ -194,6 +194,22 @@ async function checkUpdates() {
     return;
   }
   await startTask("refresh");
+}
+
+/**
+ * 检查这一位：同一条 `mode=refresh`，只是把地址递给内核，内核就只开他一个人的主页。
+ *
+ * 整批要挨个开页面，清单几十位就是几十分钟；而"这一位到底涨没涨"是看着某一行时
+ * 冒出来的问题，不该逼用户等那一趟。带地址的 refresh 与「采集这一位」共用同一条
+ * 主播去重键，所以同一位不会被排两次检查。
+ */
+async function checkOne(row) {
+  const url = row.homepage_url || row.canonical_url || "";
+  if (!url) {
+    notify(false, "这条档案没有主页链接", "去主页重新采集一次这位主播即可补上");
+    return;
+  }
+  await startTask("refresh", url, `检查 ${row.nickname || `#${row.id}`} 的更新`);
 }
 
 /**
@@ -399,13 +415,18 @@ const columns = [
     render: renderDownloaded,
   },
   {
-    title: "操作", key: "actions", width: 128, align: "right",
+    title: "操作", key: "actions", width: 154, align: "right",
     render: (row) =>
       h("div", { class: "flex items-center justify-end gap-1" }, [
         iconAction(
           "download",
           task.running ? "已有任务在跑，点击排入采集队列" : "采集这位主播的主页作品",
           () => collect(row), false, "row-collect"
+        ),
+        iconAction(
+          "refresh",
+          task.running ? "已有任务在跑，点击排进检查队列" : "只看这一位有没有新作品（读作品数，不下载）",
+          () => checkOne(row), false, "row-check"
         ),
         iconAction("openFolder", "打开存储位置", () => openPath(row.dir), false, "row-dir"),
         iconAction("edit", "修改", () => openEdit(row), false, "row-edit"),

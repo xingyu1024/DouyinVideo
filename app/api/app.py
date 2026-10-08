@@ -813,7 +813,10 @@ class ApiApp:
         # 短链先展开成长链再进闭包与去重键：同一位主播不管你粘的是短链还是长链，
         # 队列里只留长链那一份，不会重复排队跑两次。
         author_mode = mode in ("author", "home")
-        target = self._expand_author_short_url(url) if author_mode else url
+        # 「检测更新」带地址 = 只查这一位（清单行内那枚按钮）。不带地址才是整批，
+        # 整批没有"当前链接"这个概念，也就没有可去重的对象。
+        one_author = mode == "refresh" and bool((url or "").strip())
+        target = self._expand_author_short_url(url) if (author_mode or one_author) else url
 
         def runner() -> Any:
             if mode == "home":
@@ -834,11 +837,12 @@ class ApiApp:
             if mode == "author":
                 return service.register_author(target or None)
             if mode == "refresh":
-                # 检测更新同样没有"当前链接"：它对着清单里的每一位各开一次主页
-                return service.check_authors()
+                # 没有地址就是整批：对着清单里的每一位各开一次主页；
+                # 带了地址就只查那一位（清单行内的「检查这一位」）。
+                return service.check_authors(target or None)
             return service.download_batch()
 
-        queue_key = self._author_queue_key(target, mode) if author_mode else ""
+        queue_key = self._author_queue_key(target, mode) if (author_mode or one_author) else ""
         return self.runner.submit(
             mode, (label or "").strip() or MODE_LABELS[mode], runner,
             queue=mode in QUEUEABLE_MODES,
