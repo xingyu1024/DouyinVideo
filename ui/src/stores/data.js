@@ -22,7 +22,7 @@ export const data = reactive({
   records: {
     rows: [], count: 0, page: 1, pages: 1, page_size: 10, run_id: 0,
     // 筛选与排序档位。后端会原样回显，翻页后选中态不会丢
-    author_uid: "", author_name: "", order: "published", dir: "desc",
+    author_uid: "", author_name: "", media_type: "", order: "published", dir: "desc",
   },
   /** 「按主播筛选」下拉的选项（含每人条数）+ 每种媒体类型的全库条数。
    * 单独取数，不跟着翻页重算。 */
@@ -144,8 +144,12 @@ export async function refreshAuthors(patch = {}) {
 
 /**
  * 下载记录：服务端分页。
- * patch 里传 page/page_size/run_id/author_uid/author_name，不传就沿用当前值
+ * patch 里传 page/page_size/run_id/author_uid/author_name/media_type，不传就沿用当前值
  * （翻页时不用每次都带全参数）。
+ *
+ * `media_type` 是逗号分隔的一组后端类型（与媒体库同一口径，翻译在视图侧做，
+ * store 只负责带上带下）；后端回显时归并成「image_album,image」这种规范形，
+ * 所以选中态**不从这里读**，见 RecordsView 的 typeValue。
  *
  * 排序走 patch.sort 这个**复合值**（`字段:方向`，取自 RECORD_SORTS）：
  * 拆开是 store 的事，视图只管把下拉框的 value 原样递进来，不必知道
@@ -160,6 +164,7 @@ export async function refreshRecords(patch = {}) {
       run_id: data.records.run_id,
       author_uid: data.records.author_uid,
       author_name: data.records.author_name,
+      media_type: data.records.media_type,
       order: data.records.order,
       dir: data.records.dir,
     },
@@ -176,6 +181,7 @@ export async function refreshRecords(patch = {}) {
     run_id: String(query.run_id || 0),
     author_uid: query.author_uid || "",
     author_name: query.author_name || "",
+    media_type: query.media_type || "",
     // 作品记录页默认按发布时间倒序；脏值由后端白名单回落
     order: query.order || "published",
     dir: query.dir || "desc",

@@ -813,6 +813,52 @@ def _check_records(page, switch):
     else:
         print("  [跳过] 作品记录没有数据，跳过封面网格的检查")
 
+    # ---- 按类型筛选（2026-10-08 用户：「下载记录里还要再加一个按作品类型分类的下拉框」）
+    #      判据三件：请求真带了 media_type（服务端筛，不是这一页在前端滤）、
+    #      换档回到第 1 页、表里只剩那一档的类型。撤销走芯片的叉。
+    type_queries: list = []
+    type_route = re.compile(r"/api/records\?")
+
+    def count_type(route):
+        type_queries.append(parse_qs(urlparse(route.request.url).query))
+        route.continue_()
+
+    page.route(type_route, count_type)
+    try:
+        type_sel = page.locator('[data-test="record-type"]')
+        check("作品记录有「按类型筛选」下拉（档位与媒体库同一套词汇）",
+              type_sel.count() == 1)
+        type_sel.click()
+        page.wait_for_timeout(360)
+        opts = page.eval_on_selector_all(
+            ".n-base-select-option", "els => els.map(e => e.innerText.trim())")
+        check("下拉五档齐（全部 / 视频 / 图片 / 音频 / 其他），每档带计数",
+              [o.split("（")[0] for o in opts] == ["全部", "视频", "图片", "音频", "其他"],
+              str(opts))
+        page.locator(".n-base-select-option").nth(1).click()   # 视频
+        page.wait_for_timeout(900)
+        picked = type_queries[-1] if type_queries else {}
+        check("选「视频」把 media_type 发给了内核（服务端筛，不是前端滤这一页）",
+              (picked.get("media_type") or [""])[0] == "video", str(picked)[:200])
+        check("换类型档时回到第 1 页（不接着上一档的页码）",
+              (picked.get("page") or [""])[0] == "1", str(picked)[:200])
+        cells = page.eval_on_selector_all(
+            '[data-test="records-table"] tbody tr td:nth-child(3)',
+            "els => [...new Set(els.map(e => e.innerText.trim()))]")
+        check("收窄之后表里只剩「视频」那一档（类型列说真话）",
+              cells == ["视频"], f"类型列实际 {cells}")
+        chip = page.locator('[data-test="type-filter"]')
+        check("生效中的类型筛选在控制带挂出芯片", chip.count() == 1)
+        chip.locator(".chip-x").click()
+        page.wait_for_timeout(900)
+        cleared = type_queries[-1] if type_queries else {}
+        check("点芯片的叉撤掉类型筛选（请求回到不带 media_type）",
+                (cleared.get("media_type") or [""]) == [""]
+                and page.locator('[data-test="type-filter"]').count() == 0,
+                str(cleared)[:200])
+    finally:
+        page.unroute(type_route)
+
     # ---- 按任务筛到零条：空态必须说清是"哪一批"下没有作品
     #
     # 桩照 `records_payload` 的整份形状给（rows/count/total/page/pages/page_size

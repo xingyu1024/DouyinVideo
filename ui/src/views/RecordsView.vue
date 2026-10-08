@@ -36,6 +36,7 @@ import {
   deleteRecord,
   deleteRun,
   fmt,
+  MEDIA_KINDS,
   notify,
   openPath,
   RECORD_SORTS,
@@ -181,7 +182,45 @@ const authorValue = computed(() => {
 });
 
 const authorFiltered = computed(() => Boolean(authorValue.value));
-const anyFilter = computed(() => filtered.value || authorFiltered.value);
+
+/* —— 按作品类型筛选 ——
+   档位与翻译复用媒体库那套 `MEDIA_KINDS`（界面词汇与数据词汇之间唯一的一层
+   翻译，「图片」一档同样摊成 image_album,image 发给后端），选项上的计数来自
+   本页已经会拉的 `/api/records/filters`（`data.recordTypes`），不另发请求。
+   选中态**不读回显**：后端把 `media_type` 归并成规范形（「image_album,image」）
+   整份替换进 slice，直接当 value 用会让下拉在取数回来那一刻失去匹配 ——
+   所以本地留一份档位值（与 N25 那条同源，但方向相反：那边是别让临时参数
+   固化成全局，这边是回显形状与控件形状对不上）。翻页与任务跳转都沿用
+   当前档位，撤销只在那枚芯片的叉上。 */
+const typeKind = ref("all");
+
+const typeOptions = computed(() =>
+  MEDIA_KINDS.map((kind) => {
+    const n = kind.types.length
+      ? kind.types.reduce((sum, t) => sum + (Number(data.recordTypes[t]) || 0), 0)
+      : Object.values(data.recordTypes).reduce((sum, v) => sum + (Number(v) || 0), 0);
+    return { label: `${kind.label}（${n}）`, value: kind.value };
+  })
+);
+
+const typeFiltered = computed(() => typeKind.value !== "all");
+const typeLabel = computed(
+  () => MEDIA_KINDS.find((k) => k.value === typeKind.value)?.label || "类型"
+);
+
+async function onTypeFilter(value) {
+  typeKind.value = value || "all";
+  const kind = MEDIA_KINDS.find((k) => k.value === typeKind.value) || MEDIA_KINDS[0];
+  await refreshRecords({ page: 1, media_type: kind.types.join(",") });
+}
+
+function clearTypeFilter() {
+  onTypeFilter("all");
+}
+
+const anyFilter = computed(
+  () => filtered.value || authorFiltered.value || typeFiltered.value
+);
 
 const sortValue = computed(
   () => `${data.records.order || "published"}:${data.records.dir || "desc"}`
@@ -780,11 +819,24 @@ onBeforeUnmount(() => {
                 aria-label="清除主播筛选" @click="clearAuthorFilter"
               >✕</button>
             </div>
+            <div v-if="typeFiltered" class="chip" data-test="type-filter">
+              <AppIcon name="filter" :size="12" />
+              <span class="clip">{{ typeLabel }}</span>
+              <button
+                type="button" class="chip-x" title="清除类型筛选"
+                aria-label="清除类型筛选" @click="clearTypeFilter"
+              >✕</button>
+            </div>
 
             <span v-if="!anyFilter" class="control-note">全部作品</span>
           </div>
 
           <div class="control-right">
+            <n-select
+              :value="typeKind" size="small" style="width: 132px"
+              :options="typeOptions" data-test="record-type"
+              @update:value="onTypeFilter"
+            />
             <n-select
               :value="authorValue" size="small" filterable clearable
               style="width: 168px" :options="authorOptions"
