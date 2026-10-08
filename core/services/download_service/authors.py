@@ -204,10 +204,17 @@ class AuthorTasksMixin:
         self.browser.goto(url)
         data, author = self._await_front_page(url)
         self.browser.refresh_cookies()
+        if author is None and self._handle_page_captcha():
+            # 与 `_author_task` 同一道道理：认不出人最可能因为验证压在第一屏上。
+            # 「检测更新」要挨个开整张清单，一位撞上验证往往每位都撞上——不等人
+            # 解一次，这批检查就会整批报"没能认出主播"。解过重开一次，仍不行才认。
+            self.browser.goto(url)
+            data, author = self._await_front_page(url)
         if author is None:
             self.last_error = data.get("_error") or "首页数据解析失败"
             self._mark_author_error(url, self.last_error)
             self.ctx.log(f"没能认出这位主播：{self.last_error}", "error")
+            self._log_page_context()
             return None, False
         known = bool(self.db.get_author_by_sec_uid(author.sec_uid))
         record = self._sync_author(author, url)
@@ -296,16 +303,30 @@ class AuthorTasksMixin:
         self.browser.refresh_cookies()
 
         data = self.browser.front_page_data() or {}
+        author = None if data.get("_error") else AuthorInfo.from_front_page(
+            data, fallback_sec_uid=extract_sec_uid(url))
+        if data.get("_error") or author is None:
+            # 解析失败的第一种真实可能就是"页面上压着人机验证"：D111 的探测原先
+            # 只挂在采集循环的空轮上，而验证大多出现在**刚打开那一刻**——那时还
+            # 没进循环，任务直接判失败，浏览器永远不弹（用户报的正是这个）。
+            # 解了就把同一个链接重开一次，只试这一次，不来回耗。
+            if self._handle_page_captcha():
+                self.browser.goto(url)
+                sleep(SETTLE_AFTER_GOTO)
+                self.browser.refresh_cookies()
+                data = self.browser.front_page_data() or {}
+                author = None if data.get("_error") else AuthorInfo.from_front_page(
+                    data, fallback_sec_uid=extract_sec_uid(url))
         if data.get("_error"):
             self.last_error = data["_error"]
             self._mark_error(url, self.last_error)
             self._mark_author_error(url, self.last_error)
             self._finish(summarize, MODE_LABELS[mode])
             return self.stats
-        author = AuthorInfo.from_front_page(data, fallback_sec_uid=extract_sec_uid(url))
         if author is None:
             self.last_error = "首页数据解析失败"
             self.ctx.log(f"{self.last_error}，跳过", "error")
+            self._log_page_context()
             self._mark_error(url, self.last_error)
             self._mark_author_error(url, self.last_error)
             self._finish(summarize, MODE_LABELS[mode])

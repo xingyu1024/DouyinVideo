@@ -280,9 +280,20 @@ class DownloadService(
         if not detail:
             # SSR 里已经没有这一条了（见 `_await_single_detail`），去接详情接口
             detail = self._await_single_detail()
+        if not detail and self._handle_page_captcha():
+            # 与主页那条路同一个病灶：验证压在作品页第一屏时，SSR 与详情接口
+            # 都回不来，原实现直接判"链接可能失效"。解了把同一个链接重开一次。
+            self.browser.goto(target)
+            sleep(SETTLE_AFTER_GOTO)
+            self.browser.refresh_cookies()
+            data = self.browser.front_page_data() or {}
+            detail = self._extract_single(data)
+            if not detail:
+                detail = self._await_single_detail()
         if not detail:
             self.last_error = "作品数据解析失败（链接可能失效，或页面结构已变化）"
             self.ctx.log(self.last_error, "error")
+            self._log_page_context()
             self._mark_error(target, self.last_error)
             self._finish(summarize, MODE_LABELS["single"])
             return self.stats

@@ -82,6 +82,9 @@ class FakeBrowser(BrowserPort):
                               "sec_uid": "MS4wLjABAAAA"}}
         }
         self.payloads: List[Dict[str, Any]] = payloads or []
+        # 逐次排演的首页数据脚本：None 表示"这一页读不出东西"（验证压屏时就是
+        # 这样）。给 `front_page_data()` 用，用完回落到 `front_data`。
+        self.front_script: List[Optional[Dict[str, Any]]] = []
         # 逐轮排演的取数脚本：一格 None 表示"这一轮接口什么都没回来"
         # （撞见人机验证时就是这个样子），给了它才能测"空转 → 等验证 → 有数据"这条链。
         self.script: List[Optional[Dict[str, Any]]] = []
@@ -105,6 +108,8 @@ class FakeBrowser(BrowserPort):
         return self.visited[-1] if self.visited else ""
 
     def front_page_data(self) -> Optional[Dict[str, Any]]:
+        if self.front_script:
+            return self.front_script.pop(0)
         return self.front_data
 
     def refresh_cookies(self, quiet: bool = False) -> int:
@@ -592,6 +597,112 @@ def test_captcha_wait() -> None:
               any("等待验证超时" in m for m in service._logs), str(service._logs)[-200:])
         check("没检测到验证时一次探测都不多做（默认桩不吃预算）",
               FakeBrowser(payloads=[]).detect_captcha() is False)
+        service.close()
+        service.db.close()
+
+
+def test_captcha_page_load() -> None:
+    section("[9c] 验证压在**刚打开的页面**上：探测、弹出浏览器、解过重开一次")
+    # D111 的探测原来只挂在采集循环的空轮上，而真机的验证多在初始加载：
+    # 首页读不出 → 直接判"解析失败"，循环从未进入，浏览器永远不弹。
+    # 这一节把三条初始路径各钉一颗桩：主页采集、检测更新、单条作品。
+    url = "https://www.douyin.com/user/MS4wLjABAAAA"
+    valid_front = {"user": {"user": {"nickname": "测试作者", "avatar300Url": "//p/a.jpeg",
+                                     "sec_uid": "MS4wLjABAAAA"}}}
+
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+        # 主页采集：第一屏读不出（验证压屏），解开后重开这一页数据就在
+        browser = FakeBrowser(payloads=[payload([video_aweme()])])
+        browser.front_script = [None, valid_front]
+        browser.captcha = [True, False]
+        fetcher = FakeFetcher()
+        states: List[str] = []
+        service = make_service(tmp, browser, fetcher, states=states)
+        service.download_home(url)
+        check("验证期间报出 waiting_captcha（面板在这一刻弹出，不是解完才弹）",
+              "waiting_captcha" in states, str(states))
+        check("解开后同一个链接重开了一次", browser.visited.count(url) == 2,
+              str(browser.visited))
+        check("任务照常完成，不下成 0 条", len(fetcher.jobs) == 1,
+              f"下了 {len(fetcher.jobs)} 个")
+        service.close()
+        service.db.close()
+
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+        # 检测更新/建档走 `_await_front_page` 的轮询：真机上验证不解，每轮轮询
+        # 都读不出。桩照这个形状做——`detect_captcha` 一报 False 就视为解开，
+        # 解开之前首页一律回 None。同时钉住"弹浏览器的时机在验证当口"：
+        # 探测 True 的下一行就是状态，不是解完才弹。
+        browser = FakeBrowser(payloads=[])
+        browser.captcha = [True, False]
+
+        def scripted_detect():
+            browser.captcha_probes += 1
+            v = browser.captcha.pop(0) if browser.captcha else False
+            if not v:
+                browser.solved = True   # 探测回 False 即"墙已经拆了"，页面能读了
+            return v
+
+        browser.solved = False
+        browser.detect_captcha = scripted_detect  # type: ignore[method-assign]
+
+        def front_until_solved():
+            return None if not browser.solved else valid_front
+
+        browser.front_page_data = front_until_solved
+        fetcher = FakeFetcher()
+        states = []
+        service = make_service(tmp, browser, fetcher, states=states)
+        service.register_author(url)
+        check("检测/建档路径也认验证：waiting_captcha 报了出来",
+              "waiting_captcha" in states, str(states))
+        check("验证解开后重开页面，档案建出来了",
+              bool(service.db.get_author_by_sec_uid("MS4wLjABAAAA")),
+              str(service.db.get_authors()))
+        service.close()
+        service.db.close()
+
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+        # 单条作品：首轮 SSR 与详情接口都回不来时先问一句是不是验证，再判
+        # "链接失效"。详情按访问次数分档：重开这一页之后才把数据送上来。
+        browser = FakeBrowser(front_data={"app": {"user": {"isLogin": True}}})
+        browser.captcha = [True, False]
+        saved = browser.take_responses
+
+        def scripted_take_responses(path: str):
+            if len(browser.visited) <= 1:
+                browser.listened.append(path)
+                return []
+            return saved(path)
+
+        browser.take_responses = scripted_take_responses  # type: ignore[method-assign]
+        browser.payloads = [single_detail_payload(video_aweme("7001", "单条作品"))]
+        fetcher = FakeFetcher()
+        states = []
+        service = make_service(tmp, browser, fetcher, states=states)
+        stats = service.download_single("https://www.douyin.com/video/7001")
+        check("单条作品撞见验证同样弹出浏览器",
+              "waiting_captcha" in states, str(states))
+        check("验证解开后这条下得下来", stats.success == 1, str(stats.as_dict()))
+        service.close()
+        service.db.close()
+
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+        # 没验证时的成本账：探测只在不多做（False 即回落原失败出口），
+        # 且失败日志要留下"页面实际停在"，给签名没命中的下次留出证据
+        browser = FakeBrowser(front_data={}, payloads=[])
+        fetcher = FakeFetcher()
+        service = make_service(tmp, browser, fetcher)
+        service.download_home(url)
+        check("无验证时不重试、不多探（一次探测即判失败）",
+              browser.captcha_probes == 1, f"探测了 {browser.captcha_probes} 次")
+        check("失败日志带上当时的页面地址",
+              any("页面实际停在" in m for m in service._logs),
+              str(service._logs)[-200:])
         service.close()
         service.db.close()
 
@@ -1232,6 +1343,7 @@ def main() -> int:
     test_cancel()
     test_no_data()
     test_captcha_wait()
+    test_captcha_page_load()
     test_image_album()
     test_codec_choice()
     test_collect_authors()

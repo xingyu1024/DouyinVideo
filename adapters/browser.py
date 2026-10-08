@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 import urllib.parse
 from pathlib import Path
@@ -118,6 +119,24 @@ def system_browser_channel(roots: Optional[List[str]] = None) -> Optional[str]:
                 if root and os.path.isfile(os.path.join(root, rel)):
                     return channel
     return None
+
+
+def _is_verify_url(url: str) -> bool:
+    """当前地址是不是被风控跳去了验证页（`detect_captcha` 的第 ⓪ 类特征）。
+
+    只看**主机名与路径**，不看查询串：抖音自己的页面参数里可能出现 verify 字样，
+    而真接管时地址一定长成 `verify.zijieapi.com/...` 或 `/captcha/...` 这样。
+    """
+    if not url:
+        return False
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return False
+    host = (parts.hostname or "").lower()
+    if any(seg in host for seg in ("captcha", "verify", "challenge")):
+        return True
+    return bool(re.search(r"/(captcha|verify|challenge)(/|$)", parts.path.lower()))
 
 
 class PlaywrightBrowser(BrowserPort):
@@ -502,7 +521,11 @@ class PlaywrightBrowser(BrowserPort):
         """页面上是否正压着一次人机验证（滑块 / 点选 / 图形码）。
 
         **判据刻意保守，宁可漏报也不误报**：这一条没有真机样本可量（要撞上一次
-        抖音风控才算数），所以只用三类强特征：
+        抖音风控才算数），所以只用四类强特征：
+          ⓪ **当前地址本身就是验证页**（`verify.*` 这类域、或路径里一段
+             `/captcha` `/verify`）—— 风控接管最省事的写法就是把页面跳走，
+             这时页面上的 DOM 特征可能一条都不命中（验证组件在影子节点里），
+             但地址骗不了人；
           ① 盖在页面上的**大块** iframe，src 里带 captcha / verify / challenge；
           ② id/class 里带 captcha 且**尺寸够大**（≥200×120）的元素；
           ③ 页面正文里同时出现「验证」与「拖动 / 滑块 / 图形 / 请完成」这类动作词。
@@ -513,6 +536,8 @@ class PlaywrightBrowser(BrowserPort):
         """
         if not self.page:
             return False
+        if _is_verify_url(self.page.url or ""):
+            return True
         try:
             return bool(self.page.evaluate(
                 """() => {

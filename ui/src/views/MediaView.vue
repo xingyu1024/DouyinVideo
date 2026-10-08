@@ -216,6 +216,17 @@ const allLoaded = computed(() => rows.value.length > 0 && rows.value.length >= t
 const contentRows = computed(() => Math.ceil(rows.value.length / cols.value));
 /** 循环轮数：滚到全库末尾再加一轮，槽位就继续往下长。 */
 const laps = ref(1);
+/**
+ * 整库是不是**一屏就装得下**（装不下才谈得上"循环往下接"）。
+ *
+ * 每次现算、不记死：窗口一高一矮，结论就该跟着翻。`reachBottom` 靠它决定要不要
+ * 加轮 —— 一屏装得下的库没有"下面"，触底不需要滚、哨兵常驻视野，放任加轮就是
+ * 无限复制（1 件的库实测长到"第 15 轮"，即用户报的那个）。
+ */
+const singleScreen = computed(() => {
+  const wall = contentRows.value * rowStride.value;
+  return wall > 0 && wall <= viewH.value;
+});
 const totalRows = computed(() =>
   Math.max(contentRows.value, allLoaded.value ? contentRows.value * laps.value : 0));
 
@@ -241,14 +252,17 @@ const endRow = computed(() => {
  * `endRow` 里那两行 overscan 要减掉 —— 它们还在屏幕外，不该算进"看到了第几遍"。
  */
 const currentLap = computed(() => {
-  const n = rows.value.length;
-  if (!n || !cols.value) return 1;
+  const perLap = contentRows.value * cols.value;
+  if (!perLap) return 1;
   const slot = Math.max(0, (endRow.value - OVERSCAN) * cols.value - 1);
-  return Math.floor(slot / n) + 1;
+  return Math.floor(slot / perLap) + 1;
 });
 
 /* 交给网格的那一小段。**整行**切（`startRow * cols` 起），否则窗口一挪，
    第一行的格子就会从第二列开始排，整面墙错位。
+   但"整行"不能变成"凑满一行"：尾部不足一行时，剩下的槽位会 `% rows.length`
+   绕回头部，于是 1 件的库也会铺出 5 个复制品（用户截图那个样子）—— 只有
+   **真的在循环**（`laps > 1`）时槽位才允许越过条数。
    key 必须带轮次：同一件作品在第二轮会再出现一次，光用记录 id 会撞。 */
 const windowRows = computed(() => {
   const list = rows.value;
@@ -256,7 +270,8 @@ const windowRows = computed(() => {
   if (!n) return list;
   if (!rowStride.value) return list;
   const from = startRow.value * cols.value;
-  const to = Math.min(endRow.value * cols.value, totalRows.value * cols.value);
+  const limit = laps.value > 1 ? totalRows.value * cols.value : Math.min(n, totalRows.value * cols.value);
+  const to = Math.min(endRow.value * cols.value, limit);
   const out = [];
   for (let slot = from; slot < to; slot += 1) {
     const row = list[slot % n];
@@ -449,15 +464,14 @@ async function reachBottom() {
     return;
   }
   if (!allLoaded.value) return;
-  /* 加一轮，而且要**一次接够**：库比一屏还小时（比如总共 12 件），加一轮之后
-     墙仍然比视口矮，哨兵还停在视野里 —— 观察器收不到新的交叠变化，内容也就不再
-     往前长了，人看到的是"说好从头再来，却什么都没多"。所以这里直接算够到
-     一屏 + 两行为止。 */
-  const perRow = contentRows.value * rowStride.value;
-  const need = perRow > 0
-    ? Math.ceil((viewH.value + rowStride.value * 2) / perRow)
-    : 1;
-  laps.value = Math.max(laps.value + 1, need);
+  /* 加一轮，但要先看**这一轮值不值得加**：整库矮于一屏时（`singleScreen`），
+     "到底"根本不用滚 —— 哨兵常驻视野，每次 rearm 都会再触发一次 `reachBottom`，
+     于是轮次自己往上涨、满墙都是同一件作品的复制品。这种库到底就是到底。
+     反过来，走到这里的库一定**高于一屏**，加一轮就是把哨兵往下推一整轮的高度
+     （> 视口），它必然离开视野、等下一次真滚到底再触发 —— 不需要"一次接够几轮"
+     （加轮守卫之前那套 `need` 换算就是为它写的，守卫一立，那个场景不再存在）。 */
+  if (singleScreen.value) return;
+  laps.value += 1;
   await nextTick();
   rearm();
 }
@@ -641,7 +655,9 @@ onBeforeUnmount(() => {
       </div>
 
       <!-- 触底的哨兵：墙上最后一行。它一进视野（提前 320px）就取下一页；
-           全库取完之后每一次触底都再加一轮，于是可以一直往下看。
+           全库取完之后继续触底就再加一轮，于是可以一直往下看 —— 但只限
+           **一屏装不下**的库：整库矮于一屏时触底不用滚、哨兵常驻，加轮等于
+           无限复制（见 `reachBottom` 里那道守卫）。
            用 v-show 而不是 v-if —— 挂载条件会让 ref 晚一拍，观察器就挂到 null 上
            （N43 那条）。空库时它 display:none，IntersectionObserver 自然不触发。 -->
       <div
@@ -650,6 +666,7 @@ onBeforeUnmount(() => {
       >
         <span v-if="loadingMore" class="t-aux t-dim">正在加载更多…</span>
         <span v-else-if="hasMore" class="t-aux t-dim">继续往下滚，还有更多</span>
+        <span v-else-if="singleScreen" class="t-aux t-dim">一共就这些，一屏就看完了</span>
         <span v-else class="t-aux t-dim">一轮看完了 · 接着从头再来</span>
       </div>
     </div>

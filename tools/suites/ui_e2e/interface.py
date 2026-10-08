@@ -188,6 +188,7 @@ MEDIA_WALL_JS = """
     lapKeys,
     scrollTop: card ? Math.round(card.scrollTop) : -1,
     scrollH: card ? Math.round(card.scrollHeight) : -1,
+    clientH: card ? Math.round(card.clientHeight) : -1,
     fallbacks: page.querySelectorAll('.tile-fallback').length,
     bad: media.filter((el) => !String(el.dataset.src || '').includes('/api/media?'))
       .map((el) => String(el.dataset.src || el.tagName).slice(0, 60)),
@@ -1132,28 +1133,46 @@ def _check_media(page, switch):
             print(f"  [跳过] 还没取完（{loaded}/{total_n}），跳过「到底回到开头」检查")
         else:
             before_h, before_loaded = end.get("scrollH") or 0, int(loaded)
+            # 「循环往下接」只对**一屏装不下**的库成立。整库矮于一屏时（1 件的库
+            # 把窗口拉大就是这个形状），触底根本不用滚、哨兵常驻视野 —— 放任加轮
+            # 就是无限复制（2026-10-08 用户报的现场：1 件的库长满一屏复制品，
+            # 页脚报到"第 15 轮"）。所以这里按形状分岔检查，而 1 件的库恰是守卫那条。
+            fits = (end.get("scrollH") or 0) <= (end.get("clientH") or 0) + 40
+            scroll_to_bottom()
+            page.wait_for_timeout(800)
             scroll_to_bottom()
             lap = wall_now()
-            check("全库看完后再触底，墙接着往下长（回到开头，不是「到这儿就没了」）",
-                  (lap.get("scrollH") or 0) > before_h + 100,
-                  f"滚动高度 {before_h} → {lap.get('scrollH')}")
-            check("接着长出来的那一轮不多打接口（复用同一份行，不是把库再拉一遍）",
-                  int(lap.get("loaded") or 0) == before_loaded,
-                  f"已加载 {before_loaded} → {lap.get('loaded')}")
-            check("接回来的那段墙上真有格子，且没有滞留的媒体",
-                  (lap.get("items") or 0) > 0 and lap.get("stranded") == 0,
-                  f"格子 {lap.get('items')} / 滞留 {lap.get('stranded')}")
-            # 这条钉的是**行为**（接回来的那段墙上真的是第二轮的行），不是页脚文案 ——
-            # 文案依赖滚动位置跟没跟上，而"触底接下一轮"是异步的、位置不会自己跟上去。
-            check("接回来的那段墙上真的是第二轮的行（槽位带轮次后缀，复用同一份数据）",
-                  bool(set(lap.get("lapKeys") or []) - {"0"}),
-                  f"轮次后缀 {lap.get('lapKeys')}（0 = 第一轮）")
-            check("页脚报出当前是第几轮（循环对用户是明说的，不是「怎么又是这些」）",
-                  int(lap.get("lap") or 1) >= 2,
-                  f"轮次 {lap.get('lap')}｜页脚「{lap.get('hint')}」｜"
-                  f"scrollTop {lap.get('scrollTop')} / scrollH {lap.get('scrollH')} /"
-                  f" 格子 {lap.get('items')} / 行距 {lap.get('stride')} /"
-                  f" 可见行 {lap.get('visibleRows')}")
+            if fits:
+                check("整库一屏装得下：反复触底不再加轮（不再长出一墙复制品）",
+                      (lap.get("scrollH") or 0) <= before_h + 40,
+                      f"滚动高度 {before_h} → {lap.get('scrollH')}"
+                      f"（可视高 {end.get('clientH')}，格子 {lap.get('items')}）")
+                check("页脚不再报轮次，哨兵改口说『就这些』",
+                      int(lap.get("lap") or 1) == 1
+                      and "就这些" in (lap.get("hint") or "")
+                      + (sentinel.inner_text() if sentinel.count() else ""),
+                      f"轮次 {lap.get('lap')}｜页脚「{lap.get('hint')}」")
+            else:
+                check("全库看完后再触底，墙接着往下长（回到开头，不是「到这儿就没了」）",
+                      (lap.get("scrollH") or 0) > before_h + 100,
+                      f"滚动高度 {before_h} → {lap.get('scrollH')}")
+                check("接着长出来的那一轮不多打接口（复用同一份行，不是把库再拉一遍）",
+                      int(lap.get("loaded") or 0) == before_loaded,
+                      f"已加载 {before_loaded} → {lap.get('loaded')}")
+                check("接回来的那段墙上真有格子，且没有滞留的媒体",
+                      (lap.get("items") or 0) > 0 and lap.get("stranded") == 0,
+                      f"格子 {lap.get('items')} / 滞留 {lap.get('stranded')}")
+                # 这条钉的是**行为**（接回来的那段墙上真的是第二轮的行），不是页脚文案 ——
+                # 文案依赖滚动位置跟没跟上，而"触底接下一轮"是异步的、位置不会自己跟上去。
+                check("接回来的那段墙上真的是第二轮的行（槽位带轮次后缀，复用同一份数据）",
+                      bool(set(lap.get("lapKeys") or []) - {"0"}),
+                      f"轮次后缀 {lap.get('lapKeys')}（0 = 第一轮）")
+                check("页脚报出当前是第几轮（循环对用户是明说的，不是「怎么又是这些」）",
+                      int(lap.get("lap") or 1) >= 2,
+                      f"轮次 {lap.get('lap')}｜页脚「{lap.get('hint')}」｜"
+                      f"scrollTop {lap.get('scrollTop')} / scrollH {lap.get('scrollH')} /"
+                      f" 格子 {lap.get('items')} / 行距 {lap.get('stride')} /"
+                      f" 可见行 {lap.get('visibleRows')}")
             # 收回顶部：后面的检查（切页、外观）都从默认位置开始
             page.eval_on_selector(
                 '[data-test="media-grid"]', "el => { el.scrollTop = 0; }")

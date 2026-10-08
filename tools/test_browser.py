@@ -661,9 +661,10 @@ section("【13】detect_captcha：认不出就当真没有，绝不让探测本�
 
 
 class _CaptchaPage:
-    def __init__(self, result=None, boom=False):
+    def __init__(self, result=None, boom=False, url=""):
         self.result = result
         self.boom = boom
+        self.url = url
         self.calls = 0
 
     def evaluate(self, script):
@@ -686,6 +687,24 @@ check("探测没命中时报 False", _probe.detect_captcha() is False)
 _probe.page = _CaptchaPage(boom=True)
 check("评估抛异常（页面正在跳、被导航打断）也只当没有验证",
       _probe.detect_captcha() is False)
+
+# 第 ⓪ 类特征：地址本身就是验证页。这条是纯 Python 判据，能拿真地址形状钉，
+# 不像 DOM 那三条只能钉姿势 —— 风控接管时验证组件常藏在影子节点里，DOM 三条
+# 一条都不命中，只有地址骗不了人。
+_probe.page = _CaptchaPage(False, url="https://verify.zijieapi.com/captcha/home")
+check("地址被风控跳到验证域时报 True（DOM 三条都没命中的那种）",
+      _probe.detect_captcha() is True)
+_probe.page = _CaptchaPage(False, url="https://www.douyin.com/captcha/_____tmd_____/punish")
+check("路径里那一段 /captcha/ 同样算", _probe.detect_captcha() is True)
+# 误报的代价是把用户凭空叫到屏幕前，所以正常页面必须一条都不碰：
+# 作品页 / 主页 / 带 verify 字样的**查询串**（抖音自己的参数）都不算。
+for _u in ("https://www.douyin.com/user/MS4wLjABAAAA",
+           "https://www.douyin.com/video/7001?previous_page=app_code_link",
+           "https://www.douyin.com/hot?verify_token=abc123",
+           "https://sf1-cdn-tos.douyinstatic.com/obj/verify-lib.js",
+           ""):
+    _probe.page = _CaptchaPage(False, url=_u)
+    check(f"正常地址不误报：{_u[:52] or '(空)'}", _probe.detect_captcha() is False)
 
 # ============================================================ 汇总
 

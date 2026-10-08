@@ -24,7 +24,9 @@ class CollectMixin:
 
         `ctx.state("waiting_captcha", …)` 是这件事在界面上的**唯一出口**：
         stores/task.js 认这个状态，会把内嵌浏览器面板推出来（`openBrowser("captcha")`），
-        所以这里只管报状态，不自己碰窗口。验证解完（探测回 False）继续采集，
+        所以这里只管报状态，不自己碰窗口。状态在**首次探测命中的那一刻**就发，
+        不是等验证解完才发 —— 弹浏览器的意义就是让用户伸手去解那道墙，
+        解完再弹等于把面板推给一堵已经拆了的墙。验证解完（探测回 False）继续采集，
         状态由循环顶部翻回 `collecting`，那枚"等待验证"的黄点自己就灭了。
         """
         if not self.browser.detect_captcha():
@@ -41,6 +43,46 @@ class CollectMixin:
                 return True
         self.ctx.log(f"等待验证超时（{int(CAPTCHA_WAIT)} 秒）仍未通过，按无数据继续", "error")
         return False
+
+    def _handle_page_captcha(self) -> bool:
+        """页面刚打开就被验证挡住：报状态、等人解。返回 True 值得重开一次页面重试。
+
+        与 `_wait_for_captcha` 的差别只在语义：那边"验证挡住的一轮不算空转"，
+        解完回循环顶接着滚；这边没有循环可回——初始加载解析失败要么重开页面
+        重试一次，要么落 error，所以把"挡没挡住"原样交回调用方决定。
+
+        调用时机只在**解析失败之后**：探测本身是一次 evaluate，很轻，但只有
+        真失败时才值得为它花，正常路径一个探测都不多做。
+        """
+        if not self.browser.detect_captcha():
+            return False
+        self.ctx.log("页面被人机验证挡住，已弹出内嵌浏览器，请手动完成验证", "warn")
+        self.ctx.state("waiting_captcha", "浏览器里出现了人机验证，请手动完成")
+        deadline = monotonic() + CAPTCHA_WAIT
+        while monotonic() < deadline:
+            if self.token.is_cancelled():
+                self.ctx.log("收到停止信号，不再等待验证", "warn")
+                return False
+            sleep(CAPTCHA_POLL)
+            if not self.browser.detect_captcha():
+                self.ctx.log("验证已通过，重新打开页面", "success")
+                return True
+        self.ctx.log(f"等待验证超时（{int(CAPTCHA_WAIT)} 秒）仍未通过", "error")
+        return False
+
+    def _log_page_context(self) -> None:
+        """解析失败时把浏览器实际停在哪一页落进日志。
+
+        `detect_captcha` 的三条签名至今没有真实样本验证过；下次再被挡，
+        这句"页面实际停在 …"就是分辨"风控跳转"与"解析真坏了"的第一手证据。
+        取 URL 失败不配有二次失败，整段吞掉。
+        """
+        try:
+            page = self.browser.current_url() or ""
+        except Exception:  # noqa: BLE001
+            page = ""
+        if page:
+            self.ctx.log(f"页面实际停在：{page}", "warn")
 
     def _collect_loop(self, listen_path: str) -> None:
         """滚动采集 → 解析 → 并发下载，直到没有更多数据或被停止。"""
