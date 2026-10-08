@@ -575,6 +575,7 @@ const RECORDS_EMPTY = computed(() => {
   const bits = [];
   if (filtered.value) bits.push(`任务 #${data.records.run_id}`);
   if (authorFiltered.value) bits.push(`「${data.records.author_name || "这位主播"}」`);
+  if (typeFiltered.value) bits.push(`${typeLabel.value}类型`);
   return {
     icon: "filter",
     title: `${bits.join(" · ")} 下没有作品`,

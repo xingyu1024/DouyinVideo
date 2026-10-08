@@ -862,7 +862,7 @@ def _check_records(page, switch):
     # ---- 按任务筛到零条：空态必须说清是"哪一批"下没有作品
     #
     # 桩照 `records_payload` 的整份形状给（rows/count/total/page/pages/page_size
-    # + 回显的 run_id/author_uid/author_name/order/dir）：store 是
+    # + 回显的 run_id/author_uid/author_name/media_type/order/dir）：store 是
     # `data.records = result` 整份替换，少回显一个 run_id 就等于把筛选态本身
     # 测没了 —— N37 那次假绿正是"桩比真接口宽容"。
     def stub_zero_records(route):
@@ -874,6 +874,7 @@ def _check_records(page, switch):
             "run_id": int((query.get("run_id") or ["0"])[0] or 0),
             "author_uid": (query.get("author_uid") or [""])[0],
             "author_name": (query.get("author_name") or [""])[0],
+            "media_type": (query.get("media_type") or [""])[0],
             "order": (query.get("order") or ["published"])[0],
             "dir": (query.get("dir") or ["desc"])[0],
         }, ensure_ascii=False))
@@ -916,6 +917,28 @@ def _check_records(page, switch):
         check("清掉任务筛选后筛选条退场，真数据又是原来那几行",
               left == 0 and back == row_delete,
               f"残留筛选条 {left} 条 / {back} 行（清掉前 {row_delete} 行）")
+
+    # ---- 只按类型筛到零条：空态必须点名那一档，不能剩一句空的「下没有作品」
+    page.route(zero_route, stub_zero_records)
+    try:
+        page.locator('[data-test="record-tabs"] .n-tabs-tab').nth(1).click()
+        page.wait_for_timeout(420)
+        page.locator('[data-test="record-type"]').click()
+        page.wait_for_timeout(360)
+        page.locator(".n-base-select-option").nth(3).click()   # 音频
+        page.wait_for_timeout(800)
+        title = (page.text_content('[data-test="records-empty"] .empty-title') or "").strip()
+        check("只按类型筛到零条时，空态点名是哪一档",
+              "音频" in title and "下没有作品" in title, f"实际「{title}」")
+        if page.locator('[data-test="type-filter"] .chip-x').count():
+            page.locator('[data-test="type-filter"] .chip-x').first.click()
+            page.wait_for_timeout(600)
+    finally:
+        page.unroute(zero_route)
+        # 桩把那两次取数都答成零条，撤销后要点一次重载把真数据填回来，
+        # 否则后面「清掉筛选又是原来那几行」那类断言会读到一个空表。
+        page.locator('[data-test="records-reload"]').click()
+        page.wait_for_timeout(800)
 
     page.locator('[data-test="record-tabs"] .n-tabs-tab').nth(0).click()
     page.wait_for_timeout(420)
