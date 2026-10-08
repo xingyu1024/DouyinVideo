@@ -97,17 +97,44 @@ class FakeBrowser(BrowserPort):
         # 人机验证的探测脚本：每次调用消费一格，用完按"没有验证"（BrowserPort 的默认）
         self.captcha: List[bool] = []
         self.captcha_probes = 0
+        # 断连排演（2026-10-08 实拍：批量检查到 24/120 驱动死了，剩余 96 位 0.2 秒刷完）：
+        # `dead_at` 是**打开哪个地址时**连接死透（置位 `died`，此后每个调用都抛），
+        # 重接成功 = 换了一个新驱动、只清 `died` 不再复发；`reconnect_ok` 是能否接回。
+        self.died = False
+        self.dead_at = ""
+        self.reconnect_ok = True
+        self.reconnects = 0
+        # 按当前地址演 SSR：昵称与 sec_uid 跟着链接走，一份桩能对上多位主播
+        self.per_url_front = False
+        self.works = 40
 
     def ensure_ready(self) -> None:
         self.ready = True
 
     def goto(self, url: str, wait_keyword: str = "抖音", timeout: int = 30) -> None:
+        if self.died:
+            raise RuntimeError(
+                "Page.goto: Connection closed while reading from the driver")
+        if self.dead_at and url == self.dead_at:
+            self.died = True
+            raise RuntimeError(
+                "Page.goto: Connection closed while reading from the driver")
         self.visited.append(url)
 
     def current_url(self) -> str:
         return self.visited[-1] if self.visited else ""
 
     def front_page_data(self) -> Optional[Dict[str, Any]]:
+        if self.died:
+            # 真驱动死了之后，读页面同样砸在断开的管道上 —— 错误口径与 goto 一致
+            raise RuntimeError(
+                "Page.wait_for_function: Connection closed while reading from the driver")
+        if self.per_url_front:
+            from core.url_parser import extract_sec_uid
+            sec = extract_sec_uid(self.current_url() or "") or ""
+            return {"user": {"user": {
+                "nickname": f"主播{sec[-2:]}", "sec_uid": sec,
+                "aweme_count": self.works}}}
         if self.front_script:
             return self.front_script.pop(0)
         return self.front_data
@@ -130,6 +157,17 @@ class FakeBrowser(BrowserPort):
 
     def scroll(self, wait_seconds: int = 5) -> None:
         self.scrolls += 1
+
+    def is_alive(self) -> bool:
+        return not self.died
+
+    def reconnect(self) -> bool:
+        self.reconnects += 1
+        if self.reconnect_ok:
+            # 新驱动、新连接：断连现场翻篇（`dead_at` 留着，再开那个地址仍会断，
+            # 但服务层不会回头重开已判失败的那一位）
+            self.died = False
+        return self.reconnect_ok
 
     def detect_captcha(self) -> bool:
         self.captcha_probes += 1
@@ -281,7 +319,8 @@ class RedirectBrowser(UrlFrontBrowser):
 def make_service(tmp: Path, browser: FakeBrowser, fetcher: FakeFetcher,
                  ask_text: str = "", progress: Optional[List] = None,
                  steps: Optional[List] = None,
-                 states: Optional[List] = None) -> DownloadService:
+                 states: Optional[List] = None,
+                 notices: Optional[List] = None) -> DownloadService:
     db = ConfigDB(tmp / "test.db")
     db.init_schema()
     db.save_download_settings(save_dir=str(tmp / "video"), thread_count=3)
@@ -292,6 +331,7 @@ def make_service(tmp: Path, browser: FakeBrowser, fetcher: FakeFetcher,
         on_state=(lambda s, d: states.append(s)) if states is not None else None,
         on_progress=(lambda c, t, m: progress.append((c, t))) if progress is not None else None,
         on_step=(lambda c, t, m: steps.append((c, t, m))) if steps is not None else None,
+        on_notice=(lambda t, b: notices.append((t, b))) if notices is not None else None,
     )
     service = DownloadService(browser=browser, fetcher=fetcher, db=db, context=ctx)
     service._logs = logs  # type: ignore[attr-defined]
@@ -1029,7 +1069,7 @@ def test_check_authors() -> None:
 
 
 def test_check_authors_single() -> None:
-    section("[17d] 检测更新「只查这一位」：开一个人的主页，不许顺带把整批刷一遍")
+    section("[17c] 检测更新「只查这一位」：开一个人的主页，不许顺带把整批刷一遍")
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
         url_a = "https://www.douyin.com/user/MS4wLjABAAAA_a"
@@ -1081,7 +1121,7 @@ def test_check_authors_single() -> None:
 
 
 def test_check_authors_empty() -> None:
-    section("[17c] 检测更新：清单为空时给一句话，不是静悄悄什么都没发生")
+    section("[17d] 检测更新：清单为空时给一句话，不是静悄悄什么都没发生")
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
         service = make_service(tmp, FakeBrowser(), FakeFetcher())
@@ -1095,8 +1135,95 @@ def test_check_authors_empty() -> None:
         service.db.close()
 
 
+def _three_authors(service, urls: list) -> None:
+    """给断连那两测铺一张三位主播的清单：逐个建档（计数 40，与桩回的一致，
+    所以"检查成功"的标志是不涨也不标错，而不是数字变化）。"""
+    for addr in urls:
+        service.register_author(addr)
+
+
+def test_check_authors_reconnect() -> None:
+    section("[17f] 批量检测撞上断连：重接成功就继续，而不是把剩下的人刷成一屏红")
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+        urls = [f"https://www.douyin.com/user/MS4wLjABAAAA_r{i}" for i in (1, 2, 3)]
+        browser = FakeBrowser()
+        # 桩按地址回 SSR：建档时计数 40，检查前涨到 41，"刷没刷到当下"直接看档案
+        browser.per_url_front = True
+        notices: List = []
+        service = make_service(tmp, browser, FakeFetcher(), notices=notices)
+        _three_authors(service, urls)
+        check("先建档三位", len(service.db.get_authors()) == 3,
+              str(len(service.db.get_authors())))
+
+        # 演的是外壳把视图重载回来了（reconnect_ok=True）：断在第 2 位身上
+        browser.works = 41
+        browser.dead_at = urls[1]
+        browser.reconnect_ok = True
+        browser.visited.clear()
+        service.check_authors()
+
+        db = service.db
+        check("重接恰好一次（不是每位都试一遍）", browser.reconnects == 1,
+              str(browser.reconnects))
+        check("断连那一位跳过、后面的照常检查（不 0.2 秒刷完剩下 96 位）",
+              browser.visited == [urls[0], urls[2]], str(browser.visited))
+        check("没断的那两位刷到了当下 41",
+              all(db.get_author_by_sec_uid(f"MS4wLjABAAAA_r{i}")["total_works"] == 41
+                  for i in (1, 3)),
+              str([db.get_author_by_sec_uid(f"MS4wLjABAAAA_r{i}")["total_works"]
+                   for i in (1, 3)]))
+        check("断连那一位档案上没红点（连接死了不是他的错）",
+              db.get_author_by_sec_uid("MS4wLjABAAAA_r2")["last_error"] is None,
+              str(db.get_author_by_sec_uid("MS4wLjABAAAA_r2")["last_error"]))
+        lost = [line for line in service._logs if "连接已重接" in line]
+        check("断连只说一次「已重接」，不是剩下每位各一条", len(lost) == 1, str(lost[:3]))
+        check("结论通知照发，并说清有一位没查成",
+              any(t == "检测更新" and "1/3 位没检查成功" in b for t, b in notices),
+              str(notices))
+        service.close()
+        service.db.close()
+
+
+def test_check_authors_disconnect_stops() -> None:
+    section("[17g] 批量检测撞上接不回来的断连：一句人话停止整批，不往别人档案上泼红点")
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+        urls = [f"https://www.douyin.com/user/MS4wLjABAAAA_d{i}" for i in (1, 2, 3)]
+        browser = FakeBrowser()
+        browser.per_url_front = True
+        notices: List = []
+        service = make_service(tmp, browser, FakeFetcher(), notices=notices)
+        _three_authors(service, urls)
+
+        browser.works = 41
+        browser.dead_at = urls[1]
+        browser.reconnect_ok = False  # 视图没回来（窗口真被关了）：接不回来
+        browser.visited.clear()
+        service.check_authors()
+
+        check("试过重接一次就收手", browser.reconnects == 1, str(browser.reconnects))
+        check("第 3 位一个页面都不开（整批停在断连这一位）",
+              browser.visited == [urls[0]], str(browser.visited))
+        lost = [line for line in service._logs if "连接已断开" in line]
+        check("只报一句、且说清含这一位共 2 位没检查成",
+              len(lost) == 1 and "共 2 位没检查成" in lost[0], str(lost))
+        errs = [line for line in service._logs if "出错" in line]
+        check("不再逐位刷「检查出错」", errs == [], str(errs[:3]))
+        db = service.db
+        check("没检查成的两位档案上干干净净（红点留给真出了问题的）",
+              all(db.get_author_by_sec_uid(f"MS4wLjABAAAA_d{i}")["last_error"] is None
+                  for i in (2, 3)),
+              str([db.get_author_by_sec_uid(f"MS4wLjABAAAA_d{i}")["last_error"]
+                   for i in (2, 3)]))
+        check("通知里说清是断连，不是「全部对得上」",
+              any(t == "检测更新" and "断开" in b for t, b in notices), str(notices))
+        service.close()
+        service.db.close()
+
+
 def test_wait_front_page() -> None:
-    section("[17d] 等首屏 SSR：数据当场就位就不等，晚到才轮询")
+    section("[17e] 等首屏 SSR：数据当场就位就不等，晚到才轮询")
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
         url = "https://www.douyin.com/user/MS4wLjABAAAA_new"
@@ -1407,6 +1534,8 @@ def main() -> int:
     test_check_authors()
     test_check_authors_single()
     test_check_authors_empty()
+    test_check_authors_reconnect()
+    test_check_authors_disconnect_stops()
     test_wait_front_page()
     test_short_link_entry()
     test_bulk_write_fallback()

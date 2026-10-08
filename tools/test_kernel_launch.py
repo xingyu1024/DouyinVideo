@@ -206,6 +206,24 @@ def main() -> int:
     check("数据根判定仍排在 whenReady 之前",
           MAIN_JS.index("dataRootInfo = resolveDataRoot") < MAIN_JS.index("await app.whenReady()"))
 
+    section("【5】渲染进程崩了的兜底（2026-10-08 白屏 + 批量检测整批秒败）")
+    # 白屏不是样式问题，是**没人接 render-process-gone**：崩了就一直白着，
+    # 内核那侧还对着已死的 Playwright 驱动跑完剩下的主播。
+    check("主窗口接了 render-process-gone",
+          'win.webContents.on("render-process-gone"' in MAIN_JS)
+    check("界面崩了自动重载",
+          "if (reason !== \"clean-exit\" && !win.isDestroyed()) win.webContents.reload();" in MAIN_JS)
+    check("浏览器视图也接了 render-process-gone（内核接管的正是这一页）",
+          'view.webContents.on("render-process-gone"' in MAIN_JS)
+    check("视图崩了重载，让内核的 reconnect 等得到标记页",
+          "view.webContents.isDestroyed()) {" in MAIN_JS
+          and "view.webContents.reload();" in MAIN_JS)
+    check("视图加载失败会重试（内核刚起来时可能取不到）",
+          'view.webContents.on("did-fail-load"' in MAIN_JS
+          and "view.webContents.loadURL(`${apiBase}/__browser_view`)" in MAIN_JS)
+    check("崩因写进内核统一日志（排查只看一处）",
+          MAIN_JS.count("kernelNote(`") >= 2)
+
     return summary()
 
 

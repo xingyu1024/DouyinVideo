@@ -224,6 +224,43 @@ class PlaywrightBrowser(BrowserPort):
         self._attached = False
         self._ready = False
 
+    def is_alive(self) -> bool:
+        """驱动 ↔ 浏览器这条连接还活着吗。
+
+        为什么不能只信 `_ready`：它一旦置真就没人清 —— 渲染进程崩了、驱动被
+        系统收走，`ensure_ready()` 照样原地返回，下一次 `goto` 才炸
+        （2026-10-08 批量检测 24/120 起整批 `Connection closed while reading
+        from the driver`，就是这么 0.2 秒刷完剩下 96 位的）。探针本身可能正踩在
+        死连接上抛异常，那更该答 False，所以整个包进 try。
+        """
+        if not self._ready or self.browser is None:
+            return False
+        try:
+            return bool(self.browser.is_connected())
+        except Exception:  # noqa: BLE001 - 问法本身失败就是断了
+            return False
+
+    def reconnect(self) -> bool:
+        """断线重接：复位后重新走一遍 `ensure_ready`（接管模式即再连一次 CDP）。
+
+        给 8 秒的等待窗口不是保守 —— 外壳那边渲染进程崩了会自动重载，视图页面
+        重新加载要一两秒；不等就接，多半赶上「页面还没回来」的失败。重连成功
+        后 `_bootstrap` 会重新注入 cookie、认登录态，与首次接管同一条路。
+        """
+        self._abort_init()
+        deadline = time.monotonic() + 8.0
+        last: Optional[BaseException] = None
+        while True:
+            try:
+                self.ensure_ready()
+                return True
+            except BaseException as exc:  # noqa: BLE001 - 接不上由调用方定夺
+                last = exc
+                if time.monotonic() >= deadline:
+                    self.ctx.log(f"重连内嵌浏览器失败：{last}", "error")
+                    return False
+                time.sleep(0.8)
+
     def _reject_headless_launch(self) -> None:
         """冻结内核没有"自己拉浏览器"这条路，缺 cdp_endpoint 就直接说清楚。
 

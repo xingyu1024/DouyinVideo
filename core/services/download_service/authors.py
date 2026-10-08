@@ -22,6 +22,21 @@ from .pacing import monotonic, sleep
 
 
 class AuthorTasksMixin:
+    # 断连不是一位主播的失败：整批共用这一条连接，后面每一位都会以同样一句
+    # `Connection closed while reading from the driver` 秒败（2026-10-08 实测
+    # 0.2 秒刷完 96 位）。断连时只报这一句，且**不往这些主播档案上写 last_error**
+    # —— 红点是「这一位有问题」的记号，连接死了不是他们的错。
+    _BROWSER_LOST = "与内嵌浏览器的连接已断开"
+
+    def _recover_browser(self) -> bool:
+        """批量任务撞上断连时的唯一一次自救：探活 → 重接 → 再探活。"""
+        try:
+            if self.browser.is_alive():
+                return True
+            return self.browser.reconnect()
+        except Exception:  # noqa: BLE001 - 桩与老适配器没这两个方法，按接不回来处理
+            return False
+
     def download_authors(self) -> TaskStats:
         """主页批量：逐个采集「主页清单」里已建档的主播。
 
@@ -57,6 +72,10 @@ class AuthorTasksMixin:
             if self.token.is_cancelled():
                 self.ctx.log("已停止，剩余主播未继续", "warn")
                 break
+            if not self._recover_browser():
+                self.ctx.log(
+                    f"{self._BROWSER_LOST}，剩余 {total - index + 1} 位未采集", "warn")
+                break
             self.last_author_record = None
             self.ctx.progress(index, total, "主播")
             self.ctx.log(f"[{index}/{total}] {row['nickname']} 的主页作品", "info")
@@ -69,6 +88,11 @@ class AuthorTasksMixin:
                 except NoneDataError:
                     self.ctx.log("重试仍失败，跳过该主播", "error")
             except Exception as exc:  # noqa: BLE001 - 单个主播失败不影响整批
+                if not self._recover_browser():
+                    self.ctx.log(
+                        f"采集「{row['nickname']}」时{self._BROWSER_LOST}"
+                        f"，剩余 {total - index} 位未采集", "warn")
+                    break
                 self.ctx.log(f"采集「{row['nickname']}」出错：{exc}", "error")
             finally:
                 self.apply_settings()
@@ -180,9 +204,18 @@ class AuthorTasksMixin:
         grown: List[Tuple[str, int, int]] = []   # 昵称 / 之前 / 现在
         behind: List[Tuple[str, int]] = []       # 昵称 / 还没下的条数
         missed = 0
+        lost = False                # 整批是不是断在半路上
+        reconnected = False         # 重接成功只说一次，别每位主播都复读一遍
         for index, (row, url) in enumerate(targets, start=1):
             if self.token.is_cancelled():
                 self.ctx.log("已停止，剩余主播未继续检查", "warn")
+                break
+            if not self._recover_browser():
+                self.ctx.log(
+                    f"{self._BROWSER_LOST}，从这一位起共 {total - index + 1} 位没检查成",
+                    "warn")
+                missed += total - index + 1
+                lost = True
                 break
             # 任务条上那一根读的是这里：message 显示成"检查 3 / 6"
             self.ctx.progress(index, total, "检查")
@@ -191,7 +224,20 @@ class AuthorTasksMixin:
             try:
                 record, _ = self._read_author_page(url)
             except Exception as exc:  # noqa: BLE001 - 单个主播失败不影响整批
+                if not self._recover_browser():
+                    # 断连不是这一位的错：整句只报一次，剩余几位一起记数，
+                    # 也不往这些主播的档案上写 last_error（红点留给真出了问题的）
+                    self.ctx.log(
+                        f"检查「{name}」时{self._BROWSER_LOST}"
+                        f"，含这一位共 {total - index + 1} 位没检查成", "warn")
+                    missed += total - index + 1
+                    lost = True
+                    break
                 missed += 1
+                if not reconnected:
+                    # 只在这一句里说清"接回来了"，后面每位不必复读
+                    self.ctx.log("浏览器连接已重接，继续检查后面的主播", "warn")
+                    reconnected = True
                 self.ctx.log(f"检查「{name}」出错：{exc}", "error")
                 continue
             if not record:
@@ -211,7 +257,7 @@ class AuthorTasksMixin:
                 behind.append((display, gap))
 
         self._finish(True, "检测更新")
-        self._report_check(grown, behind, missed, total, one)
+        self._report_check(grown, behind, missed, total, one, lost)
         return self.stats
 
     def _read_author_page(self, url: str) -> Tuple[Optional[Dict[str, Any]], bool]:
@@ -287,12 +333,21 @@ class AuthorTasksMixin:
         missed: int,
         total: int,
         one: str = "",
+        lost: bool = False,
     ) -> None:
         """把结论说成一句人话：用户要的是"谁有更新"，不是一串数字。
 
         `one` 是行内「检查这一位」点的那一位：单人的结论必须带着名字 ——「全部
         对得上」是整批的口吻，一个人听一句"全部"只会反问"全部是谁"。
+        `lost` 是整批断在半路上：这时"谁有更新"根本没有答案，硬报 grown 会报出
+        半截清单，更糟的是报"全部对得上" —— 明明什么都没查完。
         """
+        if lost:
+            self.ctx.notice(
+                "检测更新",
+                f"与内嵌浏览器的连接断开了，{one or f'剩余 {missed} 位'}没检查完；"
+                "界面重载好后再来一次即可")
+            return
         if one:
             if grown:
                 name, before, after = grown[0]

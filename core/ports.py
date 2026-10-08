@@ -111,6 +111,7 @@ class CallbackContext(TaskContext):
         on_step: Optional[Callable[[int, int, str], None]] = None,
         on_stats: Optional[Callable[[Dict[str, Any]], None]] = None,
         on_ask: Optional[Callable[[str], str]] = None,
+        on_notice: Optional[Callable[[str, str], None]] = None,
         is_stopped: Optional[Callable[[], bool]] = None,
     ) -> None:
         self._on_log = on_log
@@ -119,6 +120,7 @@ class CallbackContext(TaskContext):
         self._on_step = on_step
         self._on_stats = on_stats
         self._on_ask = on_ask
+        self._on_notice = on_notice
         self._is_stopped = is_stopped
 
     def log(self, message: str, level: str = "info") -> None:
@@ -143,6 +145,13 @@ class CallbackContext(TaskContext):
 
     def ask(self, prompt: str) -> str:
         return self._on_ask(prompt) if self._on_ask else ""
+
+    def notice(self, title: str, body: str = "") -> None:
+        # 没给回调就退回基类行为（当一条 log 发）：通知与日志同源，不静默吞掉
+        if self._on_notice:
+            self._on_notice(title, body)
+            return
+        super().notice(title, body)
 
     def is_stopped(self) -> bool:
         return bool(self._is_stopped and self._is_stopped())
@@ -301,6 +310,23 @@ class BrowserPort(abc.ABC):
         **不是抽象方法**：能答的只有真浏览器实现，其余实现（CLI 桩、测试桩）
         一律按"没有"处理 —— 认不出就当没有，宁可让采集按老路重试到超时报错，
         也不能凭一个猜的选择器把用户叫到屏幕前。默认值 False 因此是刻意的保守。
+        """
+        return False
+
+    def is_alive(self) -> bool:
+        """接管连接（Playwright 驱动 ↔ 浏览器）是否还活着。
+
+        **不是抽象方法**：只有真实现答得出，桩一律按"活着"处理 —— 批量任务
+        拿它当每轮一次的廉价探针，桩要默认 False 就等于每轮白重接一次。
+        判"死"的权威信号在实现那边：驱动进程没了 / `is_connected()` 为假。
+        """
+        return True
+
+    def reconnect(self) -> bool:
+        """连接断了就重接一次，接回真页面返回 True、接不上返回 False。
+
+        默认 False（不接）：CLI 与测试桩没有"断"这回事；只有接管 Electron
+        浏览器的实现需要真的重连（见 `PlaywrightBrowser.reconnect`）。
         """
         return False
 

@@ -389,6 +389,17 @@ function createMainWindow() {
     );
   });
 
+  // 渲染进程崩了 = 白屏挂死，用户唯一出路是杀进程（2026-10-08 22:00 实拍：
+  // 切换窗口回来后整页白）。以前这里什么都没接：白屏期间内核还在对着已死的
+  // 驱动跑批量任务，0.2 秒刷完剩余 96 位主播。崩因（crashed / oom / killed）
+  // 由内核收进统一日志，排查时只看一处；正常退出（clean-exit）不重载。
+  win.webContents.on("render-process-gone", (_event, details) => {
+    const reason = (details && details.reason) || "unknown";
+    log("界面渲染进程消失：", reason);
+    kernelNote(`界面渲染进程消失（${reason}），已自动重载`, "warn");
+    if (reason !== "clean-exit" && !win.isDestroyed()) win.webContents.reload();
+  });
+
   mainWindow = win;
   win.on("closed", () => {
     if (mainWindow === win) mainWindow = null;
@@ -419,6 +430,26 @@ function createBrowserView(win, cdpPort) {
   view.webContents.loadURL(`${apiBase}/__browser_view`);
 
   view.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  // 视图崩了同样要自己站起来：内核那侧 Playwright 接的是这个页面，它死了驱动
+  // 就断（`Connection closed while reading from the driver` 的真身）。重载之后
+  // 标记页会在几秒内回到 target 列表，正好落进内核重连接（reconnect）的等待窗口。
+  view.webContents.on("render-process-gone", (_event, details) => {
+    const reason = (details && details.reason) || "unknown";
+    log("浏览器视图渲染进程消失：", reason);
+    kernelNote(`浏览器视图渲染进程消失（${reason}），已自动重载`, "warn");
+    if (reason !== "clean-exit" && !view.webContents.isDestroyed()) {
+      view.webContents.reload();
+    }
+  });
+  // 视图加载失败（多半是内核还没起来就被拉起重载）：隔两秒再试一次，
+  // 否则这块区域会一直停在错误页上，内核的接管目标永远等不回来。
+  view.webContents.on("did-fail-load", (_event, code) => {
+    if (code === -3) return;  // -3 = 主动取消（abort），不是失败
+    log("浏览器视图加载失败：", code, "，两秒后重试");
+    setTimeout(() => {
+      if (!view.webContents.isDestroyed()) view.webContents.loadURL(`${apiBase}/__browser_view`);
+    }, 2000);
+  });
   browserView = view;
   setupCookieBridge(view);
   log("浏览器视图就绪，CDP 端口：", cdpPort);
