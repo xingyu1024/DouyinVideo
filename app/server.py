@@ -33,12 +33,24 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="抖音下载器 - 本地内核服务")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=0, help="0 表示随机端口")
-    parser.add_argument("--token", default="", help="访问令牌，Electron 生成后传入")
+    parser.add_argument("--token", default="", help="访问令牌，Electron 生成后传入（必填）")
     parser.add_argument("--db", default="", help="配置库路径")
     parser.add_argument("--cdp-port", type=int, default=0,
                         help="Electron 的 remote-debugging-port，用于接管浏览器视图")
     parser.add_argument("--static", default="", help="前端静态资源目录（ui/dist）")
     args = parser.parse_args(argv)
+
+    # 空 token 直接拒绝启动，而不是"起来但没人管"：进程只听 127.0.0.1，同机任何
+    # 程序都能连，而接口背后是能读明文会话 cookie 的配置库、改保存目录、起下载
+    # 任务。以前 handler 里 `if not token: return True` 把"忘了传"变成了"整个
+    # /api 免鉴权"，所以现在两道都收：这里挡住不带 token 的启动，处理器里空
+    # token 一律 401。
+    if not args.token:
+        parser.error(
+            "必须用 --token 传入访问令牌（内核的 /api 全部按它校验）。"
+            '临时自己起内核调试时可以用 '
+            'python -c "import secrets;print(secrets.token_hex(24))" 现生成一个。'
+        )
 
     app = ApiApp(host=args.host, port=args.port, token=args.token,
                  static_dir=args.static or None, db_path=args.db or None,

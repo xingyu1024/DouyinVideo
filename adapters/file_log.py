@@ -46,6 +46,33 @@ def _default_log_dir() -> str:
     return str(DATA_ROOT / "video" / "Log")
 
 
+def redact_argv(argv: List[str], placeholder: str = "***") -> str:
+    """把命令行拼成一行准备写进日志，同时**抹掉 `--token` 的值**。
+
+    为什么要抹：日志是明文文件，落在数据根的 video\\Log\\ 下，而界面的日志页会
+    把整份文件回给渲染进程（/api/logs/<name>）—— 原来那行 `" ".join(sys.argv)`
+    等于每次运行都把内核访问令牌永久存一份到磁盘上（打包目录里的历史日志实测
+    就带着）。同机任何进程读到它，就等于拿到全部 /api。
+    排查只需要知道"这次带了 token、命令行长什么样"，不需要知道它的值。
+    """
+    out: List[str] = []
+    redact_next = False
+    for item in argv:
+        if redact_next:
+            out.append(placeholder)
+            redact_next = False
+            continue
+        if item == "--token":
+            out.append(item)
+            redact_next = True
+            continue
+        if item.startswith("--token="):
+            out.append(f"--token={placeholder}")
+            continue
+        out.append(item)
+    return " ".join(out)
+
+
 class FileLog:
     """一次运行的日志文件 + 当天日志。"""
 
@@ -132,7 +159,7 @@ class FileLog:
         self.section("运行开始")
         info = {
             "启动时间": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "命令行": " ".join(sys.argv),
+            "命令行": redact_argv(sys.argv),
             "工作目录": os.getcwd(),
             "Python": sys.version.split()[0],
             "系统": f"{platform.system()} {platform.release()}",

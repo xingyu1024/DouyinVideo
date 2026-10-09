@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import hmac
 import json
+import re
 import threading
 import time
 import traceback
@@ -25,6 +27,28 @@ from app.api.app import (
     previewable,
     setting_error,
 )
+
+
+# 查询串里带 token 的接口只有这两个，而且是**技术上没别的办法**的那两个：
+# EventSource 与 <img>/<video> 的 src 都设不了自定义 header。其余 /api/* 一律
+# 只认 X-Auth-Token —— 查询串会进各级访问日志、也会留在浏览器历史里。
+QUERY_TOKEN_PATHS = ("/api/events", "/api/media")
+
+# 只回显环回 http 来源。打包态界面由内核自己发（同源，不需要 CORS）；开发态
+# 界面跑在 vite（http://127.0.0.1:5173，端口可由 VITE_DEV_URL 改），跨来源取
+# 接口才需要它，所以按端口放开、不按具体端口写死 —— 写死了会在换端口时把
+# 开发界面静默挡成 CORS 失败。以前无条件回 `*`，等于允许任意公网页面对本地
+# 接口发跨源请求并读到响应体（token 仍是硬门槛，但没必要再送一层便利）。
+_LOOPBACK_ORIGIN = re.compile(r"^http://(?:127\.0\.0\.1|localhost)(?::\d{1,5})?$")
+
+
+def _same_token(provided: str, expected: str) -> bool:
+    """常量时间比 token。先编码成 bytes 有两层意义：compare_digest 对 str 只
+    认 ASCII（带非 ASCII 会直接 TypeError 把请求打成 500），而 bytes 版逐字节
+    比到底、不提前返回 —— header 与查询串都是外部输入。
+    """
+    return hmac.compare_digest((provided or "").encode("utf-8"),
+                               (expected or "").encode("utf-8"))
 
 
 def _etag_matches(header: str, etag: str) -> bool:
@@ -57,13 +81,37 @@ class ApiHandler(BaseHTTPRequestHandler):
     def app(self) -> ApiApp:
         return self.server.app  # type: ignore[attr-defined]
 
-    def _auth_ok(self) -> bool:
+    def _auth_ok(self, allow_query: bool = False) -> bool:
+        """token 校验。三处收窄各挡一类问题，别再改回宽松版：
+
+        - **空 token 不再等于放行**：以前 `if not token: return True`，于是
+          "忘了传 --token"这个失误会把整个 /api 变成免鉴权 —— 而界面能读到
+          明文会话 cookie 的配置库、能改保存目录、能起下载任务。现在空 token
+          一律拒（`app/server.py` 那边也会拒绝不带 token 启动，两道都留）。
+        - **常量时间比较**：`==` 在第一个不相等的字节就返回，逐字节的时间差
+          足够在同机把 48 位十六进制 token 猜出来（本进程只听 127.0.0.1，但
+          "只听环回"正是这套鉴权唯一的前提）。
+        - **查询串只在两条路上认**：见 QUERY_TOKEN_PATHS。
+        """
         token = self.app.token
         if not token:
-            return True
+            return False
         provided = self.headers.get("X-Auth-Token", "")
+        if _same_token(provided, token):
+            return True
+        if not allow_query:
+            return False
         query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-        return provided == token or query.get("token", [""])[0] == token
+        return _same_token(query.get("token", [""])[0], token)
+
+    def _cors_headers(self) -> Dict[str, str]:
+        """需要时回显 CORS 来源；来源不是环回 http 就一个 CORS 头都不给。"""
+        origin = self.headers.get("Origin", "")
+        if not _LOOPBACK_ORIGIN.match(origin):
+            return {}
+        # Vary 是必须的：加了它中间缓存才不会把"给 5173 的响应"喂给别的来源。
+        # 本服务只听环回、不过中间代理，但少了这一行就是个隐性错误。
+        return {"Access-Control-Allow-Origin": origin, "Vary": "Origin"}
 
     def _send(self, status: int, body: bytes, ctype: str,
               extra: Optional[Dict[str, str]] = None) -> None:
@@ -71,7 +119,7 @@ class ApiHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
-        for key, value in (extra or {}).items():
+        for key, value in {**self._cors_headers(), **(extra or {})}.items():
             self.send_header(key, value)
         self.end_headers()
         if self.command != "HEAD":
@@ -82,8 +130,7 @@ class ApiHandler(BaseHTTPRequestHandler):
 
     def _json(self, data: Any, status: int = 200) -> None:
         body = json.dumps(data, ensure_ascii=False, default=str).encode("utf-8")
-        self._send(status, body, "application/json; charset=utf-8",
-                   {"Access-Control-Allow-Origin": "*"})
+        self._send(status, body, "application/json; charset=utf-8")
 
     def _fail(self, message: str, status: int = 400) -> None:
         self._json({"ok": False, "error": message}, status)
@@ -204,6 +251,7 @@ class ApiHandler(BaseHTTPRequestHandler):
             "Accept-Ranges": "bytes",
             "Cache-Control": "private, max-age=60, must-revalidate",
             "ETag": etag,
+            **self._cors_headers(),
         }
 
         # 条件请求排在 Range 之前：客户端说"这一份我有了"，那就一个字都不发。
@@ -263,8 +311,9 @@ class ApiHandler(BaseHTTPRequestHandler):
         self._send(200, b"", "text/plain")
 
     def do_OPTIONS(self) -> None:  # noqa: N802
+        # 预检不带 token（浏览器自己发的），所以这里只做来源判定，不校验 ——
+        # 它回的是"允许带什么头/方法"，不含任何用户数据。
         self._send(204, b"", "text/plain", {
-            "Access-Control-Allow-Origin": "*",
             "Access-Control-Allow-Headers": "Content-Type, X-Auth-Token",
             "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
         })
@@ -281,7 +330,7 @@ class ApiHandler(BaseHTTPRequestHandler):
             if not path.startswith("/api/"):
                 return self._static(path)
 
-            if not self._auth_ok():
+            if not self._auth_ok(path in QUERY_TOKEN_PATHS):
                 return self._fail("token 无效", 401)
 
             if path == "/api/events":
@@ -817,6 +866,10 @@ class ApiHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-cache")
         self.send_header("Connection", "keep-alive")
         self.send_header("X-Accel-Buffering", "no")
+        # EventSource 走的是严格 CORS：跨源时没有这个头，浏览器直接拒掉整条流，
+        # 界面表现为"日志一片空白、其它都正常"（开发态就是跨源的那一方）。
+        for key, value in self._cors_headers().items():
+            self.send_header(key, value)
         self.end_headers()
 
         queue_ = self.app.bus.subscribe()

@@ -3,7 +3,11 @@
 
 from __future__ import annotations
 
+import contextlib
+import inspect
+import io
 import json
+import types
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -12,6 +16,7 @@ from pathlib import Path
 from app.api import app as api_app_module
 from app.api import handler as api_handler_module
 from app.server import ApiApp
+from app.server import main as server_main
 from tools.netutil import safe_url
 from tools.suites.server.harness import Client
 from tools.testkit import check, section
@@ -36,6 +41,136 @@ def scenario_bootstrap(client: Client) -> None:
     check("缺 token 的请求被拒绝", status == 401, f"{status} {data}")
     status, data = client.request("GET", "/api/health")
     check("带 token 的请求放行", status == 200, f"{status} {data}")
+
+
+class _StubHandler(api_handler_module.ApiHandler):
+    """只填 `_auth_ok` 要看的三个字段，不建 socket。
+
+    `BaseHTTPRequestHandler.__init__` 一进来就开始读连接，所以这里绕过它。
+    "空 token 一律拒"这条只有在这儿测得到 —— 真服务要起来就得整套换一个 ApiApp，
+    而那条闸的意义恰恰是"忘了配 token 的时候不要变成免鉴权"。
+    """
+
+    def __init__(self, token, headers, path="/api/health"):
+        self.server = types.SimpleNamespace(app=types.SimpleNamespace(token=token))
+        self.headers = headers
+        self.path = path
+
+
+def scenario_auth_and_cors(client: Client) -> None:
+    """token 与跨源这两道闸的边界（P23 里 P1 那一档）。
+
+    下面每一条都是"改回宽松版照样全绿"的性质，所以逐条钉住：
+      ① 空 token 以前等于整个 /api 免鉴权；
+      ② `==` 比 token 有逐字节时间差，同机进程可据此把令牌猜出来；
+      ③ `?token=` 以前对每个 /api 都认，而查询串会留在访问日志和浏览器历史里；
+      ④ `Access-Control-Allow-Origin` 以前无条件写 `*`，任意公网页面都能来读响应体。
+    """
+    section("【鉴权与跨源】token 与 CORS 的边界")
+    dev_origin = "http://127.0.0.1:5173"
+
+    def raw(path, headers=None, query=None):
+        """绕过 Client 自己发：那条通道 header 和查询串是绑在一起加的。"""
+        url = client.base + path
+        if query:
+            url += "?" + urllib.parse.urlencode(query)
+        req = urllib.request.Request(safe_url(url), headers=headers or {})
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                return resp.status, dict(resp.headers)
+        except urllib.error.HTTPError as exc:
+            return exc.code, dict(exc.headers)
+
+    auth = {"X-Auth-Token": client.token}
+    status, _ = raw("/api/health", auth)
+    check("只带 X-Auth-Token 就够（界面不再需要往查询串塞 token）",
+          status == 200, str(status))
+    status, _ = raw("/api/health", query={"token": client.token})
+    check("普通接口不再认查询串 token（401）", status == 401, str(status))
+    status, _ = raw("/api/health", {"X-Auth-Token": client.token + "x"})
+    check("token 差一个字符就拒（401）", status == 401, str(status))
+    status, _ = raw("/api/media", query={"token": client.token})
+    check("/api/media 仍认查询串 token（<img>/<video> 带不了 header）",
+          status == 400, f"{status}（400 = 过了鉴权、只差 path 参数）")
+    status, _ = raw("/api/media", query={"token": "wrong-one"})
+    check("/api/media 的查询串 token 错了照样 401", status == 401, str(status))
+    status, sse_headers = raw("/api/events", {"Origin": dev_origin},
+                              {"token": client.token})
+    check("/api/events 仍认查询串 token（EventSource 同理）", status == 200, str(status))
+    # 这条以前是真坏的：SSE 自己发头，不走 _send，于是跨源时没有 ACAO，
+    # Chromium 把整条流拒掉 —— 开发态表现为"日志页永远空白，其它一切正常"。
+    check("SSE 响应带环回来源的 CORS 头（开发态日志不再被整条拒掉）",
+          sse_headers.get("Access-Control-Allow-Origin") == dev_origin
+          and sse_headers.get("Vary") == "Origin", str(sse_headers))
+
+    check("空 token 一律拒，连查询串白名单也不放（以前是直接放行）",
+          not _StubHandler("", {"X-Auth-Token": ""})._auth_ok(allow_query=True))
+    check("header 命中即放行", _StubHandler("tk", {"X-Auth-Token": "tk"})._auth_ok())
+    check("非白名单路径不认查询串",
+          not _StubHandler("tk", {}, "/api/records?token=tk")._auth_ok())
+    check("白名单路径认查询串",
+          _StubHandler("tk", {}, "/api/media?token=tk")._auth_ok(allow_query=True))
+    try:
+        ascii_ok = not _StubHandler("tk", {"X-Auth-Token": "令牌"})._auth_ok()
+        crashed = ""
+    except Exception as exc:  # noqa: BLE001 - 这条要钉的就是"不许抛"
+        ascii_ok, crashed = False, repr(exc)
+    check("header 里带非 ASCII 不会把校验打成异常（比较前先编码成 bytes）",
+          ascii_ok, crashed)
+    check("token 比较落在常量时间的 hmac.compare_digest，且两处都走它",
+          "compare_digest" in inspect.getsource(api_handler_module._same_token)
+          and inspect.getsource(api_handler_module.ApiHandler._auth_ok)
+          .count("_same_token") == 2)
+
+    # 空 token 的第二道闸：不让内核带着"免鉴权"的默认值起来
+    for label, argv in (("不带 --token", ["--port", "0"]),
+                        ("带一个空的 --token", ["--port", "0", "--token", ""])):
+        stderr = io.StringIO()
+        code = None
+        try:
+            with contextlib.redirect_stderr(stderr):
+                server_main(argv)
+        except SystemExit as exc:
+            code = exc.code
+        check(f"{label} 时内核拒绝启动（退出码 2）", code == 2, str(code))
+        check("拒绝时把原因说清楚了（要带 --token）",
+              "--token" in stderr.getvalue(), stderr.getvalue()[-160:])
+
+    status, headers = raw("/api/health", {**auth, "Origin": dev_origin})
+    check("环回来源被回显（开发界面的跨源请求）",
+          headers.get("Access-Control-Allow-Origin") == dev_origin, str(headers))
+    check("同时带 Vary: Origin（不然缓存会把响应串给别的来源）",
+          headers.get("Vary") == "Origin", str(headers))
+    status, headers = raw("/api/health", {**auth, "Origin": "http://localhost:3000"})
+    check("环回按端口放开：vite 换端口/改用 localhost 不该把界面挡死",
+          headers.get("Access-Control-Allow-Origin") == "http://localhost:3000",
+          str(headers))
+    for bad in ("https://evil.example", "null", "http://evil.127.0.0.1.example"):
+        status, headers = raw("/api/health", {**auth, "Origin": bad})
+        check(f"来源 {bad} 拿不到 CORS 头",
+              "Access-Control-Allow-Origin" not in headers, str(headers))
+    check("整个 /api 不再有任何一处把 ACAO 写成 *",
+          inspect.getsource(api_handler_module).count(
+              "Access-Control-Allow-Origin") == 1)
+
+    def preflight(origin):
+        req = urllib.request.Request(client.base + "/api/health", method="OPTIONS",
+                                     headers={"Origin": origin})
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                return resp.status, dict(resp.headers)
+        except urllib.error.HTTPError as exc:
+            return exc.code, dict(exc.headers)
+
+    status, headers = preflight(dev_origin)
+    check("预检：环回来源回显，并允许带 X-Auth-Token",
+          status == 204
+          and headers.get("Access-Control-Allow-Origin") == dev_origin
+          and "X-Auth-Token" in (headers.get("Access-Control-Allow-Headers") or ""),
+          f"{status} {headers}")
+    status, headers = preflight("https://evil.example")
+    check("预检：非环回来源同样不给 ACAO",
+          "Access-Control-Allow-Origin" not in headers, str(headers))
 
 
 def scenario_settings(client: Client) -> None:

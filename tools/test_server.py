@@ -20,6 +20,7 @@ sys.path.insert(0, str(ROOT))
 
 from app.server import ApiApp, ApiServer  # noqa: E402
 from tools.suites.server import (  # noqa: E402
+    scenario_auth_and_cors,
     scenario_author_and_system,
     scenario_author_paging,
     scenario_bootstrap,
@@ -64,6 +65,7 @@ def main() -> int:
 
     try:
         scenario_bootstrap(client)
+        scenario_auth_and_cors(client)
         scenario_settings(client)
         scenario_name_rule(client)
         scenario_list(client)

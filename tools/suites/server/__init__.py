@@ -7,6 +7,7 @@ from .authors import (
     scenario_records_runs,
 )
 from .basic import (
+    scenario_auth_and_cors,
     scenario_bootstrap,
     scenario_list,
     scenario_misc,

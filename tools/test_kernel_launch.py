@@ -224,6 +224,24 @@ def main() -> int:
     check("崩因写进内核统一日志（排查只看一处）",
           MAIN_JS.count("kernelNote(`") >= 2)
 
+    section("【6】CDP 来源开关：`remote-allow-origins` 只能在守卫里")
+    # K2（决策记录 D118）把 `remote-allow-origins="*"` 从无条件改成只在
+    # DY_CDP_ALLOW_ORIGINS=1 时加：Chromium 111+ 对 CDP 的 WebSocket 握手做来源
+    # 校验，"不带 Origin 放行、带了就按名单比"，而 Playwright 走的正是前者。
+    # 于是 `*` 换来的只有"放行真实网页"这一条 —— 浏览器里那页坐着用户登录态。
+    # 协议守卫那套（test_protocol_guard.py）量的是真机行为，改回无条件也能全绿；
+    # 这条源码守卫钉的是"别悄悄加回去"。
+    origins = 'appendSwitch("remote-allow-origins"'
+    check("全仓只有一处开 remote-allow-origins", MAIN_JS.count(origins) == 1,
+          f"{MAIN_JS.count(origins)} 处")
+    at = MAIN_JS.index(origins)
+    check("那一处就在 DY_CDP_ALLOW_ORIGINS 守卫里面（没有无条件开的路径）",
+          'if (process.env.DY_CDP_ALLOW_ORIGINS === "1") {' in MAIN_JS[at - 200:at],
+          MAIN_JS[at - 90:at + 60].strip())
+    check("调试端口本身照旧无条件开（内核靠它接管浏览器视图，见 D78）",
+          'appendSwitch("remote-debugging-port"' in MAIN_JS
+          and MAIN_JS.index('appendSwitch("remote-debugging-port"') < at)
+
     return summary()
 
 

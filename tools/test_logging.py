@@ -9,6 +9,7 @@
 - 字节级进度按 2 秒节流，不刷屏
 - 错误报告带上下文与调用栈
 - 日志维护：列出、取最近、按天清理
+- 运行信息头照记命令行，但 --token 的值打码（日志明文落盘还给界面读）
 - 回归：FileContext 的实例属性不能覆盖 log() 方法
 
 运行：.venv/Scripts/python.exe tools/test_logging.py
@@ -31,6 +32,7 @@ from adapters.file_log import (  # noqa: E402
     clean_logs,
     latest_run_log,
     list_logs,
+    redact_argv,
 )
 from core.domain import DownloadJob, DownloadResult  # noqa: E402
 from core.errors import format_error_report  # noqa: E402
@@ -105,12 +107,37 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
         log = FileLog(log_dir=str(tmp), run_name="t4", level="INFO")
-        log.write_header({"配置库": str(tmp / "x.db"), "下载线程数": 4})
+        # 信息头这行命令行是最容易漏凭据的地方：内核的 --token 是访问令牌，
+        # 而日志明文落盘、还会整份回给界面的日志页（/api/logs/<name>）。
+        fake = ["python", "app/server.py", "--port", "0",
+                "--token", "SECRET-SPACED", "--token=SECRET-EQUAL",
+                "--static", "ui/dist"]
+        old_argv = sys.argv
+        try:
+            sys.argv = fake
+            log.write_header({"配置库": str(tmp / "x.db"), "下载线程数": 4})
+        finally:
+            sys.argv = old_argv
         content = log.path.read_text(encoding="utf-8")
         log.close()
         check("写了 Python 版本", "Python：" in content)
         check("写了工作目录", "工作目录：" in content)
         check("写了自定义上下文", "下载线程数：4" in content)
+        check("命令行照记（排查要看的是形状，不是令牌值）",
+              "--static ui/dist" in content and "--port 0" in content,
+              content.splitlines()[3] if len(content.splitlines()) > 3 else content[:120])
+        check("--token 的值不落盘（空格形式打码）",
+              "SECRET-SPACED" not in content and "--token ***" in content,
+              [line for line in content.splitlines() if "命令行" in line])
+        check("--token 的值不落盘（等号形式打码）",
+              "SECRET-EQUAL" not in content and "--token=***" in content)
+        check("打码只动 token，其它参数一个不丢",
+              redact_argv(fake) == "python app/server.py --port 0 --token *** "
+                                   "--token=*** --static ui/dist",
+              redact_argv(fake))
+        check("不带 token 的命令行原样",
+              redact_argv(["main.py", "home", "--url", "http://x"]) ==
+              "main.py home --url http://x")
         check("分隔块每行都有时间戳",
               content.count("=" * 60) == 0 or "INFO" in content.split("=" * 60)[0])
 
