@@ -11,7 +11,12 @@ from core.downloader import BatchOutcome
 from core.errors import NoneDataError
 from core.naming import truncate_desc
 
-from ._constants import CAPTCHA_POLL, CAPTCHA_WAIT, MAX_EMPTY_ROUNDS
+from ._constants import (
+    CAPTCHA_POLL,
+    CAPTCHA_WAIT,
+    MAX_COLLECTION_PAGES,
+    MAX_EMPTY_ROUNDS,
+)
 from .pacing import monotonic, sleep
 
 
@@ -140,7 +145,8 @@ class CollectMixin:
 
     def _download_from_api(self, mix_id: str, directory: str) -> None:
         """合集列表接口分页下载。"""
-        cursor = 0
+        cursor: Any = 0
+        pages = 0
         while True:
             if self.token.is_cancelled():
                 self.ctx.log("收到停止信号，结束合集下载", "warn")
@@ -163,10 +169,20 @@ class CollectMixin:
             if self.settings.get("quick_download") and outcome.any_skipped:
                 self.ctx.log("已下载完最近更新的作品，停止", "info")
                 return
-            if payload.get("has_more"):
-                cursor = payload.get("cursor") or cursor
-            else:
+            if not payload.get("has_more"):
                 return
+            pages += 1
+            if pages >= MAX_COLLECTION_PAGES:
+                self.ctx.log(f"合集翻页已到上限（{MAX_COLLECTION_PAGES} 页），停止", "warn")
+                return
+            # 下一游标必须真的换一个值。`payload.get("cursor") or cursor` 那种写法
+            # 在接口回 has_more=true 却不给新游标（或给了同一个）时是原地踏步：
+            # 任务不报错、不结束，一遍遍重下同一批作品，直到用户手动停止。
+            nxt = payload.get("cursor")
+            if nxt is None or nxt == "" or str(nxt) == str(cursor):
+                self.ctx.log("合集接口说还有下一页，却没推进翻页游标，停止", "error")
+                return
+            cursor = nxt
 
     # ---------- 作品解析与下载 ----------
 

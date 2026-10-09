@@ -20,6 +20,8 @@ import inspect
 import os
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -705,6 +707,107 @@ for _u in ("https://www.douyin.com/user/MS4wLjABAAAA",
            ""):
     _probe.page = _CaptchaPage(False, url=_u)
     check(f"正常地址不误报：{_u[:52] or '(空)'}", _probe.detect_captcha() is False)
+
+# ============================================================ 【14】
+section("【14】接管目标认页面：只认环回上那张占位页，url 里带过这段串的不算")
+
+# 原来是 `marker in page.url` 的子串判定。接管拿到的那个上下文是**带着登录态的**，
+# 认错页面等于把登录态交给一个不相干的站点，所以路径要逐字对、域必须是环回。
+_view_probe = browser_mod.PlaywrightBrowser()
+_MARKED = [
+    ("http://127.0.0.1:53124/__browser_view", True),
+    ("http://127.0.0.1:53124/__browser_view?from=shell", True),
+    ("http://127.0.0.1:53124/__browser_view/", True),
+    ("http://localhost:5173/__browser_view", True),
+    ("http://[::1]:8000/__browser_view", True),
+    # 下面这些是子串判定会认错的那些
+    ("https://www.douyin.com/user/x?back=__browser_view", False),
+    ("https://www.douyin.com/__browser_view", False),
+    ("http://127.0.0.1:53124/__browser_view_evil", False),
+    ("http://127.0.0.1:53124/other", False),
+    ("file:///C:/x/__browser_view", False),
+    ("javascript:alert(1)//__browser_view", False),
+    ("", False),
+]
+for _url, _want in _MARKED:
+    check(f"标记页判定{'认' if _want else '不认'}：{_url[:52] or '(空)'}",
+          _view_probe._is_marker_page(_url) is _want, _url)
+
+_custom = browser_mod.PlaywrightBrowser(attach_marker="my_view")
+check("自定义标记（诊断工具 --marker）跟着自己的值走，不写死那一个",
+      _custom._is_marker_page("http://127.0.0.1:9/my_view") is True
+      and _custom._is_marker_page("http://127.0.0.1:9/__browser_view") is False)
+
+# ============================================================ 【15】
+section("【15】惰性建连上锁：几个线程同时要浏览器，只建一次")
+
+# 内核里靠"所有碰 Playwright 的操作都排在那颗单线程 executor 上"挡住了并发，
+# CLI 与诊断工具不走那条队。没有这把锁时，两个线程各自 connect_over_cdp，
+# 后一次把前一次的驱动句柄盖掉，留下一个没人负责停的 Playwright 驱动。
+_saved_bootstrap_env = os.environ.get(browser_mod.BOOTSTRAP_MODE_ENV)
+os.environ[browser_mod.BOOTSTRAP_MODE_ENV] = browser_mod.BOOTSTRAP_SKIP
+_saved_attach3 = browser_mod.PlaywrightBrowser._attach_remote
+_CONNECTS: List[str] = []
+
+
+class _StubViewPage:
+    def on(self, *args: Any, **kwargs: Any) -> None:
+        pass
+
+
+def _slow_attach(self) -> None:
+    _CONNECTS.append(self._cdp_endpoint)
+    time.sleep(0.3)          # 留出"其余线程也在等建连"的窗口
+    self.page = _StubViewPage()
+    self._attached = True
+
+
+browser_mod.PlaywrightBrowser._attach_remote = _slow_attach
+try:
+    _CONNECTS.clear()
+    _locked = browser_mod.PlaywrightBrowser(cdp_endpoint="http://127.0.0.1:9400")
+    _threads = [threading.Thread(target=_locked.ensure_ready) for _ in range(4)]
+    for _t in _threads:
+        _t.start()
+    for _t in _threads:
+        _t.join(timeout=15)
+    check("四个线程同时要浏览器，只建连一次", len(_CONNECTS) == 1, str(_CONNECTS))
+    check("等到后面的那几个拿到的是同一份就绪状态", _locked._ready is True)
+
+    # 半途失败的回滚不能被锁吃掉：第一次没连上，下一次还得真的重连
+    _CONNECTS.clear()
+    _failed = browser_mod.PlaywrightBrowser(cdp_endpoint="http://127.0.0.1:9401")
+    _boom = [True]
+
+    def _attach_once(self) -> None:
+        _CONNECTS.append(self._cdp_endpoint)
+        if _boom[0]:
+            raise RuntimeError("第一次连不上")
+        self.page = _StubViewPage()
+        self._attached = True
+
+    browser_mod.PlaywrightBrowser._attach_remote = _attach_once
+    try:
+        for _ in range(2):
+            try:
+                _failed.ensure_ready()
+            except RuntimeError:
+                pass
+        check("建连失败后下一次会重连（锁没有把失败态留成就绪）",
+              len(_CONNECTS) == 2 and _failed._ready is False, str(_CONNECTS))
+        _boom[0] = False
+        _CONNECTS.clear()
+        _failed.ensure_ready()
+        check("重连成功才算就绪", _failed._ready is True and len(_CONNECTS) == 1,
+              str(_CONNECTS))
+    finally:
+        browser_mod.PlaywrightBrowser._attach_remote = _slow_attach
+finally:
+    browser_mod.PlaywrightBrowser._attach_remote = _saved_attach3
+    if _saved_bootstrap_env is None:
+        os.environ.pop(browser_mod.BOOTSTRAP_MODE_ENV, None)
+    else:
+        os.environ[browser_mod.BOOTSTRAP_MODE_ENV] = _saved_bootstrap_env
 
 # ============================================================ 汇总
 

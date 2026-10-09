@@ -24,6 +24,7 @@ from tools.suites.server import (  # noqa: E402
     scenario_author_and_system,
     scenario_author_paging,
     scenario_bootstrap,
+    scenario_browser_guards,
     scenario_cookie_bridge,
     scenario_drain_window,
     scenario_home_queue_batch_and_dedupe,
@@ -33,8 +34,12 @@ from tools.suites.server import (  # noqa: E402
     scenario_observer_throttle,
     scenario_path_guard,
     scenario_records_runs,
+    scenario_request_limits,
+    scenario_save_root_cache,
     scenario_settings,
     scenario_shutdown,
+    scenario_slot_ceiling,
+    scenario_stream_release,
     scenario_task_and_events,
     scenario_task_queue,
 )
@@ -65,6 +70,10 @@ def main() -> int:
 
     try:
         scenario_bootstrap(client)
+        # 并发名额要抢光 server 的槽位，必须排在任何场景打开事件流之前（事件流
+        # 那条连接要等下一次写出才发现对面走了，这期间一格名额一直被占）
+        scenario_slot_ceiling(client, app, server)
+        scenario_request_limits(client, app)
         scenario_auth_and_cors(client)
         scenario_settings(client)
         scenario_name_rule(client)
@@ -76,10 +85,13 @@ def main() -> int:
         scenario_observer_throttle()
         scenario_misc(client, app)
         scenario_path_guard(client, app, tmp)
+        scenario_save_root_cache(client, app, tmp)
+        scenario_browser_guards(client, app)
         scenario_author_and_system(client, app, tmp)
         scenario_author_paging(client, app, tmp)
         scenario_records_runs(client, app)
         scenario_cookie_bridge(client, app)
+        scenario_stream_release(client, app)
         scenario_shutdown(client, app)
     finally:
         app.shutdown()

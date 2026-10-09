@@ -29,6 +29,12 @@ LISTEN_PATHS = {
 
 MAX_EMPTY_ROUNDS = 6
 
+# 合集接口翻页的硬上限（每页 count=10，1000 页 = 1 万条）。正常情况下 has_more
+# 会自己变 false，这道闸兜的是接口行为不对的那一种：游标不推进、或来回给同一个
+# 值 —— 那种循环不会报错，只会一直翻下去重下同一批作品（见 collect.py 的
+# `_download_from_api`）。
+MAX_COLLECTION_PAGES = 1000
+
 # 撞见人机验证时等人处理多久。人工过滑块本来就要十几秒到几十秒，180 秒给的是
 # "人去倒杯水回来还能接上"的余量；超时之后按老路继续重试，最终仍会报
 # 「连续 N 次未获取到数据」——不把一次任务永远挂在等待上。
@@ -59,6 +65,7 @@ __all__ = [
     "MODE_DIRS",
     "LISTEN_PATHS",
     "MAX_EMPTY_ROUNDS",
+    "MAX_COLLECTION_PAGES",
     "CAPTCHA_WAIT",
     "CAPTCHA_POLL",
     "SELF_URL",

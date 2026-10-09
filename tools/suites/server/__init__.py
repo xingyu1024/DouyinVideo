@@ -6,6 +6,13 @@ from .authors import (
     scenario_author_paging,
     scenario_records_runs,
 )
+from .boundary import (
+    scenario_browser_guards,
+    scenario_request_limits,
+    scenario_save_root_cache,
+    scenario_slot_ceiling,
+    scenario_stream_release,
+)
 from .basic import (
     scenario_auth_and_cors,
     scenario_bootstrap,
@@ -29,6 +36,7 @@ __all__ = [
     "scenario_author_and_system",
     "scenario_author_paging",
     "scenario_bootstrap",
+    "scenario_browser_guards",
     "scenario_cookie_bridge",
     "scenario_drain_window",
     "scenario_home_queue_batch_and_dedupe",
@@ -38,8 +46,12 @@ __all__ = [
     "scenario_observer_throttle",
     "scenario_path_guard",
     "scenario_records_runs",
+    "scenario_request_limits",
+    "scenario_save_root_cache",
     "scenario_settings",
     "scenario_shutdown",
+    "scenario_slot_ceiling",
+    "scenario_stream_release",
     "scenario_task_and_events",
     "scenario_task_queue",
 ]

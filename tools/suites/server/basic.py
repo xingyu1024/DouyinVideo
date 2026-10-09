@@ -432,6 +432,9 @@ def scenario_path_guard(client: Client, app: ApiApp, tmp: Path) -> None:
     old_handler_data_root = api_handler_module.DATA_ROOT
     api_app_module.DATA_ROOT = root
     api_handler_module.DATA_ROOT = root
+    # 根是临时改指的，缓存里那份名单还按老根收着 —— 真实写入路径（设置接口）
+    # 存完会自己作废，这里绕过它改了模块变量，就得自己补一声。
+    app.invalidate_save_roots()
     old_save_dir = app.db.get_download_settings().get("save_dir")
     record_id = None
     try:
@@ -515,6 +518,9 @@ def scenario_path_guard(client: Client, app: ApiApp, tmp: Path) -> None:
         evil_file.write_text("top secret", encoding="utf-8")
 
         app.db.save_download_settings(save_dir=str(allowed))
+        # 绕过 HTTP 直接写库，就得自己把 _save_roots() 的缓存作废：真实入口
+        # （/api/settings）在写完库里之后会调这一步，见 app/api/handler.py。
+        app.invalidate_save_roots()
         record_id = app.db.add_download_record(
             aweme_id="PG-MEDIA-1",
             file_path=str(allowed_file),
@@ -540,12 +546,14 @@ def scenario_path_guard(client: Client, app: ApiApp, tmp: Path) -> None:
             app.db.delete_download_record(record_id)
         api_app_module.DATA_ROOT = old_data_root
         api_handler_module.DATA_ROOT = old_handler_data_root
+        app.invalidate_save_roots()
 
     # 打开目录接口：这是唯一会**启动外部程序**的接口（select=False 时用系统
     # 默认程序打开文件），同样必须拒绝数据根以外的路径。只测拒绝那一路 ——
     # 接受那一路会真的调 os.startfile 弹出资源管理器窗口。
     api_app_module.DATA_ROOT = root
     api_handler_module.DATA_ROOT = root
+    app.invalidate_save_roots()
     try:
         _, data = client.request(
             "POST", "/api/system/open-dir",
@@ -563,6 +571,7 @@ def scenario_path_guard(client: Client, app: ApiApp, tmp: Path) -> None:
     finally:
         api_app_module.DATA_ROOT = old_data_root
         api_handler_module.DATA_ROOT = old_handler_data_root
+        app.invalidate_save_roots()
 
     # 日志接口：把运行日志指到临时目录，免得在真实日志目录旁边造兄弟目录
     real_log_path = app.runtime.log.path

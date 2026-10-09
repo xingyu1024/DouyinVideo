@@ -213,6 +213,10 @@ def _record_file_exists(row: Dict[str, Any],
 class ApiApp:
     """持有运行时与 UI 所需状态，所有 API 逻辑都在这里。"""
 
+    #: 保存根名单缓存的寿命，见 _save_roots。写入侧都会显式失效，这个数只兜
+    #: "从另一个进程改了 save_dir"那一种，所以宁短勿长。
+    SAVE_ROOTS_TTL = 5.0
+
     def __init__(
         self,
         host: str = "127.0.0.1",
@@ -243,6 +247,9 @@ class ApiApp:
         self.runner = TaskRunner(self.bus, executor=self.executor)
         self.runtime: Optional[Runtime] = None
         self._lock = threading.Lock()
+        # 保存根名单的缓存，见 _save_roots。时间是单调钟，改系统时间不会把它提前失效。
+        self._save_roots_cache: Optional[List[Path]] = None
+        self._save_roots_at = 0.0
         # 退出信号：/api/system/shutdown 与 Ctrl+C 都汇到这里，主线程据此走收尾。
         # 早先那条接口是起个线程 os._exit(0)，把 main() 的 finally 整个跳过 ——
         # runtime.close() 里的 WAL checkpoint、断开浏览器、日志落盘全没了。
@@ -396,7 +403,22 @@ class ApiApp:
         把这些根一并收齐，`file_exists` 与 /api/media 的放行范围就是同一份，不会
         再出现「记录说文件在、点开却是 403」的错位。停用的档案也算：它们的历史
         产物同样要能预览。
+
+        这份名单是缓存的（`SAVE_ROOTS_TTL`），因为它的读法比写法多得多：
+        /api/media 每帧都要过一遍，媒体库滚一轮就是几十次 —— 而每次都要读设置项
+        再全表扫一遍主播档案。缓存返回的是**新列表**：`_open_roots` 会往上
+        append 日志目录，直接把缓存那份交出去等于把日志目录攒进放行名单。
         """
+        cached = self._save_roots_cache
+        now = time.monotonic()
+        if cached is not None and (now - self._save_roots_at) < self.SAVE_ROOTS_TTL:
+            return list(cached)
+        roots = self._collect_save_roots()
+        self._save_roots_cache = roots
+        self._save_roots_at = now
+        return list(roots)
+
+    def _collect_save_roots(self) -> List[Path]:
         roots: List[Path] = [DATA_ROOT]
 
         def add(value: Any) -> None:
@@ -417,6 +439,16 @@ class ApiApp:
             except Exception:  # noqa: BLE001 - 查不到档案就只留已收集的根
                 pass
         return roots
+
+    def invalidate_save_roots(self) -> None:
+        """改过保存位置（全局或某个主播的覆写）之后叫一声。
+
+        缓存只兜读多写少，兜不住"刚存完就按新目录取文件"这种顺序；写入侧显式
+        失效才是确定性的。TTL 只用来兜住从别的进程（命令行、直接改库）动过的
+        那一种 —— 那种没人会来叫这一声。
+        不加锁：并发最多是各自重算一遍，赋值本身是原子的。
+        """
+        self._save_roots_cache = None
 
     @staticmethod
     def _media_types(raw: str) -> List[str]:

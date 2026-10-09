@@ -7,6 +7,7 @@
 - 目录结构与命名模板
 - 分享文案自动识别
 - 停止令牌、连续无数据、错误标记
+- 合集分页的游标推进保护（不推进就当场停）
 - 主页批量（按 author 表逐位采集）：跳过停用与无链接、单人失败不打断整批、停止信号生效
  - 单条作品：详情接口（`aweme_detail`）解析、作者只用于目录/记录、不写主页清单
 
@@ -40,6 +41,7 @@ from core.services.author_service import find_record_by_url  # noqa: E402
 from core.storage import ConfigDB  # noqa: E402
 
 import core.services.download_service.authors as authors_mod  # noqa: E402
+import core.services.download_service.collect as collect_mod  # noqa: E402
 import core.services.download_service.pacing as pacing  # noqa: E402
 from core.services.download_service import SSR_POLL_INTERVAL  # noqa: E402
 
@@ -225,6 +227,26 @@ class FakeFetcher(FetcherPort):
                    token: Optional[CancellationTokenPort] = None) -> Dict[str, Any]:
         self.json_calls.append(url)
         return self.api_payload
+
+
+class PagedFetcher(FakeFetcher):
+    """fetch_json 按调用次序回吐多页 —— 合集分页只有回吐不同页才测得出来。
+
+    页用完之后回 `has_more: False`：万一推进保护失效，测试也只是"多跑几页"，
+    不会把套件挂在死循环里。
+    """
+
+    def __init__(self, pages: List[Dict[str, Any]]) -> None:
+        super().__init__()
+        self.pages = pages
+
+    def fetch_json(self, url: str, headers: Optional[Dict[str, str]] = None,
+                   token: Optional[CancellationTokenPort] = None) -> Dict[str, Any]:
+        self.json_calls.append(url)
+        index = len(self.json_calls) - 1
+        if index < len(self.pages):
+            return self.pages[index]
+        return payload([], has_more=False)
 
 
 # ---------------- 测试数据 ----------------
@@ -491,6 +513,83 @@ def test_collection() -> None:
               fetcher.jobs[0].dest if fetcher.jobs else "")
         service.close()
         service.db.close()
+
+
+COLLECTION_FRONT = {
+    "aweme": {"detail": {
+        "authorInfo": {"nickname": "合集作者"},
+        "mixInfo": {"mixId": "7123456", "mixName": "我的合集"},
+    }}
+}
+
+
+def collection_page(aweme_id: str, has_more: bool,
+                    cursor: Any = None) -> Dict[str, Any]:
+    """一页合集接口响应。cursor 传 None 表示接口**没带**这个字段。"""
+    page = payload([video_aweme(aweme_id, f"合集作品 {aweme_id}")], has_more=has_more)
+    if cursor is not None:
+        page["cursor"] = cursor
+    return page
+
+
+def run_collection(pages: List[Dict[str, Any]],
+                   cap: Optional[int] = None) -> Dict[str, Any]:
+    """跑一次合集采集，回吐接口调用次序、日志与任务数。cap 把页数上限调小。"""
+    with tempfile.TemporaryDirectory() as raw:
+        browser = FakeBrowser(front_data=COLLECTION_FRONT)
+        fetcher = PagedFetcher(pages)
+        service = make_service(Path(raw), browser, fetcher)
+        real_cap = collect_mod.MAX_COLLECTION_PAGES
+        if cap is not None:
+            collect_mod.MAX_COLLECTION_PAGES = cap
+        try:
+            service.download_collection("https://www.douyin.com/collection/7123456")
+        finally:
+            collect_mod.MAX_COLLECTION_PAGES = real_cap
+            service.close()
+            service.db.close()
+        return {"calls": list(fetcher.json_calls), "logs": list(service._logs),
+                "jobs": len(fetcher.jobs)}
+
+
+def test_collection_paging() -> None:
+    """合集分页的推进保护（P2）：接口说还有下一页，游标必须真的换一个值。
+
+    老写法是 `cursor = payload.get("cursor") or cursor` —— 接口回 has_more=true
+    却不给新游标（或给了同一个）时就是原地踏步：任务不报错、不结束，一遍遍重下
+    同一批作品，直到用户手动点停止。四种坏形状各测一条，再加页数兜底。
+    """
+    section("[4b] 合集分页推进保护")
+
+    out = run_collection([collection_page("3101", True, 10),
+                          collection_page("3102", False)])
+    check("游标推进时继续翻下一页", len(out["calls"]) == 2, str(out["calls"]))
+    check("第一页从 cursor=0 开始", "cursor=0" in out["calls"][0], out["calls"][0])
+    check("第二页用上接口回的游标", "cursor=10" in out["calls"][1], out["calls"][1])
+
+    # 数字游标换成字符串也算推进：抖音这几个字段类型不稳，别把"变了但换了类型"
+    # 误判成原地踏步，那样会把正常的合集在第 1 页就掐掉。
+    out = run_collection([collection_page("3111", True, "20"),
+                          collection_page("3112", False)])
+    check("字符串游标也算推进", len(out["calls"]) == 2 and "cursor=20" in out["calls"][1],
+          str(out["calls"]))
+
+    out = run_collection([collection_page("3121", True, 0)])
+    check("游标没变时当场停止", len(out["calls"]) == 1, str(out["calls"]))
+    check("游标没变要说清楚原因",
+          any("没推进翻页游标" in line for line in out["logs"]), str(out["logs"][-2:]))
+
+    out = run_collection([payload([video_aweme("3131", "合集作品")], has_more=True)])
+    check("接口不带游标时当场停止", len(out["calls"]) == 1, str(out["calls"]))
+    check("接口不带游标也要说清楚",
+          any("没推进翻页游标" in line for line in out["logs"]), str(out["logs"][-2:]))
+
+    # 兜底：游标来回晃（0→1→0→1…）时单靠"变了吗"拦不住，得有页数上限。
+    pages = [collection_page(f"32{i:02d}", True, i % 2) for i in range(1, 8)]
+    out = run_collection(pages, cap=3)
+    check("翻页到上限就停", len(out["calls"]) == 3, str(out["calls"]))
+    check("到上限要说出来", any("已到上限" in line for line in out["logs"]),
+          str(out["logs"][-2:]))
 
 
 def test_favorite() -> None:
@@ -1542,6 +1641,7 @@ def main() -> int:
     test_cli_share_text()
     test_like()
     test_collection()
+    test_collection_paging()
     test_favorite()
     test_batch()
     test_batch_error_mark()

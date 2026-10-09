@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import time
 import urllib.parse
 from pathlib import Path
@@ -170,6 +171,8 @@ class PlaywrightBrowser(BrowserPort):
         # 只有走完 _bootstrap 才算真就绪。不能用 `browser is not None` 当判据：
         # 连接/启动半途失败时 browser 已经有值，那样会看着"就绪"其实什么都不能用。
         self._ready = False
+        # 建连那把锁（可重入：_bootstrap 会再走 _safe_goto → 回到 ensure_ready）
+        self._init_lock = threading.RLock()
 
     @property
     def is_attached(self) -> bool:
@@ -190,23 +193,31 @@ class PlaywrightBrowser(BrowserPort):
         if sync_playwright is None:
             raise RuntimeError("未安装 playwright，请先 pip install playwright")
 
-        try:
-            if self._cdp_endpoint:
-                self._attach_remote()
-            else:
-                self._reject_headless_launch()
-                self._launch_own()
-        except BaseException:
-            # 连接/启动没成功就回滚。不回滚会留下"self.browser 有值、self.page 为
-            # None"的半死状态：下一次 ensure_ready 看着就绪直接返回，而
-            # set_cdp_endpoint 又以"已就绪"为由拒绝重连 —— 用户只能重启内核，
-            # 那条 CDP 连接和 Playwright 驱动也一直挂着。
-            self._abort_init()
-            raise
+        # 建连要上锁。此前只靠"所有会碰 Playwright 的操作都排到那颗单线程
+        # executor 上"这条约定，但 CLI 与诊断工具（tools/diagnose_frontpage.py）
+        # 不走那条队：两个线程同时进来就是两次 connect_over_cdp，后一次把前一次的
+        # 驱动句柄盖掉，留下一个没人负责停的 Playwright 驱动线程。
+        # 用可重入锁：_bootstrap 里还会再走 _safe_goto，那条路可能回到本方法。
+        with self._init_lock:
+            if self._ready:  # 排队期间别人已经建好了
+                return
+            try:
+                if self._cdp_endpoint:
+                    self._attach_remote()
+                else:
+                    self._reject_headless_launch()
+                    self._launch_own()
+            except BaseException:
+                # 连接/启动没成功就回滚。不回滚会留下"self.browser 有值、self.page 为
+                # None"的半死状态：下一次 ensure_ready 看着就绪直接返回，而
+                # set_cdp_endpoint 又以"已就绪"为由拒绝重连 —— 用户只能重启内核，
+                # 那条 CDP 连接和 Playwright 驱动也一直挂着。
+                self._abort_init()
+                raise
 
-        self.page.on("response", self._on_response)
-        self._bootstrap()
-        self._ready = True
+            self.page.on("response", self._on_response)
+            self._bootstrap()
+            self._ready = True
 
     def _abort_init(self) -> None:
         """初始化中途失败的回滚：停掉 Playwright 驱动、把字段复位。
@@ -329,12 +340,33 @@ class PlaywrightBrowser(BrowserPort):
             "Object.defineProperty(navigator, 'webdriver', { get: () => undefined });"
         )
 
+    def _is_marker_page(self, url: str) -> bool:
+        """这一页是不是外壳那块浏览器视图。
+
+        路径逐字比，不再用「url 里含 marker」判定：视图加载的就是
+        `http://127.0.0.1:<端口>/__browser_view`，而子串判定允许任何一个 URL 里
+        出现这段串的页面冒充接管目标（抖音页面里的一个链接、一个
+        `?x=__browser_view` 的分享页都算）。接管拿到的是**带着登录态的那个
+        上下文**，认错页面等于把它交给了一个不相干的站点。
+        """
+        try:
+            parts = urllib.parse.urlsplit(url)
+        except ValueError:
+            return False
+        if parts.scheme not in ("http", "https"):
+            return False
+        host = (parts.hostname or "").lower().rstrip(".")
+        if host not in ("127.0.0.1", "localhost", "::1"):
+            return False
+        marker = str(self._attach_marker or BROWSER_VIEW_MARKER).strip("/")
+        return parts.path.rstrip("/") == f"/{marker}"
+
     def _attach_remote(self) -> None:
         """接管 Electron 内的浏览器视图。
 
         难点是「认出哪个页面」：Electron 一旦开了 remote-debugging-port，
         UI 主窗口和其它窗口都会出现在 target 列表里。约定扮演浏览器视图的那个页面
-        先加载含有标记的本地 URL（见 server 的 /__browser_view），这里按它筛选。
+        先加载本地占位页 `/__browser_view`，这里按它逐字筛选（见 _is_marker_page）。
         """
         self.ctx.state("starting", "连接内嵌浏览器")
         cleared = strip_proxy_env()
@@ -358,7 +390,7 @@ class PlaywrightBrowser(BrowserPort):
             pages.extend(context.pages)
         target = None
         for page in pages:
-            if self._attach_marker in (page.url or ""):
+            if self._is_marker_page(page.url or ""):
                 target = page
                 break
         if target is None:

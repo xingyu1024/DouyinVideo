@@ -41,6 +41,68 @@ QUERY_TOKEN_PATHS = ("/api/events", "/api/media")
 # 接口发跨源请求并读到响应体（token 仍是硬门槛，但没必要再送一层便利）。
 _LOOPBACK_ORIGIN = re.compile(r"^http://(?:127\.0\.0\.1|localhost)(?::\d{1,5})?$")
 
+# 请求体上限。真实最大的一路是外壳推 cookie（/api/cookies/import），量级几十 KB；
+# 2 MB 是几十倍余量。定这个数不是为了挡大包，是为了让"Content-Length 说多少就
+# 读多少"这条到此为止 —— 那个长度是对端给的，读之前先按它分配内存，一个失手或
+# 恶意的客户端就能把内核顶爆。
+MAX_BODY_BYTES = 2 * 1024 * 1024
+
+# 一次最多取回多少行。界面自己的档位最大 100 条/页、媒体库一页 60 张，这两个上限
+# 给的是"接口允许被传多大的数"，不是"界面会取多少"：limit 会原样进 SQL 的 LIMIT，
+# 一个 8 位数就是一次全表拉取 + 全表序列化。
+MAX_ROWS = 2000
+MAX_PAGE_SIZE = 200
+
+# /api/browser/open 的落点白名单。内嵌浏览器是"登录态所在的那个 Chromium"，
+# 让它 goto 任意站点等于把这份登录态送到对方眼前（对方能种 cookie、能读跳转）。
+# 界面只用它打开主播主页、作品页和登录/验证页，全在抖音这一族里；要加域名就该是
+# 一次有意识的决定，而不是"反正不筛"。协议只放 http/https：file: 会让登录态去读
+# 本地磁盘，javascript:/data: 是现成的自造页面手法。
+OPEN_URL_HOSTS = ("douyin.com", "iesdouyin.com")
+
+# 白名单里的第二档：内核自己的那张占位页。它是 http://127.0.0.1:<本端口> 上的一个
+# 固定路径，除了"验一次导航真的可用"没有别的用途 —— 离线端到端测试就靠它
+# （外网不可达时仍能验收 CDP 接管与导航），所以放行，但只放行这一个路径。
+_LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+# 每条连接的 socket 超时（读与写都受它管）。默认值是 None —— 也就是永不超时，
+# 于是"连上来不发请求"可以无限占着连接和线程（Slowloris 就是这么打的），
+# SSE 那边则是"客户端不再读、内核一直往一个没人收的 socket 里写"。
+# 20 秒比界面 SSE 的心跳间隔（15 秒）长，正常连接永远不会被它掐掉。
+SOCKET_TIMEOUT = 20.0
+
+# SSE 空闲多久发一次注释行心跳。EventSource 与中间代理都可能按空闲时间掐连接，
+# 而且有了心跳才能把"客户端已经走了"写成一次可观测的失败，而不是一直挂着。
+SSE_PING_INTERVAL = 15.0
+
+
+class _BodyTooLarge(Exception):
+    """请求体超过 MAX_BODY_BYTES。由 do_POST 翻成 413，不在 _body 里直接回响应 ——
+    正文还没读，先响应会把这条连接的下一个请求读歪。
+    """
+
+    def __init__(self, length: int) -> None:
+        super().__init__(f"请求体 {length} 字节，超过 {MAX_BODY_BYTES} 上限")
+        self.length = length
+
+
+def _open_url_ok(url: str) -> bool:
+    """URL 是否可以交给内嵌浏览器导航。解析不出来一律否。"""
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return False
+    if parts.scheme.lower() not in ("http", "https"):
+        return False
+    host = (parts.hostname or "").lower().rstrip(".")
+    if not host:
+        return False
+    if any(host == domain or host.endswith("." + domain) for domain in OPEN_URL_HOSTS):
+        return True
+    if host in _LOOPBACK_HOSTS and parts.path.rstrip("/") == VIEW_PAGE_PATH:
+        return True
+    return False
+
 
 def _same_token(provided: str, expected: str) -> bool:
     """常量时间比 token。先编码成 bytes 有两层意义：compare_digest 对 str 只
@@ -71,6 +133,9 @@ def _etag_matches(header: str, etag: str) -> bool:
 class ApiHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "DouyinKernel/1.0"
+    # StreamRequestHandler 的默认值是 None（永不超时）；这里给一个数，
+    # 让"挂着不读"的连接自己到期，而不是靠线程陪着它挂。
+    timeout = SOCKET_TIMEOUT
 
     # ---- 基础工具 ----
 
@@ -125,7 +190,9 @@ class ApiHandler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             try:
                 self.wfile.write(body)
-            except (BrokenPipeError, ConnectionAbortedError):
+            except OSError:
+                # 包含写出超时。对面已经不读了，这里再抛只会把一个正常关闭
+                # 记成一次内核异常
                 pass
 
     def _json(self, data: Any, status: int = 200) -> None:
@@ -135,8 +202,21 @@ class ApiHandler(BaseHTTPRequestHandler):
     def _fail(self, message: str, status: int = 400) -> None:
         self._json({"ok": False, "error": message}, status)
 
+    def _content_length(self) -> int:
+        """Content-Length 取非负整数；脏值按 0 处理。
+
+        脏值不能再往外抛：`do_POST` 原来是在 `_body()` 之后才进 try 的，一个
+        `Content-Length: abc` 就能让 `int()` 在 try 外面炸掉，连接被留在半句话上。
+        """
+        try:
+            return max(0, int(self.headers.get("Content-Length") or 0))
+        except (TypeError, ValueError):
+            return 0
+
     def _body(self) -> Dict[str, Any]:
-        length = int(self.headers.get("Content-Length") or 0)
+        length = self._content_length()
+        if length > MAX_BODY_BYTES:
+            raise _BodyTooLarge(length)
         if not length:
             return {}
         try:
@@ -153,19 +233,23 @@ class ApiHandler(BaseHTTPRequestHandler):
         except (TypeError, ValueError):
             return 0
 
-    def _query_int(self, key: str, default: int, minimum: int = 1) -> int:
+    def _query_int(self, key: str, default: int, minimum: int = 1,
+                   maximum: Optional[int] = None) -> int:
         """读一个整数查询参数。界面里改「看多少条」不该因为传了个脏值就 500。
 
         minimum 默认 1（页码、条数都没有 0）；像 run_id 这种「0 = 不过滤」的
         参数必须显式传 minimum=0，否则 0 会被钳成 1，界面就被悄悄按上了筛选。
+        maximum 是「这个参数会被原样送进 SQL 的 LIMIT」那类才需要 —— 下界挡的是
+        脏值，上界挡的是量：只钳下界的接口等于把「一次取多少」交给对端决定。
         """
         raw = urllib.parse.parse_qs(
             urllib.parse.urlparse(self.path).query
         ).get(key, [""])[0]
         try:
-            return max(minimum, int(raw))
+            value = max(minimum, int(raw))
         except (TypeError, ValueError):
             return default
+        return min(value, maximum) if maximum is not None else value
 
     def _query_text(self, key: str, default: str = "") -> str:
         raw = urllib.parse.parse_qs(
@@ -302,7 +386,10 @@ class ApiHandler(BaseHTTPRequestHandler):
                         break
                     self.wfile.write(chunk)
                     remain -= len(chunk)
-        except (BrokenPipeError, ConnectionAbortedError):
+        except OSError:
+            # 拖进度条拖到一半关掉预览、写出超时（SOCKET_TIMEOUT）都走这里。
+            # 头部已经发出去了，异常冒到 do_GET 的兜底还会再 `_fail` 一次 ——
+            # 那是一次发不出去也发不出去的响应。
             pass
 
     # ---- 路由 ----
@@ -359,10 +446,11 @@ class ApiHandler(BaseHTTPRequestHandler):
             # 这两张表会随时间无限增长，界面上要能调「看最近多少条」
             if path == "/api/records":
                 return self._json(self.app.records_payload(
-                    self._query_int("limit", 200),
+                    self._query_int("limit", 200, maximum=MAX_ROWS),
                     self._query_int("run_id", 0, minimum=0) or None,
                     page=self._query_int("page", 1),
-                    page_size=self._query_int("page_size", 0),
+                    page_size=self._query_int("page_size", 0, minimum=0,
+                                              maximum=MAX_PAGE_SIZE),
                     order=self._query_text("order", "downloaded"),
                     direction=self._query_text("dir", "desc"),
                     author_uid=self._query_text("author_uid", ""),
@@ -374,15 +462,16 @@ class ApiHandler(BaseHTTPRequestHandler):
                 return self._json(self.app.record_filters_payload())
             if path == "/api/runs":
                 return self._json(self.app.runs_payload(
-                    self._query_int("limit", 50),
+                    self._query_int("limit", 50, maximum=MAX_ROWS),
                     page=self._query_int("page", 1),
-                    page_size=self._query_int("page_size", 0),
+                    page_size=self._query_int("page_size", 0, minimum=0,
+                                              maximum=MAX_PAGE_SIZE),
                 ))
             # 主页清单要分页、筛选、搜索，参数多，单独走一条分支
             if path == "/api/authors":
                 return self._json(self.app.authors_payload(
                     page=self._query_int("page", 1),
-                    page_size=self._query_int("page_size", 20),
+                    page_size=self._query_int("page_size", 20, maximum=MAX_PAGE_SIZE),
                     status=self._query_text("status", "all"),
                     keyword=self._query_text("q", ""),
                     sort=self._query_text("sort", "default"),
@@ -402,7 +491,20 @@ class ApiHandler(BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
         if not self._auth_ok():
             return self._fail("token 无效", 401)
-        payload = self._body()
+        try:
+            payload = self._body()
+        except _BodyTooLarge as exc:
+            # 超限就一个字节都不读，同时关掉 keep-alive：正文留在 socket 里，
+            # 下一条请求会把剩下的字节当请求行解析。
+            self.close_connection = True
+            self.app.bus.publish(
+                "log",
+                message=f"已拒绝超大请求体：{path} 声明 {exc.length // 1024} KB，"
+                        f"上限 {MAX_BODY_BYTES // 1024} KB",
+                level="warn",
+            )
+            return self._fail(
+                f"请求体过大（{exc.length // 1024} KB，上限 {MAX_BODY_BYTES // 1024} KB）", 413)
         try:
             result = self._dispatch_post(path, payload)
             self._json(result if result is not None else {"ok": True})
@@ -466,6 +568,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                 db.save_download_settings(**items)
             except ValueError as exc:
                 return {"ok": False, "error": str(exc)}
+            app.invalidate_save_roots()
             app.service.apply_settings()
             return {"ok": True, "saved": len(items),
                     "settings": app.settings_payload()}
@@ -476,6 +579,7 @@ class ApiHandler(BaseHTTPRequestHandler):
             if problem:
                 return {"ok": False, "error": problem}
             saved = db.set_setting(key, value)
+            app.invalidate_save_roots()
             app.service.apply_settings()
             return {"ok": True, "key": key, "value": saved,
                     "settings": app.settings_payload()}
@@ -570,7 +674,7 @@ class ApiHandler(BaseHTTPRequestHandler):
             return {"ok": app.ask_channel.answer(key, text)}
 
         if path == "/api/browser/attach":
-            return self._attach_browser(int(payload.get("port", 0) or 0))
+            return self._attach_browser(payload.get("port"))
         if path == "/api/browser/open":
             return self._browser_open(str(payload.get("url", "")))
         if path == "/api/browser/init":
@@ -723,6 +827,7 @@ class ApiHandler(BaseHTTPRequestHandler):
             fields["enabled"] = 1 if payload["enabled"] else 0
         if fields:
             app.db.update_author(author_id, **fields)
+            app.invalidate_save_roots()
             if "save_dir" in fields:
                 # 这点必须在日志里说清楚：改的只是"以后的落点"，已有文件不搬
                 app.api_context.log(
@@ -818,8 +923,20 @@ class ApiHandler(BaseHTTPRequestHandler):
         return {"ok": True, "path": str(target),
                 "size": target.stat().st_size if target.exists() else 0}
 
-    def _attach_browser(self, port: int) -> Dict[str, Any]:
-        """接管 Electron 的内嵌浏览器视图。"""
+    def _attach_browser(self, raw_port: Any) -> Dict[str, Any]:
+        """接管 Electron 的内嵌浏览器视图。
+
+        端口先校验再接管：0 表示「用启动时带的那个」，其余必须是真实 TCP 端口。
+        这个数会原样拼进 connect_over_cdp 的目标串，不校验的话 `port=99999` 拼出
+        一个非法 endpoint，失败信息落在 Playwright 那句里，看不出是自己传错了。
+        """
+        try:
+            port = int(raw_port or 0)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "CDP 端口不合法：要是一个整数"}
+        if port and not 1 <= port <= 65535:
+            return {"ok": False, "error": f"CDP 端口 {port} 不在 1–65535 之内"}
+
         def action() -> Dict[str, Any]:
             browser = self.app.runtime.browser
             if browser.is_attached:
@@ -836,6 +953,12 @@ class ApiHandler(BaseHTTPRequestHandler):
         return self.app.in_kernel_thread(action, timeout=90)
 
     def _browser_open(self, url: str) -> Dict[str, Any]:
+        url = (url or "").strip()
+        # 挡在内核线程之外：这是一次导航目的地的问题，不该占着排队执行的位置才被发现
+        if not _open_url_ok(url):
+            self.app.api_context.log(f"已拒绝导航到白名单之外的地址：{url[:120]}", "warn")
+            return {"ok": False, "error": "只允许打开抖音页面（或内核自己的浏览器视图占位页）"}
+
         def action() -> Dict[str, Any]:
             browser = self.app.runtime.browser
             if not getattr(browser, "page", None):
@@ -877,7 +1000,7 @@ class ApiHandler(BaseHTTPRequestHandler):
         try:
             while True:
                 try:
-                    event = queue_.get(timeout=15)
+                    event = queue_.get(timeout=SSE_PING_INTERVAL)
                 except Exception:  # queue.Empty
                     self._write_raw(": ping\n\n")
                     continue
@@ -888,7 +1011,13 @@ class ApiHandler(BaseHTTPRequestHandler):
                 if event.get("kind") == "bye":
                     break
         except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
-            pass
+            pass  # 客户端正常离开（刷新界面、关窗口），每一次重连都会走这里一遍
+        except OSError as exc:
+            # 剩下的 OSError 里最常见的是写出超时。原来 socket.timeout 会一路冒到
+            # handle_one_request，被记成一句「Request timed out」—— 现象是 stderr 里
+            # 莫名其妙出现超时，其实只是一个不再读的客户端，这里把它说清楚。
+            self.app.bus.publish(
+                "log", message=f"事件流写出超时，已断开：{exc}", level="warn")
         finally:
             self.app.bus.unsubscribe(queue_)
 
@@ -898,8 +1027,8 @@ class ApiHandler(BaseHTTPRequestHandler):
                         f"data: {json.dumps(event, ensure_ascii=False, default=str)}\n\n")
 
     def _write_raw(self, text: str) -> None:
-        try:
-            self.wfile.write(text.encode("utf-8"))
-            self.wfile.flush()
-        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
-            raise
+        """直接写一条 SSE 帧。异常一律往上抛，由 `_stream_events` 分辨
+        「正常离开」与「写出超时」—— 这里吞掉就分不出这两种了。
+        """
+        self.wfile.write(text.encode("utf-8"))
+        self.wfile.flush()
