@@ -90,11 +90,12 @@ def test_temp_db():
         db.add_download_item("like", "https://b/")
         check("去重后条数", db.download_list_count() == 2, db.download_list_count())
         check("按类型过滤", len(db.get_download_list("home")) == 1)
+        rejected = False
         try:
             db.add_download_item("bad", "https://c/")
-            check("非法类型抛错", False)
         except ValueError:
-            check("非法类型抛错", True)
+            rejected = True
+        check("非法类型抛错", rejected, "没有抛错")
 
         section("[6] 临时库：错误标记与清除")
         db.mark_download_error("https://a/", "数据加载异常")

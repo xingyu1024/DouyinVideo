@@ -34,7 +34,7 @@ sys.path.insert(0, str(ROOT))
 
 from app.bootstrap import PROXY_ENV_KEYS  # noqa: E402
 
-from tools.testkit import check, find_spellcheck_shells, finish, section  # noqa: E402
+from tools.testkit import check, find_spellcheck_shells, finish, section, skip  # noqa: E402
 
 
 # 模拟抖音页面的两种常见写法：直接改 location，以及 window.open 拉起 App
@@ -209,7 +209,7 @@ def scenario_allowlist() -> None:
     ]
     exe = UI / "node_modules" / "electron" / "dist" / "electron.exe"
     if not exe.exists():
-        check("跳过白名单单测（Electron 未安装）", True)
+        skip("白名单单测（security.js 的 isAllowedUrl）", "Electron 未安装")
         return
 
     env = clean_env()

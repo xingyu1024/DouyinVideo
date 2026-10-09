@@ -17,7 +17,7 @@ from app.server import ApiApp
 from core.cancel import CancellationToken
 from core.domain import DownloadJob, DownloadResult
 from tools.suites.server.harness import Client, FakeService
-from tools.testkit import check, section
+from tools.testkit import check, section, skip
 
 
 def scenario_task_and_events(client: Client, app: ApiApp) -> None:
@@ -42,6 +42,10 @@ def scenario_task_and_events(client: Client, app: ApiApp) -> None:
         except Exception as exc:  # noqa: BLE001
             received.append({"kind": "__error__", "error": str(exc)})
 
+    # subscribe() 先把最近历史塞进新队列（避免界面刚连上时一片空白）。连接前
+    # 队列里已有的那批 id 就是判据：首条落在里面，才说明"连上即有内容"是补发
+    # 而不是碰巧赶上了一条新事件。
+    pre_ids = {int(e.get("id", 0)) for e in app.bus.recent()}
     thread = threading.Thread(target=drain, daemon=True)
     thread.start()
     time.sleep(0.6)
@@ -96,8 +100,15 @@ def scenario_task_and_events(client: Client, app: ApiApp) -> None:
     check("SSE 收到 progress 事件", "progress" in kinds, str(kinds)[:200])
     check("SSE 收到 state 事件", "state" in kinds, str(kinds)[:200])
     check("SSE 收到 task 结束事件", "task" in kinds, str(kinds)[:200])
-    if kinds:
-        check("首条是历史补发（连上即有内容）", True)
+    if pre_ids and received and "id" in received[0]:
+        check("首条是历史补发（连上即有内容）",
+              int(received[0]["id"]) in pre_ids,
+              f"首条 id={received[0].get('id')}，连接前的历史里有 {sorted(pre_ids)[:3]}…")
+        ids = [int(e.get("id", 0)) for e in received if "id" in e]
+        check("事件按 id 递增（旧事件与重复不会再来一遍）",
+              all(b > a for a, b in zip(ids, ids[1:])), str(ids[:6]))
+    else:
+        skip("历史补发与 id 递增", "连接前没有历史事件，或一条都没收到")
     check("没有 SSE 层错误", not any(k == "__error__" for k in kinds),
           str([e for e in received if e.get("kind") == "__error__"])[:200])
 

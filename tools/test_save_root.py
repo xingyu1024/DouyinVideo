@@ -251,7 +251,7 @@ def test_real_history_compatible():
     section("【7】真实库只读核对：250 条历史记录的格式没被换掉")
     db_path = ROOT / "config" / "config.db"
     if not db_path.is_file():
-        check("（无真实库，跳过）", True)
+        skip("真实库历史格式核对", "没有 config/config.db")
         return
     con = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
     try:
@@ -259,7 +259,7 @@ def test_real_history_compatible():
     finally:
         con.close()
     if not rows:
-        check("（真实库里没有下载记录，跳过）", True)
+        skip("真实库历史格式核对", "库里没有下载记录")
         return
     absolute = [r[0] for r in rows if os.path.isabs(str(r[0]))]
     check("历史 file_path 全是相对串（to_data_relative 不会改写它们）",

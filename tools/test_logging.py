@@ -101,7 +101,17 @@ def main() -> int:
         log.close()
         check("第三方日志进文件", "连接被重置" in content, content[-200:])
         check("带 logger 名", "[urllib3]" in content)
-        check("uninstall 后不再写入", True)
+        # close() 里带着 uninstall_logging，这条判的就是"卸载之后标准 logging 真的
+        # 不再往这个文件写"。挂一个 NullHandler 只为让 root 有 handler 接住，
+        # 否则 lastResort 会把这行写到 stderr，看着像测试自己在报警。
+        before = log.path.read_text(encoding="utf-8")
+        probe = logging.getLogger("urllib3")
+        sink = logging.NullHandler()
+        probe.addHandler(sink)
+        probe.warning("卸载之后的写入")
+        check("uninstall 后不再写入", log.path.read_text(encoding="utf-8") == before,
+              "close() 之后仍有内容落盘")
+        probe.removeHandler(sink)
 
     section("[4] 运行信息头")
     with tempfile.TemporaryDirectory() as raw:

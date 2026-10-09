@@ -37,8 +37,12 @@ jobs:
       - name: 同步 Python 依赖（含 PyInstaller）
         run: uv sync --frozen
 
-      # 当前 runner 上可跑的 20 套：跳过真起 Electron 的协议守卫与 UI e2e。
-      # 其余 6 个“只调 node 读源码”的契约套件也在这一档里，不会再漏跑。
+      # CI 基线 = 20 套 / 1695 项（本机同一条命令实测，49.4s）。
+      # 排除的是 test_protocol_guard.py 与 test_ui_e2e.py 这两套**真起 electron.exe**
+      # 的：它们要图形环境，还要一个干净的 DY_DATA_ROOT，在 runner 上跑起来
+      # 不稳，所以口径就写"CI 20 套"，另外 2 套只在本机全量里算。
+      # 其余 6 个"只调 node 读源码"的契约套件（含出包契约 test_packaging.py）
+      # 也在这一档里，不会再漏跑。
       - name: 全量回归（跳过必须真起 Electron 的两套）
         run: uv run python tools/run_tests.py --skip-electron
 
@@ -64,9 +68,18 @@ jobs:
 
       # package.json 的 dist 固定带 --publish never：electron-builder 在 tag 上
       # 默认会尝试自己发布 GitHub Release；上传统一交给最后一步的 gh release。
+      #
+      # 签名：证书挂到仓库 secrets 上以后，下面两个变量就把 builder 接上了
+      # （WIN_CSC_LINK 可以是 pfx 的 https 链接，也可以是文件路径）。没挂时它们是
+      # 空串，builder 走无证书分支——这里不需要加条件，因为 build_release.ps1 第 7 步
+      # 按"这一次到底给没给签名输入"判：给了就必须签成 Valid，没给就照常出包并把
+      # "未签名"打在日志里。yml 里的 forceCodeSigning 仍留 false，原因见那段注释。
       - name: 出包（PyInstaller + electron-builder + portable zip）
         if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
         shell: powershell
+        env:
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
         run: powershell -ExecutionPolicy Bypass -File packaging\build_release.ps1
 
       - name: 上传构建产物
@@ -79,6 +92,9 @@ jobs:
             dist/app/DouyinVideo-Setup-*.exe.blockmap
             dist/app/DouyinVideo-*-portable.zip
             dist/app/latest.yml
+            # 出包溯源（commit / 分支 / 工作树干净与否 / 构建时间 / run id）。
+            # 几天后回头看某个包"带没带上那次修复"，凭据就是这份文件。
+            dist/app/build-info.json
           if-no-files-found: error
 
   release:
@@ -109,6 +125,7 @@ jobs:
             "release-assets/DouyinVideo-Setup-$v.exe.blockmap"
             "release-assets/DouyinVideo-$v-portable.zip"
             "release-assets/latest.yml"
+            "release-assets/build-info.json"
           )
           gh release view $tag --repo $env:GH_REPO *> $null
           if ($LASTEXITCODE -eq 0) {

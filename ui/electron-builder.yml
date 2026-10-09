@@ -34,6 +34,11 @@ extraResources:
     to: kernel
   - from: resources-stage/ui-dist
     to: ui-dist
+  # 出包溯源（commit / 分支 / 工作树干净与否 / 构建时间 / 谁打的）。
+  # 内核启动时把它读进日志首屏（core/build_info.py）——"装出去的那个包带没带上
+  # 那次修复"以后有一行可看，不必解包。源码态没有这个文件，那一行也就不写。
+  - from: resources-stage/build-info.json
+    to: build-info.json
 
 win:
   target:
@@ -47,7 +52,17 @@ nsis:
   allowToChangeInstallationDirectory: true
   deleteAppDataOnUninstall: false   # 下载产物与 cookie 是用户资产，卸载不许碰
 
-# 暂不签名（内测阶段先吃 SmartScreen 蓝条），见设计稿 §7 的升级路径
+# 签名：本机与 CI 都还没有证书，所以这里保持 false —— 但**原因要说清**，
+# 否则下一个人会以为改成 true 只是"以后再说"：
+# builder 的 forceCodeSigning 是整场配置级别的开关，钉在 26.12.0 的
+# `app-builder-lib/out/winPackager.js` 里，没签成功就抛
+# 「App is not signed and "forceCodeSigning" is set to true」，同文件还有一条
+# 「signExecutable/signAndEditExecutable 与 forceCodeSigning 不能同时存在」。
+# 也就是说把它改 true 而手上没证书，等于本机与 CI 的出包**全红**。
+# 真正拦住"该签名却没签"的闸门在 packaging/build_release.ps1 第 7 步：
+# 给了签名输入（WIN_CSC_LINK / CSC_LINK，或 Azure Trusted Signing 的
+# win.azureSignOptions + DY_REQUIRE_SIGNATURE=1）而产物 Authenticode 不是 Valid
+# 就中止出包。上证书时这里再改 true，当作第二道闸（设计稿 §7 的升级路径）。
 forceCodeSigning: false
 
 # 发布源（M5 已接线）：与真实远端 xingyu1024/DouyinVideo 对齐。

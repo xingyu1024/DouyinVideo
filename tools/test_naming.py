@@ -123,11 +123,12 @@ def scenario_storage():
             ("datetime_format", "%Q"),
         ]
         for key, value in bad_cases:
+            rejected = False
             try:
                 db.save_name_rule(**{key: value})
-                check(f"{key}={value!r} 被拒绝", False, "没有抛错")
             except ValueError:
-                check(f"{key}={value!r} 被拒绝", True)
+                rejected = True
+            check(f"{key}={value!r} 被拒绝", rejected, "没有抛错")
         after = db.get_name_rule()
         check("拒绝后原值未被污染", after["video_name"] == "%desc_%id", after)
 

@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from tools.suites.ui_e2e.harness import Desktop
-from tools.testkit import check, section
+from tools.testkit import check, section, skip
 
 
 def check_api_surface(desktop: Desktop) -> None:
@@ -96,4 +96,4 @@ def check_api_surface(desktop: Desktop) -> None:
               all(row.get("task_run_id") == first for row in filtered.get("rows", [])),
               f"任务 #{first}，拿到 {len(filtered.get('rows', []))} 行")
     else:
-        print("  [跳过] 没有任务历史，跳过按任务过滤的检查")
+        skip("按任务过滤的检查", "没有任务历史")

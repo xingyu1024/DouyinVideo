@@ -37,7 +37,7 @@ from tools.suites.ui_e2e import (  # noqa: E402
     clean_env,
     seed,
 )
-from tools.testkit import check, find_spellcheck_shells, section, summary  # noqa: E402
+from tools.testkit import check, find_spellcheck_shells, section, skip, summary  # noqa: E402
 
 
 def main() -> int:
@@ -116,7 +116,7 @@ def main() -> int:
 
         section("【3】内嵌浏览器（POC 的核心结论）")
         if parsed.skip_browser:
-            print("  [跳过]")
+            skip("内嵌浏览器接管与导航", "命令行要了 --skip-browser")
         else:
             status, result = desktop.call("POST", "/api/browser/attach",
                                           {"port": desktop.cdp_port}, timeout=60)

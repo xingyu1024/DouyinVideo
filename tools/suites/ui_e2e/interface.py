@@ -7,7 +7,7 @@ import json
 import re
 from urllib.parse import parse_qs, urlparse
 
-from tools.testkit import check, section
+from tools.testkit import check, section, skip
 from tools.test_ui_style import load_tokens
 
 
@@ -493,7 +493,7 @@ def _check_authors(page, switch):
               page.locator('[data-test="row-check"]').count() == row_count,
               f"{row_count} 行 / {page.locator('[data-test=\"row-check\"]').count()} 个按钮")
     else:
-        print("  [跳过] 清单里没有数据，跳过行内采集按钮的检查")
+        skip("行内采集按钮的检查", "清单里没有数据")
     # 表格必须被卡片包住：滚动只发生在卡片内，窗口收窄时不顶破页面边界
     fit = page.evaluate(TABLE_CARD_FIT, '[data-test="authors-table"]') or {}
     check("清单表格包在卡片里、内容不越出卡片", fit.get("fits") is True, str(fit))
@@ -633,7 +633,7 @@ def _check_authors(page, switch):
         page.locator('[data-test="edit-cancel"]').first.click()
         page.wait_for_timeout(420)
     else:
-        print("  [跳过] 清单里没有数据，跳过修改弹窗的检查")
+        skip("修改弹窗的检查", "清单里没有数据")
 
     return row_count
 
@@ -694,7 +694,7 @@ def _check_records(page, switch):
             page.locator('[data-test^="tl-"]').nth(0).click()
             page.wait_for_timeout(300)
     else:
-        print("  [跳过] 任务历史为空，跳过流水与详情列的检查")
+        skip("流水与详情列的检查", "任务历史为空")
 
     page.locator('[data-test="record-tabs"] .n-tabs-tab').nth(1).click()
     page.wait_for_timeout(520)
@@ -741,7 +741,7 @@ def _check_records(page, switch):
               isinstance(overflow, int) and 0 <= overflow <= 1,
               f"溢出 {overflow}px / 可视 {hover_col.get('client')}px")
     else:
-        print("  [跳过] 作品记录没有数据，跳过固定列底色与横向溢出的检查")
+        skip("固定列底色与横向溢出的检查", "作品记录没有数据")
 
     # 表尾钉在内容区下沿：卡片按内容收之后，清空与分页贴着窗口底（清单页一直是这么写的，
     # 记录页 2026-10-07 才对齐）。判据 = 表尾底边离页面内容框底边不超过 2px ——
@@ -816,7 +816,7 @@ def _check_records(page, switch):
             page.keyboard.press("Escape")
             page.wait_for_timeout(500)
         else:
-            print("  [跳过] 这一页没有文件仍在的视频，跳过封面格预览检查")
+            skip("封面格预览检查", "这一页没有文件仍在的视频")
 
         page.locator('[data-view="table"]').click()
         page.wait_for_timeout(500)
@@ -824,7 +824,7 @@ def _check_records(page, switch):
               page.locator('[data-test="records-table"]').count() == 1
               and page.locator('[data-test="records-grid"]').count() == 0)
     else:
-        print("  [跳过] 作品记录没有数据，跳过封面网格的检查")
+        skip("封面网格的检查", "作品记录没有数据")
 
     # ---- 按类型筛选（2026-10-08 用户：「下载记录里还要再加一个按作品类型分类的下拉框」）
     #      判据三件：请求真带了 media_type（服务端筛，不是这一页在前端滤）、
@@ -919,7 +919,7 @@ def _check_records(page, switch):
             clear = page.locator('[data-test="run-filter"] .chip-x')
             check("任务筛选条带着一键「显示全部」", clear.count() == 1)
         else:
-            print("  [跳过] 任务历史为空，跳过「看这批作品」链路的检查")
+            skip("「看这批作品」链路的检查", "任务历史为空")
     finally:
         page.unroute(zero_route)
         if page.locator('[data-test="run-filter"]').count():
@@ -986,7 +986,7 @@ def _check_media(page, switch):
 
     if not wall.get("items"):
         check("库空着时给的是空态（不是一片白）", wall.get("empty") == 1, str(wall))
-        print("  [跳过] 库里没有下载记录，跳过媒体库网格的量测")
+        skip("媒体库网格的量测", "库里没有下载记录")
         return
 
     # P12：墙是**虚拟窗口**，DOM 里的格子数由"一屏放得下几行"决定，与总条数无关。
@@ -1040,14 +1040,14 @@ def _check_media(page, switch):
             page.keyboard.press("Escape")
             page.wait_for_timeout(300)
         else:
-            print("  [跳过] 媒体库里没有文件已丢失的记录，跳过缺失文件点击检查")
+            skip("缺失文件点击检查", "媒体库里没有文件已丢失的记录")
     finally:
         page.unroute(open_pattern)
 
     video = page.locator(
         '[data-test="media-item"][data-media="video"][data-file-exists="true"]')
     if video.count() == 0:
-        print("  [跳过] 媒体库里没有文件仍在的视频，跳过预览检查")
+        skip("预览检查", "媒体库里没有文件仍在的视频")
     else:
         check("点封面会打开预览弹窗", open_and_close(video))
         closed = page.evaluate(
@@ -1061,7 +1061,7 @@ def _check_media(page, switch):
     album = page.locator(
         '[data-test="media-item"][data-media="image_album"][data-file-exists="true"]')
     if album.count() == 0:
-        print("  [跳过] 媒体库里没有文件仍在的图集，跳过图集预览检查")
+        skip("图集预览检查", "媒体库里没有文件仍在的图集")
     else:
         check("点图集首图进预览弹窗（不是打开资源管理器）", open_and_close(album))
 
@@ -1115,7 +1115,7 @@ def _check_media(page, switch):
             page.locator(".n-base-select-option").nth(0).click()
             page.wait_for_timeout(900)
         else:
-            print("  [跳过] 记录里只有一个主播，跳过「按主播筛选」检查")
+            skip("「按主播筛选」检查", "记录里只有一个主播")
     finally:
         page.unroute(records_pattern)
         page.locator('[data-test="media-kinds"] [data-kind="all"]').click()
@@ -1141,7 +1141,7 @@ def _check_media(page, switch):
 
     head = wall_now()
     if not head.get("items"):
-        print("  [跳过] 墙上没有格子，跳过窗口化检查")
+        skip("窗口化检查", "墙上没有格子")
     else:
         scroll_to_bottom()
         mid = wall_now()
@@ -1212,7 +1212,7 @@ def _check_media(page, switch):
         end = wall_now()
         loaded, total_n = end.get("loaded") or "", end.get("count") or ""
         if not loaded or not total_n or int(loaded) < int(total_n):
-            print(f"  [跳过] 还没取完（{loaded}/{total_n}），跳过「到底回到开头」检查")
+            skip("「到底回到开头」检查", f"还没取完（{loaded}/{total_n}）")
         else:
             before_h, before_loaded = end.get("scrollH") or 0, int(loaded)
             # 「循环往下接」只对**一屏装不下**的库成立。整库矮于一屏时（1 件的库
@@ -1477,7 +1477,7 @@ def _check_settings_and_tasks(page, home_input, row_count, switch):
         finally:
             page.unroute(re.compile(r"/api/tasks$"))
     else:
-        print("  [跳过] 清单里没有数据，跳过采集入口的请求验证")
+        skip("采集入口的请求验证", "清单里没有数据")
 
     # ---- 建档那趟不许出现任务条（2026-09-30 用户两次反馈，第二次是"框也别画"）。
     #      只能桩出来：真点一次就是联网开页面往清单里塞一个真人，而这一趟

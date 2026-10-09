@@ -16,6 +16,7 @@ from adapters.browser import PlaywrightBrowser
 from adapters.fetcher import DEFAULT_HEADERS, RequestsFetcher
 from adapters.file_log import FileContext, FileLog, FileObserver, clean_logs
 from adapters.terminal_context import TerminalUI
+from core.build_info import describe as describe_build
 from core.cancel import CancellationToken
 from core.errors import format_error_report
 from core.ports import DownloadObserver, MulticastContext, MulticastObserver, TaskContext
@@ -173,19 +174,23 @@ def build_runtime(
         chromium = _browser_for_log(cdp_endpoint)
     except Exception:  # noqa: BLE001
         chromium = "未知"
-    log.write_header(
-        {
-            "配置库": str(db.db_path),
-            "下载线程数": workers,
-            "Cookie 条数": db.cookie_count(),
-            "清单条数": db.download_list_count(),
-            "保存目录": settings.get("save_dir"),
-            "浏览器": chromium,
-            "全部设置": ", ".join(
-                f"{k}={settings.get(k)}" for k in sorted(settings)
-            ),
-        }
-    )
+    header = {
+        "配置库": str(db.db_path),
+        "下载线程数": workers,
+        "Cookie 条数": db.cookie_count(),
+        "清单条数": db.download_list_count(),
+        "保存目录": settings.get("save_dir"),
+        "浏览器": chromium,
+        "全部设置": ", ".join(
+            f"{k}={settings.get(k)}" for k in sorted(settings)
+        ),
+    }
+    built = describe_build()
+    if built:
+        # 只有打包态才有这一行（源码态根本没有 build-info.json）。它答的是
+        # "这个包出自哪次提交"，专门用来接"装出去的那个包带没带上那次修复"。
+        header["构建"] = built
+    log.write_header(header)
 
     keep_days = int(settings.get("log_keep_days", 0) or 0)
     if keep_days > 0:

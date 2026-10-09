@@ -24,6 +24,16 @@
   它们守的是出包契约、版本单源、PS1 的 BOM、数据根判定、更新器分档、预览口径
   与样式守卫，过去因为跟 Electron 混在一档而完全没进 CI。
 
+两个口径（都是本机实测，别拿一个当另一个用）：
+- 本机全量 22 套；
+- CI 基线 = `--skip-electron` 的 20 套 —— 那两套要图形环境，还要一个干净的
+  DY_DATA_ROOT，在 runner 上跑不稳，所以 CI 覆盖不到它们。README 与工作流里
+  写的数要对得上哪一条命令，不能把 22 套的数贴在 CI 那行下面。
+
+收尾行的「跳过」也汇总（来自 testkit.skip()，数据不在场时的显式跳过）：
+只数到就显示，不影响红绿 —— 但它必须显示，否则"通过 209"里混着 2 项没验，
+看的人以为全覆盖了。
+
 注意：`test_ui_e2e.py` 会真起 Electron，耗时且需要图形环境。
 """
 
@@ -72,6 +82,11 @@ _PASS_PATTERNS = (
     re.compile(r"(\d+)\s*项通过[，,].*?(\d+)\s*项失败"),
 )
 
+# 「跳过」是可选的第三项（testkit.skip() 打的）：数据不在场时套件会明说"这项没验"。
+# 这里要把它汇总出来，否则一个套件跳了 20 项、汇总仍显示「通过 187」，
+# 看的人以为覆盖了。
+_SKIP_RE = re.compile(r"跳过\s*(\d+)")
+
 
 def _parse_counts(output: str) -> Optional[Tuple[int, int]]:
     for pattern in _PASS_PATTERNS:
@@ -80,6 +95,15 @@ def _parse_counts(output: str) -> Optional[Tuple[int, int]]:
             passed, failed = matches[-1]
             return int(passed), int(failed)
     return None
+
+
+def _parse_skips(output: str) -> int:
+    """只从收尾那一行读：日志样本里也会出现「跳过 5」，按全文搜会凭空多出几十项。"""
+    for line in reversed(output.splitlines()):
+        if "通过" in line and "失败" in line:
+            match = _SKIP_RE.search(line)
+            return int(match.group(1)) if match else 0
+    return 0
 
 
 def _discover(keywords: List[str]) -> List[Path]:
@@ -171,7 +195,7 @@ def main() -> int:
 
     jobs = max(1, int(args.jobs))
 
-    total_pass = total_fail = 0
+    total_pass = total_fail = total_skip = 0
     failed_suites: List[str] = []
     slowest: List[Tuple[float, str]] = []
     print("=" * 64)
@@ -220,11 +244,15 @@ def main() -> int:
         slowest.append((elapsed, suite.name))
 
         counts = _parse_counts(output)
+        skipped = _parse_skips(output)
         if counts:
             passed, failed = counts
             total_pass += passed
             total_fail += failed
+            total_skip += skipped
             detail = f"通过 {passed} / 失败 {failed}"
+            if skipped:
+                detail += f" / 跳过 {skipped}"
         else:
             # 认不出结果行不能算绿：某个套件改了收尾格式，就会静默变成「0 项通过」
             # 却仍显示 OK —— 看着全绿，其实什么都没验。按失败处理，逼着收尾行
@@ -245,8 +273,9 @@ def main() -> int:
 
     total_elapsed = time.time() - started_all
     print("=" * 64)
-    print(f"汇总：通过 {total_pass}，失败 {total_fail}，"
-          f"红 {len(failed_suites)}/{len(suites)} 个套件")
+    print(f"汇总：通过 {total_pass}，失败 {total_fail}"
+          + (f"，跳过 {total_skip}" if total_skip else "")
+          + f"，红 {len(failed_suites)}/{len(suites)} 个套件")
     # 耗时按倒序给前三：想知道"从哪儿省时间"就看这三行，不必自己掐表
     ranked = sorted(slowest, reverse=True)[:3]
     if ranked:

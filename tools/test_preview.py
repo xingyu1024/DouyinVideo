@@ -49,7 +49,7 @@ if str(ROOT) not in sys.path:
 from core.storage import RECORD_MEDIA_TYPES  # noqa: E402
 from tools.test_ui_style import node_exe  # noqa: E402 - 复用样式守卫的 node 寻址
 
-from tools.testkit import abort, check, finish, section  # noqa: E402
+from tools.testkit import abort, check, finish, section, skip  # noqa: E402
 
 
 # ---------------------------------------------------------------- 【1】类型表
@@ -96,11 +96,11 @@ def load_preview_table() -> Dict[str, Any]:
 def guard_type_table() -> None:
     section("【1】类型表（每个落库的 media_type 都要能渲染）")
 
-    if not MEDIA_MODULE.is_file():
-        check("预览类型表有单源文件（ui/src/utils/media.js）", False,
-              "文件不存在：三处调用点仍在各抄一份白名单")
+    exists = MEDIA_MODULE.is_file()
+    check("预览类型表有单源文件（ui/src/utils/media.js）", exists,
+          "文件不存在：三处调用点仍在各抄一份白名单")
+    if not exists:
         return
-    check("预览类型表有单源文件（ui/src/utils/media.js）", True)
 
     try:
         table = load_preview_table()
@@ -164,7 +164,7 @@ def guard_single_source() -> None:
     section("【2】源码守卫（白名单只许一处，三处调用点必须引它）")
 
     if not MEDIA_MODULE.is_file():
-        check("跳过重复白名单检查（单源文件还没有）", True)
+        skip("重复白名单检查", "单源文件还没有")
         return
 
     offenders: List[str] = []

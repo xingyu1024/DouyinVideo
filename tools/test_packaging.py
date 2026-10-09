@@ -16,10 +16,12 @@ M3 主体验收就被一份旧 dist 存货坑过（旧内核不认 M2b 的数据
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import tomllib
 from pathlib import Path
 
@@ -33,6 +35,7 @@ NODE = shutil.which("node") or ""
 
 sys.path.insert(0, str(ROOT))
 
+from core.build_info import BUILD_INFO_ENV, BUILD_INFO_NAME, describe, load  # noqa: E402
 from tools.testkit import check, section, summary, unavailable  # noqa: E402
 
 
@@ -100,7 +103,11 @@ def main() -> int:
           "perMachine: false" in nsis, nsis.strip()[:200])
     check("deleteAppDataOnUninstall: false（卸载不许碰用户数据）",
           "deleteAppDataOnUninstall: false" in nsis, nsis.strip()[:200])
-    check("暂不签名：forceCodeSigning false", "forceCodeSigning: false" in YML)
+    # 这里钉的是 yml 里那个值，不是"永远不签名"：forceCodeSigning 在 26.12.0 是整场
+    # 配置级别的开关，没证书也改 true 会把每一次出包打死（本机与 CI 都算）。
+    # "该签名却没签成 = 构建红"由 ps1 第 7 步的 Authenticode 闸门把关，见【9】。
+    check("yml 里 forceCodeSigning 仍是 false（签名要求由 ps1 闸门按次判定）",
+          "forceCodeSigning: false" in YML)
 
     section("【3】build_release.ps1 的顺序契约")
     # 必须按**命令行**定位：这些词在头部注释里也出现，用普通 find 会量到注释。
@@ -259,13 +266,16 @@ def main() -> int:
     check("tag 经环境变量进入脚本，版本单源逐字校验",
           "RELEASE_TAG" in WORKFLOW and "RELEASE_TAG.TrimStart('v')" in WORKFLOW
           and "${{ github.ref_name }}" in WORKFLOW)
-    check("artifact 收齐安装包、blockmap、便携包与 latest.yml",
+    check("artifact 收齐安装包、blockmap、便携包、latest.yml 与溯源",
           all(s in WORKFLOW for s in (
               "DouyinVideo-Setup-*.exe",
               "DouyinVideo-Setup-*.exe.blockmap",
               "DouyinVideo-*-portable.zip",
               "latest.yml",
+              "dist/app/build-info.json",
           )))
+    check("溯源也挂上 Release 资产（下载页上就能看出包出自哪次提交）",
+          "release-assets/build-info.json" in WORKFLOW)
     check("Release 首次创建失败后可重跑覆盖资产",
           "gh release view" in WORKFLOW and "gh release upload" in WORKFLOW
           and "--clobber" in WORKFLOW and "gh release create" in WORKFLOW)
@@ -277,6 +287,113 @@ def main() -> int:
           "if: startsWith(github.ref, 'refs/tags/')" in WORKFLOW
           and WORKFLOW.index("gh release view")
           > WORKFLOW.rindex("if: startsWith(github.ref, 'refs/tags/')"))
+
+    section("【8】出包溯源：包里带得上「这次是哪次提交」")
+    # 一天后"1.0.9 那个包不对"回来时，手上只有 exe。没有 commit 号就分不清它带没带上
+    # 那次修复，而 -SkipKernel 用旧内核打出来的包从文件本身完全看不出来。
+    # 这条链跨四个文件（生成脚本 → ps1 拷贝 → yml 解包 → 内核读取），任何一处改名
+    # 都只会让日志里那一行静默消失，所以逐字钉。
+    check(f"extraResources 解出 {BUILD_INFO_NAME}（内核按 exe 上两级找它）",
+          f"to: {BUILD_INFO_NAME}" in extra, extra.strip()[:220])
+    i_info = PS1.find("write_build_info.py")
+    check("溯源在动任何产物之前就生成（工作树还没被构建改过，dirty 才有意义）",
+          0 < i_info < i_pyinstaller, f"{i_info} vs {i_pyinstaller}")
+    check("进包那份排在 builder 之前（builder 只看得到 staging）",
+          PS1.find(f'(Join-Path $Stage "{BUILD_INFO_NAME}")') > i_info
+          and PS1.find(f'(Join-Path $Stage "{BUILD_INFO_NAME}")') < i_builder)
+    check("给 CI 与 Release 的那份放在产物目录",
+          PS1.find(f'(Join-Path $Out "{BUILD_INFO_NAME}")') > i_builder)
+    check("步骤编号统一（加一步就把每一处都改到，别留 N/6 与 M/7 并存）",
+          {total for _, total in re.findall(r'Step "(\d)/(\d+) ', PS1)} == {"7"}
+          and sorted({int(n) for n, _ in re.findall(r'Step "(\d)/(\d+) ', PS1)})
+          == list(range(1, 8)),
+          re.findall(r'Step "(\d+)/(\d+) ', PS1))
+
+    with tempfile.TemporaryDirectory(prefix="dy-build-info-") as td:
+        out_file = Path(td) / BUILD_INFO_NAME
+        proc = subprocess.run(
+            [sys.executable, str(ROOT / "packaging" / "write_build_info.py"),
+             "--out", str(out_file)],
+            capture_output=True, text=True, encoding="utf-8")
+        check("生成脚本能跑通（--out 指哪写哪）",
+              proc.returncode == 0 and out_file.is_file(),
+              (proc.stdout + proc.stderr).strip()[:200])
+        info = json.loads(out_file.read_text(encoding="utf-8")) if out_file.is_file() else {}
+        check("版本号取的是版本源，不是猜的",
+              info.get("version") == pkg.get("version"), str(info.get("version")))
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(ROOT),
+                              capture_output=True, text=True).stdout.strip()
+        check("commit 与 commit_short 是同一个头（短号就是长号前 7 位）",
+              info.get("commit") == head and info.get("commit_short") == head[:7],
+              f"{info.get('commit_short')} vs {head[:7]}")
+        check("dirty 与工作树实况一致（进包带着未提交改动必须看得见）",
+              info.get("dirty") is bool(
+                  subprocess.run(["git", "status", "--porcelain"], cwd=str(ROOT),
+                                 capture_output=True, text=True).stdout.strip()),
+              str(info.get("dirty_files")))
+        check("built_at / tool / ci 三项都在（后两项分开本机与 CI 打的包）",
+              all(k in info for k in ("built_at", "tool", "ci"))
+              and "python" in info.get("tool", {}), str(sorted(info)))
+
+        saved = os.environ.get(BUILD_INFO_ENV)
+        try:
+            os.environ[BUILD_INFO_ENV] = str(out_file)
+            line = describe()
+            check("内核侧读的是同一份：一行里能看见版本、短号、构建时间",
+                  head[:7] in line and info["version"] in line
+                  and info["built_at"] in line, line)
+            check("本机构建与 GitHub run 分得清",
+                  "本机构建" in line, line)
+            os.environ[BUILD_INFO_ENV] = str(Path(td) / "没有这个文件.json")
+            check("文件不在就不写这一行（源码态、老包、手工 yarn dist 都归此类）",
+                  load() is None and describe() == "", describe())
+            broken = Path(td) / "broken.json"
+            broken.write_text("{这不是 json", encoding="utf-8")
+            os.environ[BUILD_INFO_ENV] = str(broken)
+            check("溯源坏了也不抛（日志少一行，不该把内核带崩）",
+                  load() is None and describe() == "", describe())
+            array = Path(td) / "array.json"
+            array.write_text("[1,2]", encoding="utf-8")
+            os.environ[BUILD_INFO_ENV] = str(array)
+            check("形状不对（不是对象）同样当作没有", load() is None, "读到 list")
+        finally:
+            if saved is None:
+                os.environ.pop(BUILD_INFO_ENV, None)
+            else:
+                os.environ[BUILD_INFO_ENV] = saved
+
+    container_src = (ROOT / "app" / "container.py").read_text(encoding="utf-8")
+    i_built = container_src.find("built = describe_build()")
+    check("日志首屏真有「构建」这一项，且只在读得到时写",
+          0 < i_built
+          and 'header["构建"]' in container_src
+          and re.search(r"if built:\s*\n(\s*#.*\n)*\s*header\[", container_src[i_built:])
+          is not None,
+          container_src[i_built:i_built + 220])
+
+    section("【9】签名闸门：该签名却没签成 = 出包中止")
+    # builder 的 forceCodeSigning 是整场开关，26.12.0 的 winPackager.js 里
+    # 没证书就抛「App is not signed and "forceCodeSigning" is set to true」——
+    # 本机与 CI 都没证书，改 true 等于把所有出包打死。所以"必须签成"这条
+    # 落在产物校验上：给了签名输入却没签 Valid 就 throw，没给就只警告。
+    check("yml 里仍写清为什么不能直接改 true（否则下一个人只看到 false 就以为是待办）",
+          "forceCodeSigning: false" in YML and "winPackager" in YML
+          and "azureSignOptions" in YML)
+    i_gate = PS1.find("Get-AuthenticodeSignature")
+    check("闸门真的存在，且排在 portable 的 data\\ 放回之后（throw 不能把用户数据扣在暂存目录）",
+          0 < i_restore_call < i_gate, f"{i_restore_call} / {i_gate}")
+    gate = PS1[PS1.find("$signTargets = @("):i_gate]
+    check("三个产物都查：安装器、外壳 exe、冻结内核（漏一个就是装得上却只拦那个 exe）",
+          all(n in gate for n in ("Setup-", "DouyinVideo.exe", "douyin-kernel.exe")),
+          gate.strip()[:220])
+    check("要求签名的三条入口都在：开关 / 环境变量 / 真给了证书输入",
+          "[switch]$RequireSignature" in PS1 and "DY_REQUIRE_SIGNATURE" in PS1
+          and "$env:WIN_CSC_LINK" in PS1 and "$env:CSC_LINK" in PS1)
+    check("没要求签名时只警告不失败（本机没证书是常态）",
+          "Write-Warning" in PS1[i_gate:] and 'Status -ne "Valid"' in PS1[i_gate:])
+    check("CI 把签名输入接给出包脚本（挂了证书就自动生效，没挂是空串）",
+          "WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}" in WORKFLOW
+          and "WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}" in WORKFLOW)
 
     return summary()
 

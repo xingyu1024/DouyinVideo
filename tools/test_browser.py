@@ -304,15 +304,16 @@ _saved_frozen = browser_mod.IS_FROZEN
 try:
     browser_mod.IS_FROZEN = True
     _LAUNCHED.clear()
+    frozen_error = None
     try:
         browser_mod.PlaywrightBrowser().ensure_ready()
-        check("冻结态无接管目标会抛错", False, "没抛异常")
     except RuntimeError as exc:
-        msg = str(exc)
-        check("报错而不是静默失败", True)
-        check("说清要走外壳（提到 --cdp-port）", "--cdp-port" in msg, msg)
-        check("指向界面启动，不叫用户去装浏览器",
-              "不要直接运行" in msg and "playwright install" not in msg.lower(), msg)
+        frozen_error = exc
+    msg = str(frozen_error) if frozen_error else ""
+    check("报错而不是静默失败", frozen_error is not None, "没抛异常")
+    check("说清要走外壳（提到 --cdp-port）", "--cdp-port" in msg, msg)
+    check("指向界面启动，不叫用户去装浏览器",
+          "不要直接运行" in msg and "playwright install" not in msg.lower(), msg)
     check("冻结态没有去碰 _launch_own", _LAUNCHED == [], str(_LAUNCHED))
 
     # 同一份冻结代码，只要给了接管目标就必须放行——否则打包版根本跑不起来
@@ -480,6 +481,9 @@ check("_bootstrap 里不许出现裸 page.goto（打断一律走 _safe_goto / ho
 section("【8】初始化半途失败要回滚：不留半死状态、不泄漏驱动")
 
 _ABORT_STOPS: List[str] = []
+# 每次真的走进 _attach_remote 记一笔端点：这样"失败后重试有没有再走一遍初始化"
+# 有实测对象，不用靠"又抛了一次异常"倒推。
+_ATTACH_TRIES: List[str] = []
 
 
 class _FakePlaywright:
@@ -492,6 +496,8 @@ class _FakePlaywright:
 def _attach_then_fail(self) -> None:
     # 真机现场：connect_over_cdp 成功、self.browser 已经有值，但列表里找不到
     # 带标记的页面（Electron 还没把内嵌视图的占位页加载出来就会这样）。
+    # 这里记下每次被调用的端点，【8】末尾那条"重试真的再走一次初始化"就靠它判。
+    _ATTACH_TRIES.append(self._cdp_endpoint)
     self.playwright = _FakePlaywright()
     self.browser = "cdp-browser"
     raise RuntimeError("内嵌浏览器里没有找到标记页面")
@@ -501,11 +507,12 @@ _saved_attach2 = browser_mod.PlaywrightBrowser._attach_remote
 try:
     browser_mod.PlaywrightBrowser._attach_remote = _attach_then_fail
     probe = browser_mod.PlaywrightBrowser(cdp_endpoint="http://127.0.0.1:9333")
+    raised = False
     try:
         probe.ensure_ready()
-        check("半途失败会抛出去", False, "没抛异常")
     except RuntimeError:
-        check("半途失败会抛出去", True)
+        raised = True
+    check("半途失败会抛出去", raised, "没抛异常")
     check("失败后没有留下 browser/page 残值",
           probe.browser is None and probe.page is None,
           f"browser={probe.browser!r} page={probe.page!r}")
@@ -522,11 +529,14 @@ try:
               probe._cdp_endpoint)
     except RuntimeError as exc:
         check("失败后还能重新指定接管目标", False, str(exc))
+    tries_before = len(_ATTACH_TRIES)
     try:
         probe.ensure_ready()
-        check("失败后重试会真的再走一次初始化", False, "没有重新初始化")
     except RuntimeError:
-        check("失败后重试会真的再走一次初始化", True)
+        pass  # 桩每次都失败，这里要判的是"有没有真的再走一遍初始化"，不是抛没抛
+    check("失败后重试会真的再走一次初始化",
+          len(_ATTACH_TRIES) == tries_before + 1,
+          f"attach 尝试次数 {tries_before} → {len(_ATTACH_TRIES)}")
 finally:
     browser_mod.PlaywrightBrowser._attach_remote = _saved_attach2
 
