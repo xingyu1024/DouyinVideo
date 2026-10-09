@@ -31,6 +31,9 @@ const KINDS = ["log", "state", "progress", "step", "stats", "download", "task", 
 const LOG_FLUSH_MS = 120;
 const LOG_LIMIT = 2000;
 
+// 一条下载收尾后在"下载中"面板上多留多久。见 scheduleSlotCleanup。
+const SLOT_LINGER_MS = 2500;
+
 /**
  * 断线重连的退避节奏（毫秒）。
  *
@@ -80,6 +83,7 @@ let bytesWindow = 0;
 let ticker = null;
 let logBuffer = [];
 let logTimer = null;
+let slotTimers = new Map();
 let reconnectTimer = null;
 let reconnectAttempt = 0;
 /** 由 session.js 注入的"重新问一次内核地址"探针（避免两个 store 互相 import）。 */
@@ -183,6 +187,35 @@ export function bindSession(target) {
   session_ = target;
 }
 
+/**
+ * 槽位收尾后在界面上多留一会儿，再自己消失。
+ *
+ * `slot` 是下载池的固定编号，两秒半之内一定被下一条复用，所以删除必须认对象
+ * 不认下标：定时器照着下标删，就会把刚接上活的那一行整个抹掉（表现是"下载中"
+ * 面板里这一条忽然不见了，进度还在跑，等它自己收尾才又冒出来）。同理，同一槽位
+ * 开新下载时要把上一轮的定时器撤掉，不然它会悬在那里等一个已经不存在的行。
+ */
+function scheduleSlotCleanup(slot, entry) {
+  clearSlotTimer(slot);
+  slotTimers.set(slot, setTimeout(() => {
+    slotTimers.delete(slot);
+    if (task.slots[slot] === entry) delete task.slots[slot];
+  }, SLOT_LINGER_MS));
+}
+
+function clearSlotTimer(slot) {
+  const timer = slotTimers.get(slot);
+  if (timer) {
+    clearTimeout(timer);
+    slotTimers.delete(slot);
+  }
+}
+
+function clearAllSlotTimers() {
+  for (const timer of slotTimers.values()) clearTimeout(timer);
+  slotTimers.clear();
+}
+
 function handleEvent(kind, payload) {
   if (kind === "log") {
     // 入缓冲整批推（见 queueLog）：采集高峰时逐条推会让日志面板反复重渲染
@@ -232,6 +265,7 @@ function handleEvent(kind, payload) {
   if (kind === "download") {
     const slot = payload.slot;
     if (payload.phase === "start") {
+      clearSlotTimer(slot);
       task.slots[slot] = {
         title: payload.title, size: payload.size || 0, done: 0, ok: null, error: "",
       };
@@ -240,11 +274,12 @@ function handleEvent(kind, payload) {
       if (current) current.done += payload.delta || 0;
       bytesWindow += payload.delta || 0;
     } else if (payload.phase === "finish") {
-      task.slots[slot] = {
+      const entry = {
         title: payload.title, size: payload.size || 0, done: payload.size || 0,
         ok: payload.ok, skipped: payload.skipped, error: payload.error || "",
       };
-      setTimeout(() => { delete task.slots[slot]; }, 2500);
+      task.slots[slot] = entry;
+      scheduleSlotCleanup(slot, entry);
     }
     return;
   }
@@ -270,6 +305,7 @@ function handleEvent(kind, payload) {
       task.mode = payload.name || task.mode;
       task.elapsed = 0;
       task.stats = {};
+      clearAllSlotTimers();
       task.slots = {};
       task.progress = { completed: 0, total: 0, message: "" };
       task.step = { completed: 0, total: 0, message: "" };

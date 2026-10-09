@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from app.server import ApiApp
+from core.paths import DATA_ROOT
 from tools.suites.server.harness import Client
 from tools.testkit import check, section
 
@@ -297,10 +298,16 @@ def scenario_records_runs(client: Client, app: ApiApp) -> None:
 
     run_a = db.start_task_run("home", "https://example.test/a", "分页测试甲")
     run_b = db.start_task_run("home", "https://example.test/b", "分页测试乙")
+    # 绝对路径那条样本得写在**当前数据根**里：`file_exists` 认的是「落在放行根以内」，
+    # 拿本文件自己的绝对路径当样本，只在数据根正好是仓库目录时才成立（DY_DATA_ROOT
+    # 一挪就假）。写完当探针用，读完就删。
+    abs_sample = DATA_ROOT / "video" / "_abs_probe.mp4"
+    abs_sample.parent.mkdir(parents=True, exist_ok=True)
+    abs_sample.write_bytes(b"probe")
     for index in range(7):
         db.add_download_record(
             aweme_id=f"PG-REC-{index}",
-            file_path=(str(Path(__file__).resolve()) if index == 0
+            file_path=(str(abs_sample) if index == 0
                        else f"video/x/{index}.mp4"),
             file_size=100 + index, title=f"分页样例 {index}",
             author_name="分页测试甲", task_run_id=run_a if index < 5 else run_b,
@@ -339,6 +346,7 @@ def scenario_records_runs(client: Client, app: ApiApp) -> None:
     check("相对路径找不到文件时标记为假",
           by_pub["rows"][1].get("file_exists") is False,
           str(by_pub["rows"][1])[:160])
+    abs_sample.unlink(missing_ok=True)      # 探针用完就删，别在数据根里留垃圾
     _, by_dl = client.request("GET", "/api/records?page=1&page_size=3&order=downloaded")
     check("order=downloaded 与不传排序时一致（最近下载保持老行为）",
           [r["aweme_id"] for r in by_dl.get("rows", [])]

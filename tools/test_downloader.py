@@ -116,6 +116,16 @@ def start_server(root: Path):
     return httpd, f"http://127.0.0.1:{httpd.server_port}"
 
 
+class StatsSpy(NullContext):
+    """记下每一次 stats() 推送 —— 在途推送的口径要靠它验。"""
+
+    def __init__(self) -> None:
+        self.pushes: list = []
+
+    def stats(self, **values) -> None:
+        self.pushes.append(values)
+
+
 def make_jobs(base_url: str, dest_dir: str, count: int = 10, slow: bool = True,
               size: int = 50000) -> List[DownloadJob]:
     jobs = []
@@ -449,6 +459,32 @@ def main() -> int:
         check("404 直接报真实状态码", raised_404, f"耗时 {time.time() - started_wait:.2f}s")
         check("4xx 不等退避（< 2 秒）", time.time() - started_wait < 2.0,
               f"{time.time() - started_wait:.2f}s")
+
+        # 12. 在途推送的口径。pool.stats 跨任务累计，而界面那一栏写的是「本次统计」：
+        #     以前直接推累计值，跑第二批时屏上显示的是这台机器一共下过多少。
+        section("[12] 在途 stats 推本次差值")
+        spy = StatsSpy()
+        live = DownloadPool(RequestsFetcher(retries=0), spy,
+                            PoolConfig(workers=2), PeakObserver())
+        live.mark_baseline()
+        live.run(make_jobs(base_url, str(dest / "live1"), count=2, slow=False))
+        live.mark_baseline()
+        spy.pushes.clear()
+        live.run(make_jobs(base_url, str(dest / "live2"), count=3, slow=False))
+        check("池子的累计值带着上一批（对照用）",
+              live.stats.total == 5, str(live.stats.total))
+        check("最后一次推送只算这一批", spy.pushes[-1]["total"] == 3,
+              str(spy.pushes[-1]))
+        # 批与批之间换池（池子空着时改线程数就会换）基线要跟着搬，
+        # 不然新池 merge 了累计值却没有基线，在途数字当场跳回全局累计。
+        moved = DownloadPool(RequestsFetcher(retries=0), spy,
+                             PoolConfig(workers=3), PeakObserver())
+        moved.stats.merge(live.stats)
+        moved.carry_baseline_from(live)
+        check("换池后本次量不跳回累计值", moved.session_stats["total"] == 3,
+              str(moved.session_stats))
+        live.shutdown()
+        moved.shutdown()
 
     finally:
         httpd.shutdown()

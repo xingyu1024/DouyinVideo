@@ -61,7 +61,7 @@ class JobsMixin:
                         title=f"{title}.mp4",
                         aweme_id=item.aweme_id,
                         is_primary=True,     # 视频本体：下载记录以它为准
-                        min_size=int(self.settings.get("min_file_size_kb", 1) or 1) * 1024,
+                        min_size=int(self.settings.get("min_file_size_kb", 1) or 0) * 1024,
                         width=item.width,
                         height=item.height,
                         create_time=item.create_time,

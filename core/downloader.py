@@ -77,6 +77,9 @@ class DownloadPool:
         self.token = token or CancellationToken()
 
         self.stats = TaskStats()
+        # 在途推送用的基线：stats 是跨任务累计的（换池还会 merge 过来），直接推
+        # 累计值会让界面的「本次统计」在收尾之前一直显示全局总数。
+        self._stats_base: Dict[str, int] = {}
         self._slots: "queue.Queue[int]" = queue.Queue()
         for i in range(self.config.workers):
             self._slots.put(i)
@@ -105,6 +108,33 @@ class DownloadPool:
         """
         with self._lock:
             return any(not future.done() for future in self._pending)
+
+    # ---------- 在途统计的口径 ----------
+
+    def mark_baseline(self) -> None:
+        """记一笔「本次任务从这里开始算」。"""
+        self._stats_base = self.stats.as_dict()
+
+    @property
+    def session_stats(self) -> Dict[str, int]:
+        """自上次 `mark_baseline()` 以来的量 —— 推给界面的那一路用它。
+
+        `stats` 是跨任务累计的（同一个池子跑完 A 再跑 B，计数一路加下去，
+        换池时还会把旧值 merge 进来），而界面那一栏写的是「本次统计」：
+        直接推累计值，批次收尾前显示的就是这台机器一共下过多少。
+        任务历史那边另有同一时刻拍的基线（download_service.task._begin_task_run）。
+        """
+        base = self._stats_base
+        return {key: max(0, value - int(base.get(key, 0) or 0))
+                for key, value in self.stats.as_dict().items()}
+
+    def carry_baseline_from(self, other: "DownloadPool") -> None:
+        """换池时把基线一起搬过来。
+
+        新池的累计值是从旧池 merge 来的，基线却不跟着走的话，在批与批之间换池
+        （池子空着时改线程数就会换）会让在途数字当场跳回全局累计值。
+        """
+        self._stats_base = dict(other._stats_base)
 
     # ---------- 提交与执行 ----------
 
@@ -215,7 +245,7 @@ class DownloadPool:
                 self.ctx.log(f"{result.job.title} 下载完成", "success")
             else:
                 self.ctx.log(f"{result.job.title} 下载失败：{result.error}", "error")
-            self.ctx.stats(**self.stats.as_dict())
+            self.ctx.stats(**self.session_stats)
 
     # ---------- 生命周期 ----------
 

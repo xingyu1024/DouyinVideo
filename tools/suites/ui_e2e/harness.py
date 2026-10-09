@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -39,13 +40,16 @@ class Desktop:
         self.api_base = ""
         self.token = ""
         self.cdp_port = 0
+        self.exe = ""
 
     def start(self) -> None:
         if sys.platform == "win32":
             exe = UI / "node_modules" / "electron" / "dist" / "electron.exe"
             cmd = [str(exe), "."]
+            self.exe = str(exe)
         else:
             cmd = [str(UI / "node_modules" / ".bin" / "electron"), "."]
+            self.exe = ""
         env = clean_env()
         # Codex / CI 的受限进程环境里 Chromium 沙箱拿不到缓存目录权限，
         # GPU 子进程会以 0x80000003 退出并拖死主进程；测试外壳显式关沙箱。
@@ -101,6 +105,10 @@ class Desktop:
         if not proc:
             return
         exit_code = proc.poll()
+        # 树杀要趁父进程还活着：/T 是照着父进程数子孙的（GPU / 渲染 / 那个内核子进程）。
+        if sys.platform == "win32" and exit_code is None:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                           capture_output=True)
         try:
             proc.terminate()
             proc.wait(timeout=5)
@@ -109,18 +117,33 @@ class Desktop:
                 proc.kill()
             except Exception:  # noqa: BLE001
                 pass
-        # Electron 会拉起多个子进程（GPU / 渲染进程），父进程死了它们未必跟着走
         if sys.platform == "win32":
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                           capture_output=True)
+            self._kill_own_electron()
         if self.reader:
             self.reader.join(timeout=1)
-        # 兜底：按进程名清理，避免残留占着端口
-        subprocess.run(["taskkill", "/F", "/IM", "electron.exe"], capture_output=True)
         if exit_code not in (0, None):
             print(f"\n  外壳提前退出（代码 {exit_code}），最近输出：")
             for line in self.lines[-40:]:
                 print("   ", line)
+
+    def _kill_own_electron(self) -> None:
+        """只认领**本仓库那一份** electron.exe，不按名字全机杀。
+
+        `taskkill /F /IM electron.exe` 杀的是机器上每一个 Electron（VS Code 也算），
+        而测试根本不需要它：父进程还活着时 /T 已经覆盖整棵树，父进程是自己先退出
+        的那种残留，按可执行文件路径来认就够了。
+        """
+        if not self.exe:
+            return
+        script = (
+            'Get-CimInstance Win32_Process -Filter "Name=\'electron.exe\'" | '
+            "Where-Object { $_.ExecutablePath -eq $env:DV_ELECTRON_EXE } | "
+            "ForEach-Object { Stop-Process -Id $_.ProcessId -Force "
+            "-ErrorAction SilentlyContinue }"
+        )
+        subprocess.run(["powershell", "-NoProfile", "-Command", script],
+                       capture_output=True,
+                       env={**os.environ, "DV_ELECTRON_EXE": self.exe})
 
     def call(self, method: str, path: str, payload: dict | None = None,
              timeout: float = 30.0):

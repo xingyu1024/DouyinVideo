@@ -12,7 +12,6 @@
 
 from __future__ import annotations
 
-import subprocess
 import sys
 from pathlib import Path
 
@@ -63,8 +62,6 @@ def main() -> int:
         if playwright:
             playwright.stop()
         desktop.stop()
-        if sys.platform == "win32":
-            subprocess.run(["taskkill", "/F", "/IM", "electron.exe"], capture_output=True)
 
 
 if __name__ == "__main__":

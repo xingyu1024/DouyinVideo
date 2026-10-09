@@ -173,6 +173,7 @@ class DownloadService(
             )
             if pool is not None:
                 self.pool.stats.merge(pool.stats)
+                self.pool.carry_baseline_from(pool)
                 pool.shutdown(wait=False)
             self.ctx.log(f"下载线程数：{config.workers}", "info")
         else:

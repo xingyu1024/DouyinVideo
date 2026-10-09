@@ -797,10 +797,6 @@ def main() -> int:
         if playwright:
             playwright.stop()
         desktop.stop()
-        import subprocess
-
-        if sys.platform == "win32":
-            subprocess.run(["taskkill", "/F", "/IM", "electron.exe"], capture_output=True)
 
 
 if __name__ == "__main__":

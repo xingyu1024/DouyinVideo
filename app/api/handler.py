@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from core.naming import check_template
-from core.paths import DATA_ROOT
+from core.paths import DATA_ROOT, save_dir_error
 
 from app.api.app import (
     MEDIA_TYPES,
@@ -22,6 +22,7 @@ from app.api.app import (
     ApiApp,
     _as_row,
     _within,
+    previewable,
     setting_error,
 )
 
@@ -185,6 +186,10 @@ class ApiHandler(BaseHTTPRequestHandler):
         # 否则记录标着有文件、这里却因越界 403。
         if not any(_within(target, root) for root in self.app._save_roots()):
             return self._fail("非法路径", 403)
+        if not previewable(target):
+            # 根以内不等于能读：数据根里除了作品还有 config\config.db（会话 cookie
+            # 明文）与 Log\，所以这张后缀表白名单同时是这条接口的读权限边界。
+            return self._fail("这个接口只提供作品文件（视频/图片/音频）", 403)
         if not target.is_file():
             return self._fail("文件已不在磁盘上（可能被移动或删除）", 404)
 
@@ -658,7 +663,13 @@ class ApiHandler(BaseHTTPRequestHandler):
         if "homepage_url" in payload:
             fields["homepage_url"] = str(payload["homepage_url"]).strip()
         if "save_dir" in payload:
-            fields["save_dir"] = str(payload["save_dir"]).strip()
+            value = str(payload["save_dir"]).strip()
+            # 每个主播的覆写目录都会变成一个可预览的根（_save_roots 按档案收），
+            # 所以写入侧用与全局设置同一套校验；空串是"跟随全局"，放行。
+            problem = save_dir_error(value, "保存位置")
+            if problem:
+                return {"ok": False, "error": problem}
+            fields["save_dir"] = value
         if "enabled" in payload:
             fields["enabled"] = 1 if payload["enabled"] else 0
         if fields:

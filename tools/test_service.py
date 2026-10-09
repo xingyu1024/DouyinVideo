@@ -811,6 +811,32 @@ def test_codec_choice() -> None:
     check("字段缺席时不丢源", item.video_url.endswith("mystery.mp4"), item.video_url)
 
 
+def test_min_file_size_threshold() -> None:
+    """min_file_size_kb 的设置范围下界是 0，含义是"关掉这个阈值"。
+
+    作业侧以前写 `or 1`：用户存 0，取出来又被顶回 1KB —— 设置项写着可以关，
+    实际关不掉（下载池那边 downloader.py 用的是 `or 0`，两边不一致）。
+    """
+    section("[11b] 异常阈值：0 是关掉，不是 1KB")
+    for kb, want in ((None, 1024), (0, 0), (5, 5 * 1024)):
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            fetcher = FakeFetcher()
+            service = make_service(tmp, FakeBrowser(
+                payloads=[payload([video_aweme()])]), fetcher)
+            try:
+                if kb is not None:
+                    service.db.save_download_settings(min_file_size_kb=kb)
+                    service.apply_settings()
+                service.download_home("https://www.douyin.com/user/MS4wLjABAAAA")
+                got = fetcher.jobs[0].min_size if fetcher.jobs else None
+                check(f"min_file_size_kb={'默认' if kb is None else kb} "
+                      f"传给作业的是 {want}B", got == want, f"{got} vs {want}")
+            finally:
+                service.close()
+                service.db.close()
+
+
 def test_collect_authors() -> None:
     section("[12] 主页批量：逐个采集清单里的主播")
     with tempfile.TemporaryDirectory() as raw:
@@ -1525,6 +1551,7 @@ def main() -> int:
     test_captcha_page_load()
     test_image_album()
     test_codec_choice()
+    test_min_file_size_threshold()
     test_collect_authors()
     test_collect_authors_partial_failure()
     test_collect_authors_cancel()

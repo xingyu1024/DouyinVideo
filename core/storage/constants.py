@@ -25,6 +25,11 @@ LIST_TYPES = ("home", "like", "collection")
 # 多一个 image_album：图集首图那条记录用它标记"这条是这个作品的本体"。
 # 两张表的关系由 tools/test_record.py【9】钉住，别再各改一边。
 RECORD_MEDIA_TYPES = ("video", "image_album", "image", "music", "cover", "avatar")
+# 「这个作品下到了」只认这两种：视频作品记 video，图集作品记它的首图 image_album
+# （records.py 里 is_primary 那一步）。音乐与封面是附属产物 —— 只下到它们不算下过，
+# 这是 D10 定的口径，去重查询（downloaded_aweme_ids）照它筛，否则一部作品因为
+# 附带下一张封面成功，以后就再也不会被采第二遍。
+PRIMARY_MEDIA_TYPES = ("video", "image_album")
 RECORD_STATUSES = ("success", "failed", "partial", "skipped")
 RUN_STATUSES = ("running", "completed", "cancelled", "failed")
 

@@ -67,8 +67,18 @@ const problems = computed(
   () => props.lines.filter((line) => normalize(line.level) !== "info").length
 );
 
+/**
+ * 贴底跟随盯的是**末行本身**，不是行数。
+ *
+ * 窗口填满 RENDER_LIMIT 之后，每来一条新行就挤掉最老的一条，`shown.length`
+ * 从此纹丝不动；照着长度 watch 的话，日志一过 400 行界面就再也不跟底了 ——
+ * 而这段日志恰恰是跑长批次时最需要看着它动的那一段。行对象是 markRaw 的稳定
+ * 引用，同一行重算不会触发，所以盯身份既不漏也不多发。
+ */
+const lastRow = computed(() => shown.value[shown.value.length - 1] || null);
+
 watch(
-  () => shown.value.length,
+  lastRow,
   async () => {
     if (!follow.value) return;
     await nextTick();

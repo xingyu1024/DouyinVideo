@@ -24,6 +24,7 @@ from tools.suites.server import (  # noqa: E402
     scenario_author_paging,
     scenario_bootstrap,
     scenario_cookie_bridge,
+    scenario_drain_window,
     scenario_home_queue_batch_and_dedupe,
     scenario_list,
     scenario_misc,
@@ -69,6 +70,7 @@ def main() -> int:
         scenario_task_and_events(client, app)
         scenario_task_queue()
         scenario_home_queue_batch_and_dedupe()
+        scenario_drain_window()
         scenario_observer_throttle()
         scenario_misc(client, app)
         scenario_path_guard(client, app, tmp)

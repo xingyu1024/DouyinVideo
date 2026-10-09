@@ -22,6 +22,9 @@ class TaskHistoryMixin:
         # pool.stats 是跨任务累计的（重建下载池时还会 merge），
         # 所以这里先拍一张基线，收尾时用差值算出「本次」的量。
         self._stats_baseline = self.stats.as_dict()
+        # 在途推送那一路用同一时刻的基线，界面「本次统计」才跟库里的数一个口径
+        if self.pool:
+            self.pool.mark_baseline()
         db = self.db
         if db is None or not hasattr(db, "start_task_run"):
             return       # 极简替身（测试桩）没有这套接口，静默跳过

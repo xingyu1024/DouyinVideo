@@ -68,3 +68,38 @@ def to_data_relative(path: os.PathLike[str] | str) -> str:
         return str(p.relative_to(DATA_ROOT))
     except ValueError:
         return str(p)
+
+
+def _is_strict_ancestor(candidate: Path, target: Path) -> bool:
+    """candidate 是不是 target 的上级目录（它自己不算，那是合法的默认值）。"""
+    try:
+        return bool(target.relative_to(candidate).parts)
+    except ValueError:
+        return False
+
+
+def save_dir_error(value: os.PathLike[str] | str,
+                   label: str = "保存位置") -> str:
+    """保存位置/日志目录落库前先过一遍；回空串表示放行，空值也放行（=不覆写）。
+
+    这条拦的是"一次设置写入把整块盘变成可预览的根"：读取侧（`/api/media`、
+    打开目录）的放行范围直接由这些根决定，所以根不能是盘根、不能是程序或数据
+    目录的上级（那等于把整个用户目录纳进白名单），也不能撞上已有的同名文件。
+    相对串按数据根解析，跟 `_save_roots` 与 `data_path` 同一套基准。
+    """
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    raw = Path(text)
+    try:
+        target = (raw if raw.is_absolute() else DATA_ROOT / raw).resolve()
+    except OSError:
+        return f"{label}没法解析：{value}"
+    if target.parent == target:
+        return f"{label}不能是整个磁盘或共享的根目录，要指一个具体的文件夹"
+    for root in (DATA_ROOT, APP_ROOT):
+        if _is_strict_ancestor(target, Path(root).resolve()):
+            return f"{label}不能是程序目录或数据目录的上一级（{root} 以外）"
+    if target.exists() and not target.is_dir():
+        return f"{label}那个位置上已经有个文件了，换一个目录"
+    return ""

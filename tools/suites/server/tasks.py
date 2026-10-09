@@ -7,7 +7,7 @@ import json
 import threading
 import time
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from unittest.mock import patch
 
 from app.api import app as api_app_module
@@ -443,6 +443,62 @@ def scenario_home_queue_batch_and_dedupe() -> None:
     finally:
         gate.set()
         executor.shutdown(wait=True)
+
+
+class _WindowExecutor:
+    """把「收尾排空已经跑过、future 却还没 done」这一瞬间钉住不动。
+
+    真实窗口只有几微秒（_run 的 finally 放掉锁，到工作线程把 future 标记完成之间），
+    靠 sleep 去撞既不稳也不诚实。这个替身不自己跑任务：submit 只记下调用的参数，
+    回一个永远 pending 的 future，由用例决定何时把 _run 真的执行一次。
+    """
+
+    def __init__(self) -> None:
+        self.calls: list = []
+
+    def submit(self, fn, *args) -> Future:
+        self.calls.append((fn, args))
+        return Future()
+
+    def run_next(self) -> None:
+        """跑掉最早那次提交的任务。队里没有就什么都不做 ——
+        让用例的 check 去报"这件根本没被安排上"，而不是把套件撞崩。
+        """
+        if not self.calls:
+            return
+        fn, args = self.calls.pop(0)
+        fn(*args)
+
+
+def scenario_drain_window() -> None:
+    """【5d】收尾排空之后提交的任务，不能永远躺在队列里。
+
+    `busy` 看的是 future.done()，而 _run 的 finally 只有**一次**排空机会。落在
+    「排空已跑完、future 还没 done」这段窗口里的 submit 看见 busy=True，于是把任务
+    塞进待跑队列、回一句"已排入队列"，而负责排空的人已经走了 —— 界面挂着"排队 1 项"、
+    内核却永远不开跑，只能重启内核。修法：收尾时把 _future 交出去（见
+    `TaskRunner._drain`）；串行照旧由单 worker 的 executor 兜着，不会因为 busy
+    提前转假而并发起两件。
+    """
+    section("【5d】收尾排空窗口：排空之后再提交，不能滞留")
+    bus = EventBroadcaster()
+    executor = _WindowExecutor()
+    runner = TaskRunner(bus, executor=executor)
+
+    started: list = []
+    first = runner.submit("author", "第一位", lambda: started.append("A"))
+    check("不忙时直接开跑", bool(first.get("ok")) and not first.get("queued"),
+          str(first))
+    executor.run_next()          # 第一件跑到底，含 finally 里的那次排空
+
+    check("收尾排空后 busy 转假（future 还挂着也不算在跑）", not runner.busy,
+          str(runner.status()))
+
+    second = runner.submit("author", "第二位", lambda: started.append("B"), queue=True)
+    check("窗口里提交的任务当场开跑，而不是被一句『已排入队列』挂住",
+          bool(second.get("ok")) and not second.get("queued"), str(second))
+    executor.run_next()
+    check("排空之后提交的那件真的执行了", started == ["A", "B"], str(started))
 
 
 def _spy_progress(bus: EventBroadcaster, sink: list):

@@ -380,8 +380,17 @@ class TaskRunner:
         那个 future 此刻还没 done，一判就永远排不动。真正保证串行的是
         executor 本身只有一个 worker —— 再 submit 一件，它也得等手上这件
         返回了才轮得到。
+
+        但同一个 `future.done()` 反过来会把排队变成死信箱。_run 的 finally 只有
+        这一次排空机会，而从这里放掉锁到工作线程真的把 future 标记完成，中间还有
+        一段窗口（func 已跑完、state 已发 idle）。落在窗口里的 submit 看见
+        busy=True，于是把任务塞进 _pending 并回一句"已排入队列" —— 而负责排空的
+        人已经走了，再没人会回来取。表现是界面上挂着"排队 1 项"、内核却永远不开跑，
+        只能重启。所以收尾时主动把 _future 交出去：它表示"手上这件我不再等了"，
+        串行仍由单 worker 兜着。
         """
         with self._lock:
+            self._future = None
             if self._active_name == finished_name and self._active_key == finished_key:
                 self._active_name = ""
                 self._active_key = ""

@@ -205,12 +205,12 @@ def scenario_path_guard(client: Client, app: ApiApp, tmp: Path) -> None:
     guard = tmp / "guard"
     root = guard / "root"
     (root / "ok").mkdir(parents=True)
-    (root / "ok" / "fine.txt").write_text("fine", encoding="utf-8")
+    (root / "ok" / "fine.mp4").write_bytes(b"fine")
     evil = guard / "root_evil"
     evil.mkdir(parents=True)
     (evil / "secret.txt").write_text("top secret", encoding="utf-8")
 
-    check("_within 认根内的文件", api_app_module._within(root / "ok" / "fine.txt", root))
+    check("_within 认根内的文件", api_app_module._within(root / "ok" / "fine.mp4", root))
     check("_within 拒绝字符串前缀相同的兄弟目录",
           not api_app_module._within(evil / "secret.txt", root))
 
@@ -222,11 +222,40 @@ def scenario_path_guard(client: Client, app: ApiApp, tmp: Path) -> None:
     old_save_dir = app.db.get_download_settings().get("save_dir")
     record_id = None
     try:
-        status, data = client.request("GET", "/api/media?path=ok/fine.txt")
+        status, data = client.request("GET", "/api/media?path=ok/fine.mp4")
         check("媒体接口能读数据根内的文件", status == 200, f"{status} {data}")
         status, data = client.request(
             "GET", "/api/media?path=..%2Froot_evil%2Fsecret.txt")
         check("媒体接口拒绝兄弟目录（403）", status == 403, f"{status} {data}")
+
+        # 根以内不等于能读：数据根里除了作品还躺着 config\config.db（会话 cookie
+        # 明文）与 Log\，所以媒体后缀白名单是这条接口的第二道闸，跟 _within 各管一头。
+        (root / "config").mkdir(parents=True)
+        (root / "config" / "config.db").write_text("CANARY-DB-BYTES", encoding="utf-8")
+        status, data = client.request("GET", "/api/media?path=config/config.db")
+        check("媒体接口拒绝非媒体文件（库文件在根以内也不给读）",
+              status == 403 and "CANARY" not in str(data), f"{status} {data}")
+        _, data = client.request(
+            "POST", "/api/system/open-dir",
+            {"path": str(root / "config" / "config.db"), "select": False})
+        check("直接打开也拒绝非媒体（select=False 是真启动外部程序）",
+              data.get("ok") is False, str(data)[:160])
+        # 写入侧收口：这两个根由设置决定，盘根与程序/数据目录的上级都不许存。
+        # 注意校验用的是 core.paths 里那份真 DATA_ROOT（上面临时改指的两份只影响
+        # 接口自己），所以这里比的是改指之前的 old_data_root。
+        anchor = str(Path(tmp).anchor)
+        _, data = client.request("POST", "/api/settings/batch",
+                                 {"items": {"save_dir": anchor}})
+        check("保存位置不能设成盘根", data.get("ok") is False,
+              f"{anchor} -> {str(data)[:160]}")
+        _, data = client.request("POST", "/api/settings/batch",
+                                 {"items": {"save_dir": str(old_data_root.parent)}})
+        check("保存位置不能是数据根的上级", data.get("ok") is False,
+              str(data)[:160])
+        _, data = client.request("POST", "/api/settings/batch",
+                                 {"items": {"save_dir": str(guard)}})
+        check("普通目录照样存得下（白名单没把正当用法一起挡掉）",
+              data.get("ok") is True, str(data)[:160])
 
         # ---- P15：媒体响应要能被浏览器复用。
         #      这条守的是一个**只在真机上量得出来**的回归：一律 `no-store` 时，
@@ -235,7 +264,7 @@ def scenario_path_guard(client: Client, app: ApiApp, tmp: Path) -> None:
         #      Client.request 不回头给响应头，所以这里直接拿 urllib 走一遍。
         def media(headers=None):
             url = (f"{client.base}/api/media?"
-                   + urllib.parse.urlencode({"path": "ok/fine.txt", "token": client.token}))
+                   + urllib.parse.urlencode({"path": "ok/fine.mp4", "token": client.token}))
             req = urllib.request.Request(safe_url(url), headers=headers or {})
             try:
                 with urllib.request.urlopen(req, timeout=15) as resp:

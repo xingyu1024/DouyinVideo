@@ -7,9 +7,11 @@
  *   2. 提供窗口，并把界面需要的 API 地址 / 令牌注入给渲染进程；
  *   3. 提供一个可被 Playwright 接管的内嵌浏览器视图。
  *
- * 内嵌视图的两个开关缺一不可（POC 实测结论）：
- *   remote-debugging-port  暴露 DevTools 端点
- *   remote-allow-origins   Chromium 111+ 的 WebSocket 来源校验，不加连不上
+ * 内嵌视图的两个开关（Electron 38.8.6 上实测）：
+ *   remote-debugging-port  暴露 DevTools 端点，打包态也必须开（见 D78）
+ *   remote-allow-origins   Chromium 111+ 的 WebSocket 来源校验。Playwright 的握手
+ *                          **不带 Origin**，默认不开也能接管；它只放行真实网页，
+ *                          所以只在 DY_CDP_ALLOW_ORIGINS=1 时开（给外部 DevTools 调试）
  */
 
 const electron = require("electron");
@@ -558,13 +560,24 @@ async function pushCookies(reason) {
   }
   const cookies = list.filter((c) => c && c.name).map(toKernelCookie);
   const signature = signatureOf(cookies);
-  if (signature === cookieSignature) return;   // 和上次推的一样，跳过
-  cookieSignature = signature;
+  if (signature === cookieSignature) return;   // 和上次**推成功过**的一样，跳过
   const result = await kernelApi("/api/cookies/import", {
     method: "POST",
     body: JSON.stringify({ cookies, reason }),
   });
-  if (result && !result.ok) log("同步 cookie 到内核失败：", result.error || "");
+  // 指纹只在推成功之后才落地。kernelApi 在内核还没就绪时会回 null，而它的注释
+  // 指着"下次触发再来"：先写指纹等于把这句话作废 —— 这一份登录态要等浏览器里的
+  // cookie 自己再变一次才有机会补上，表现是"刚登录完界面还是未登录"，而且日志里
+  // 一个字都没有。
+  if (!result) {
+    log("内核还没就绪，这次 cookie 同步没有落地（等下一次触发）");
+    return;
+  }
+  if (!result.ok) {
+    log("同步 cookie 到内核失败：", result.error || "");
+    return;
+  }
+  cookieSignature = signature;
 }
 
 function schedulePush(reason) {
@@ -995,11 +1008,18 @@ async function bootstrap() {
   const cdpPort = Number(process.env.DY_CDP_PORT || (await freePort()));
   process.env.DY_CDP_PORT = String(cdpPort);
   app.commandLine.appendSwitch("remote-debugging-port", String(cdpPort));
-  // 这个开关不能收窄成具体 Origin：Playwright 的 CDP WebSocket 握手不带 Origin
-  // 头，Chromium 会按 null 来源校验，只有 `*` 才放行（改成 http://127.0.0.1:<port>
-  // 会直接连不上，界面里的浏览器视图随即失效）。CDP 只监听回环地址，风险面因此
-  // 限定在本机进程；真正的边界是同机进程互信，靠端口随机化降低被扫到的概率。
-  app.commandLine.appendSwitch("remote-allow-origins", "*");
+  // Chromium 对 CDP 的 WebSocket 握手做**来源校验**：不带 Origin 头的连接放行，带了
+  // 就按 remote-allow-origins 的名单比。Playwright 走的是前者，所以默认**不开**这个
+  // 开关也能接管（实测 Electron 38.8.6 / Chromium 140：无 Origin 回 101，
+  // `Origin: http://evil.example`、`null`、乃至端口自己的 Origin 一律 403）。
+  // 浏览器发 WebSocket 一定带 Origin，因此 `*` 换来的只有"放行真实网页"这一条，
+  // 正是 Chromium 111 加这道校验要挡的东西 —— 于是这里改成默认关上、只在显式要
+  // 外部 DevTools 调试时开：从 Chrome 挂 http://127.0.0.1:<port>/devtools/… 的
+  // 握手带 Origin，只有开了它才连得上。`remote-debugging-port` 本身不能按
+  // isPackaged 收窄（见 D78），这个来源开关可以，而且默认就该关。
+  if (process.env.DY_CDP_ALLOW_ORIGINS === "1") {
+    app.commandLine.appendSwitch("remote-allow-origins", "*");
+  }
 
   // 数据根判定必须排在 ready 之前：`app.setPath('userData')` 过了这个点就失效，
   // 而 Electron 自己的缓存、Cookie 分区（persist:douyin 的登录态就在里面）

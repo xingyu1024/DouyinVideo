@@ -6,6 +6,7 @@ from __future__ import annotations
 from typing import Any, Dict, Iterable, List, Optional
 
 from .constants import (
+    PRIMARY_MEDIA_TYPES,
     RECORD_MEDIA_TYPES,
     RECORD_STATUSES,
     RUN_STATUSES,
@@ -161,19 +162,26 @@ class RecordsMixin:
             return filled
 
     def downloaded_aweme_ids(self, aweme_ids: Iterable[str]) -> set:
-        """这批作品里哪些**成功下载过**。供去重使用（一次查完，别在循环里查）。"""
+        """这批作品里哪些**成功下载过**。供去重使用（一次查完，别在循环里查）。
+
+        只认主媒体（video / image_album）：图集里的第 2 张、封面、背景音乐也是
+        success 记录，但"只下到封面或音乐"不算这个作品下过（决策记录 D10）。
+        不加这一道，一个图集下成了首图以外的一张就会让整条作品被跳过。
+        """
         ids = [str(i).strip() for i in aweme_ids if str(i or "").strip()]
         if not ids:
             return set()
         found: set = set()
+        kinds = ",".join("?" * len(PRIMARY_MEDIA_TYPES))
         # 分批查，避开 SQLite 的变量个数上限（默认 999）
         for start in range(0, len(ids), 500):
             chunk = ids[start:start + 500]
             placeholders = ",".join("?" * len(chunk))
             rows = self.conn.execute(
                 f"SELECT DISTINCT aweme_id FROM download_record "
-                f"WHERE status = 'success' AND aweme_id IN ({placeholders})",
-                chunk,
+                f"WHERE status = 'success' AND media_type IN ({kinds}) "
+                f"AND aweme_id IN ({placeholders})",
+                (*PRIMARY_MEDIA_TYPES, *chunk),
             ).fetchall()
             found.update(r["aweme_id"] for r in rows)
         return found

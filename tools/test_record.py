@@ -128,6 +128,23 @@ def scenario_image_album() -> None:
             # 去重只认主媒体：image 级别的记录不该让作品被当成"下过"
             ids = service.db.downloaded_aweme_ids(["2001"])
             check("主媒体记录让作品进入已下载集合", "2001" in ids, str(ids))
+
+            # 反面对照：一部作品只有附属产物成功时，去重必须认它"没下过"，
+            # 否则下一轮采集会把它整条跳过（决策记录 D10 说的就是这个）。
+            extras = [service.db.add_download_record(
+                aweme_id=f"D10-{kind}", media_type=kind,
+                file_path=f"video/x/D10-{kind}.bin") for kind in
+                ("image", "cover", "music", "avatar")]
+            missed = service.db.downloaded_aweme_ids(
+                [f"D10-{kind}" for kind in ("image", "cover", "music", "avatar")])
+            check("只有附属产物成功不算下过", missed == set(), str(missed))
+            partial = service.db.add_download_record(
+                aweme_id="D10-PARTIAL", media_type="video", status="partial",
+                file_path="video/x/D10-PARTIAL.mp4")
+            check("主媒体但状态不是 success 也不算",
+                  service.db.downloaded_aweme_ids(["D10-PARTIAL"]) == set())
+            for rid in [*extras, partial]:
+                service.db.delete_download_record(rid)
         finally:
             service.close()
             service.db.close()

@@ -30,6 +30,10 @@ TASK_BAR_VUE = (ROOT / "ui" / "src" / "components" / "TaskBar.vue").read_text(
 AUTHOR_LIST_VUE = (ROOT / "ui" / "src" / "views" / "AuthorListView.vue").read_text(
     encoding="utf-8"
 )
+LOG_STREAM_VUE = (ROOT / "ui" / "src" / "components" / "LogStream.vue").read_text(
+    encoding="utf-8"
+)
+MAIN_JS = (ROOT / "ui" / "electron" / "main.js").read_text(encoding="utf-8")
 
 
 def scenario_reconnect_guard() -> None:
@@ -108,12 +112,90 @@ def scenario_home_queue_reuses_batch_progress() -> None:
           and "visibleQueued.length" in TASK_BAR_VUE)
 
 
+def scenario_slot_cleanup_identity() -> None:
+    """下载槽位的延时清理必须认条目身份，不能照下标删。
+
+    `slot` 是下载池的固定编号，一列下载完 2.5 秒内就会被下一条复用。原来的写法是
+    `setTimeout(() => delete task.slots[slot], 2500)`：上一轮的定时器会把正在下载的
+    新一轮整行抹掉，界面表现是"下载中"里这一条忽然不见了、进度还在跑，等它自己收尾
+    才回来。这类错在真实下载里几乎必现，但看不见日志，只能靠源码钉住。
+    """
+    section("[5] 下载槽位：延时清理按条目身份删")
+    check("收尾时把这一轮的条目存下来", re.search(
+        r"const entry = \{[\s\S]{0,200}?\};\s*task\.slots\[slot\] = entry;", TASK_JS))
+    check("删除前先确认还是同一个条目（照下标删会抹掉正在下载的新一轮）",
+          "if (task.slots[slot] === entry) delete task.slots[slot];" in TASK_JS)
+    check("不再有照下标直接删的裸定时器",
+          "setTimeout(() => { delete task.slots[slot]; }" not in TASK_JS)
+    check("同一槽位开新一轮时撤掉上一轮的定时器",
+          bool(re.search(r'if \(payload\.phase === "start"\) \{\s*clearSlotTimer\(slot\);',
+                         TASK_JS)))
+    check("新定时器登记在册，撤得掉",
+          "slotTimers.set(slot, setTimeout(" in TASK_JS
+          and "slotTimers.delete(slot);" in TASK_JS)
+    check("任务 begin 清场时一并撤掉所有槽位定时器（否则留着悬空的定时器）",
+          bool(re.search(r"clearAllSlotTimers\(\);\s*task\.slots = \{\};", TASK_JS)))
+    check("滞留时长有命名常量，不散落 2500",
+          "const SLOT_LINGER_MS = 2500;" in TASK_JS
+          and "}, SLOT_LINGER_MS));" in TASK_JS)
+
+
+def scenario_log_follow_last_row() -> None:
+    """日志贴底跟随要盯末行身份：行数在窗口填满后不再变化。
+
+    shown 只保留末尾 RENDER_LIMIT（400）行。一旦填满，每来一条新行就挤掉最老的一条，
+    `shown.length` 从此恒定；原来的 `watch(() => shown.value.length)` 于是再也不触发 ——
+    跑长批次时日志面板停在半屏不动，正是最需要看着它动的场景。
+    """
+    section("[6] 日志面板：贴底跟随盯末行，不盯长度")
+    check("定义了末行派生值",
+          "const lastRow = computed(() => shown.value[shown.value.length - 1] || null);"
+          in LOG_STREAM_VUE)
+    check("watch 的对象是 lastRow",
+          bool(re.search(r"watch\(\s*lastRow,", LOG_STREAM_VUE)))
+    check("不再 watch shown.value.length（填满窗口后它恒等，跟随会失效）",
+          "() => shown.value.length" not in LOG_STREAM_VUE)
+
+
+def scenario_cookie_push_lands_after_success() -> None:
+    """外壳推 cookie：内核确认收到之后才落地指纹。
+
+    kernelApi 在内核还没就绪时返回 null（注释指着"下次触发再来"），而原来的顺序是
+    先写 cookieSignature 再 POST —— 那句话当场作废：下一次 pushCookies 看见指纹相同
+    直接 return，这一份登录态要等浏览器里的 cookie 自己再变一次才有机会补上。表现是
+    "刚登录完界面还显示未登录"，且 null 这条路一行日志都没有，查也无从查起。
+    """
+    section("[7] Cookie 桥：推成功之后才落地指纹")
+    match = re.search(r"async function pushCookies\(reason\) \{([\s\S]*?)\n\}\n", MAIN_JS)
+    check("找得到 pushCookies", match is not None)
+    if not match:
+        return
+    body = match.group(1)
+    order = [
+        body.find("const signature = signatureOf(cookies);"),
+        body.find('if (signature === cookieSignature) return;'),
+        body.find('const result = await kernelApi("/api/cookies/import"'),
+        body.find("if (!result) {"),
+        body.find("if (!result.ok)"),
+        body.find("cookieSignature = signature;"),
+    ]
+    check("读指纹 → 比对 → 发请求 → 判失败 → 才落地，顺序不能乱",
+          all(i >= 0 for i in order) and order == sorted(order), str(order))
+    check("内核没就绪（null）这条有日志，不再是静默失败",
+          bool(re.search(r"if \(!result\) \{\s*log\(", body)))
+    check("清空浏览器那一路仍然手动作废指纹（作废才有机会重推）",
+          bool(re.search(r'cookieSignature = "";\s*await pushCookies\("cleared"\);', MAIN_JS)))
+
+
 if __name__ == "__main__":
     print("=" * 60)
     print("前端 store 源码守卫（不依赖 node 与 Electron）")
     print("=" * 60)
     scenario_reconnect_guard()
     scenario_log_buffer()
+    scenario_slot_cleanup_identity()
+    scenario_log_follow_last_row()
+    scenario_cookie_push_lands_after_success()
     scenario_author_collect_queue()
     scenario_home_queue_reuses_batch_progress()
     finish()

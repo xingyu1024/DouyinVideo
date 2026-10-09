@@ -16,7 +16,7 @@ from adapters.browser import BROWSER_VIEW_MARKER
 from adapters.self_profile import fetch_self_profile
 from core.naming import PLACEHOLDERS, SAMPLE_VARIABLES, TEMPLATE_SPECS
 from core.naming import check_template, preview_template
-from core.paths import DATA_ROOT
+from core.paths import DATA_ROOT, save_dir_error
 from core.services.author_service import effective_dir, find_record_by_url, records_as_rows
 from core.storage import (
     LIST_TYPES,
@@ -76,6 +76,18 @@ MEDIA_TYPES: Dict[str, str] = {
     ".wav": "audio/wav", ".flac": "audio/flac", ".ogg": "audio/ogg",
 }
 
+# 同一张表兼作放行名单：`/api/media` 与「用系统程序打开」只认这些后缀。
+# 数据根里躺着 config\config.db（会话 cookie 明文）与 Log\，只按"落在某个根以内"
+# 判定的话，一个 token 就能把库整份下载走（实测确实回 200 带正文）。
+# 记录那边的 file_exists **不**跟着这条判：它回答的是"文件在不在"，
+# 把一个存在的非媒体文件标成"已不在磁盘上"是更坏的假消息。
+PREVIEW_SUFFIXES = frozenset(MEDIA_TYPES)
+
+
+def previewable(path: Path) -> bool:
+    """这个文件允不允许被 `/api/media` 读出来，或交给系统默认程序打开。"""
+    return path.suffix.lower() in PREVIEW_SUFFIXES
+
 # 任务模式 -> 中文名
 MODE_LABELS: Dict[str, str] = {
     "home": "主页作品",
@@ -125,8 +137,12 @@ def setting_error(key: str, value: Any) -> str:
             return f"日志级别只能是 {' / '.join(LOG_LEVELS)}，收到：{value}"
         label = SETTING_LABELS.get(key, key)
         text = str(value if value is not None else "").strip()
-        if key in ("save_dir", "log_dir") and not text:
-            return f"{label}不能为空"
+        if key in ("save_dir", "log_dir"):
+            if not text:
+                return f"{label}不能为空"
+            # 这两个根直接决定读取侧（/api/media、打开目录）的放行范围，
+            # 所以校验放在写入这一步
+            return save_dir_error(text, label)
         if key == "init_url" and text and not text.lower().startswith(("http://", "https://")):
             return f"{label}要以 http:// 或 https:// 开头，不用就留空"
         return ""
@@ -868,12 +884,14 @@ class ApiApp:
         return {"ok": True}
 
     def _open_roots(self) -> List[Path]:
-        """允许「打开」的根目录。
+        """允许「打开」的根目录 = 保存位置那套根，再加日志目录。
 
         默认就是数据根。但 save_dir / log_dir 这两个设置项可以被用户写成绝对路径
         （产物存 D 盘、日志放别处），那种情况下文件本来就落在数据根之外，
         不把它们算进来，自己的护栏反而会让「打开目录」按钮失效。
-        最多三处，且都来自本机配置，不构成新的越界面。
+        数量不是三处：`_save_roots` 会按主播档案各带一个覆写目录，所以这里跟着
+        清单一起长。正因为根是能被写入侧决定的，收口的地方在写入那一步
+        （core.paths.save_dir_error），读取侧再叠一层媒体后缀白名单。
         """
         roots = self._save_roots()
         if self.runtime:
@@ -905,6 +923,11 @@ class ApiApp:
             # 任何拿到 token 的请求都能 os.startfile("C:\\Windows\\System32\\calc.exe")。
             if not any(_within(path, root) for root in self._open_roots()):
                 return {"ok": False, "error": "不允许打开数据根以外的路径"}
+            if not select and not previewable(path):
+                # select=False 是把文件交给系统默认程序，等于真的启动外部程序，
+                # 所以它只认媒体后缀（与 /api/media 同一张表）。select=True 只是在
+                # 资源管理器里定位，不执行程序，目录与非媒体文件照样能打开。
+                return {"ok": False, "error": "只有作品文件（视频/图片/音频）能直接打开"}
             if path.is_dir():
                 os.startfile(str(path))  # type: ignore[attr-defined]
             elif path.is_file():
