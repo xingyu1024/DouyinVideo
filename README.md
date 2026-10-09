@@ -80,7 +80,7 @@ unset ELECTRON_RUN_AS_NODE          # Git Bash
 
 ## 测试
 
-22 个套件（本机全量实测 **1825** 项 / 124.5s：内核 14 套 **1076** 项，要 `node` 的 8 套 **749** 项，
+22 个套件（本机全量实测 **1896** 项 / 140.6s：内核 14 套 **1147** 项，要 `node` 的 8 套 **749** 项，
 其中两个真起 Electron 的占 16 / 209 项）。全部离线可跑（下载 / 服务端测试起本地 HTTP，
 e2e 真起 Electron）。一条命令跑全部：
 
@@ -117,24 +117,24 @@ Python 依赖：普通 push / PR 先跑 `--skip-electron` 的 20 套回归；推
 1 条任务历史，且只在 `DY_DATA_ROOT` 设了、解析出的库真落在里面时动手，否则一个字节不碰库）。
 下面这一列数字取 **2026-10-09 那一次沙箱全量**（空的 `DY_DATA_ROOT` 指临时目录，由套件自种，
 跑法见 `docs/运行与排查.md` §9；与上面那行是同一份收据）：
-合计 **22 套 / 1825 项**，干净检出或空库上会明显少于这个数：
+合计 **22 套 / 1896 项**，干净检出或空库上会明显少于这个数：
 
 ```bash
 .venv/Scripts/python.exe tools/test_storage.py         #  81   配置库（干净检出上空库那节跳过）
 .venv/Scripts/python.exe tools/test_url_parser.py      #  40   链接识别（含 Markdown 链接目标）
 .venv/Scripts/python.exe tools/test_naming.py          #  52   文件名模板
 .venv/Scripts/python.exe tools/test_downloader.py      #  53   多线程下载（起本地 HTTP 服务，含在途 stats 推本次差值）
-.venv/Scripts/python.exe tools/test_service.py         # 153   采集模式编排（假浏览器，含主页批量 / 只加入清单 / 短链入口 / 单条走详情接口 / 断连自救 / 阈值 0）
+.venv/Scripts/python.exe tools/test_service.py         # 163   采集模式编排（假浏览器，含主页批量 / 只加入清单 / 短链入口 / 单条走详情接口 / 断连自救 / 阈值 0 / 合集翻页推进）
 .venv/Scripts/python.exe tools/test_record.py          #  96   数据层去重（含只认主媒体）、任务历史与发布时间、类型白名单单源、排序四档与按主播筛选
 .venv/Scripts/python.exe tools/test_author.py          #  99   主页档案与改名
-.venv/Scripts/python.exe tools/test_server.py          # 307   内核 REST 接口（含静态/媒体/日志/打开目录的路径护栏 + 鉴权与跨源：空 token 拒、常量时间比、?token= 只两条、CORS 只回环回、令牌从 stdin 读的那四条读法 + 进度节流 + 记录筛选排序 + 收尾排空窗口）
+.venv/Scripts/python.exe tools/test_server.py          # 351   内核 REST 接口（含静态/媒体/日志/打开目录的路径护栏 + 鉴权与跨源：空 token 拒、常量时间比、?token= 只两条、CORS 只回环回、令牌从 stdin 读的那四条读法 + 边界与资源上限：请求体 413、条数上界、socket 超时、64 个在途名额、放行名单缓存、事件流断开分类、接管端口与导航白名单 + 进度节流 + 记录筛选排序 + 收尾排空窗口）
 .venv/Scripts/python.exe tools/test_cli.py             #  11   命令行参数拼装
 .venv/Scripts/python.exe tools/test_logging.py         #  37   日志系统与日志清理（含命令行里的 token 打码）
 .venv/Scripts/python.exe tools/test_paths.py           #  15   路径锚点：APP_ROOT / DATA_ROOT 各形态
 .venv/Scripts/python.exe tools/test_save_root.py       #  29   保存根锚定：产物进数据根而不是 CWD，落库仍是相对串
 .venv/Scripts/python.exe tools/test_data_root.py       #  44   外壳数据根判定：PORTABLE 标记决定四种走法（要 node）
 .venv/Scripts/python.exe tools/test_kernel_launch.py   #  58   内核启动计划：源码态/打包态分叉怎么拼 argv + 接管断连那两层接线 + CDP 开关只许一处 + 外壳那半边（令牌走 stdin、IPC 认来源、单实例、退出等收尾）（要 node）
-.venv/Scripts/python.exe tools/test_browser.py         #  69   浏览器适配器：三级回退选哪个 + 冻结态缺接管目标怎么报错 + 初始化失败回滚 + 响应缓冲只留 JSON
+.venv/Scripts/python.exe tools/test_browser.py         #  86   浏览器适配器：三级回退选哪个 + 冻结态缺接管目标怎么报错 + 初始化失败回滚 + 响应缓冲只留 JSON + 接管目标按 URL 逐字认页面 + 惰性建连上锁
 .venv/Scripts/python.exe tools/test_packaging.py       #  63   出包契约：builder 配置/脚本顺序/asar 与 resources 的目录名对得上 + 版本单源（要 node）
 .venv/Scripts/python.exe tools/test_protocol_guard.py  #  16   外部协议拦截：douyin:// 之类不弹 Microsoft Store（要 Electron）
 .venv/Scripts/python.exe tools/test_updater.py         # 285   自动更新：形态分档 + 版本比较 + 有无更新源 + 报错分类 + 下载进度与取消 + 界面接线（要 node）
