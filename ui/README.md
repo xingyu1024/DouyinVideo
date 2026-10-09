@@ -52,8 +52,14 @@ cd ui && yarn build
 
 ## 与内核的关系
 
-- Electron 启动时把 Python 内核（`app/server.py`）作为子进程拉起，
-  从 stdout 的 `READY http://127.0.0.1:<port>` 行拿到端口，并注入随机 token；
+- Electron 启动时把 Python 内核（`app/server.py`）作为子进程拉起，命令行只传
+  `--token-stdin` 这个开关，随机 token **经 stdin 管道发一行**（argv 同机任何进程都能
+  枚举，令牌不该待在那儿），再从 stdout 的 `READY http://127.0.0.1:<port>` 行拿到端口；
+- 界面拿 token 的唯一通道是 IPC `app:info`，它按 `senderFrame` 认来源：只有外壳自己
+  那页（生产态与内核同源、开发态是 vite）拿得到，其余回空令牌（docs/界面.md §1）；
+- 同一个数据根只许一个实例（`requestSingleInstanceLock` 排在 `userData` 指向数据根
+  之后，所以不同 `DY_DATA_ROOT` 的两份能并存）；退出走 `before-quit` 一条流程，
+  最后一次登录态同步与内核收尾 await 完才放行；
 - 界面所有请求带 `X-Auth-Token`；只有 SSE 与 `/api/media` 另外认 `?token=`
   （`EventSource` 和 `<img>` / `<video>` 的 src 带不了自定义头，其余接口不摊进 URL）；
 - 窗口内有一块原生 `WebContentsView` 作为内嵌浏览器，位置由 Vue 通过
