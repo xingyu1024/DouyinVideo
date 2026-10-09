@@ -54,7 +54,8 @@ cd ui && yarn build
 
 - Electron 启动时把 Python 内核（`app/server.py`）作为子进程拉起，
   从 stdout 的 `READY http://127.0.0.1:<port>` 行拿到端口，并注入随机 token；
-- 界面所有请求带 `X-Auth-Token`，SSE 用 `?token=`；
+- 界面所有请求带 `X-Auth-Token`；只有 SSE 与 `/api/media` 另外认 `?token=`
+  （`EventSource` 和 `<img>` / `<video>` 的 src 带不了自定义头，其余接口不摊进 URL）；
 - 窗口内有一块原生 `WebContentsView` 作为内嵌浏览器，位置由 Vue 通过
   `desktopAPI.setBrowserBounds()` 上报；折叠时挪成窗口内 1×1 像素（**不能 `hide()`**，
   隐藏会让 Chromium 节流定时器，抖音滚动懒加载会卡在第一批）；
