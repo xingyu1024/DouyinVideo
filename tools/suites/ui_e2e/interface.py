@@ -312,6 +312,16 @@ RECORDS_GRID_JS = """
 def _check_shell_and_home(page, views, switch):
     check("Vue 应用已挂载", page.locator("#app").count() > 0)
 
+    # 外壳那侧 `app:info` 现在认来源（只把令牌交给界面自己那一页）。这条量的是
+    # **别把自己人挡掉**：挡错了的表现是界面连不上内核、整页空，而不是一行报错。
+    info = page.evaluate("""async () => {
+      const got = await window.desktopAPI.info();
+      return { base: got.apiBase || '', token: got.token || '', here: location.origin };
+    }""") or {}
+    check("app:info 仍然把内核地址与令牌交给界面这一页",
+          bool(info.get("base")) and len(str(info.get("token"))) >= 32,
+          str(info)[:200])
+
     # ---- 导航：五项，且锚点与路由表一致
     actual_views = page.eval_on_selector_all(
         "[data-view]", "els => els.map(e => e.dataset.view)"

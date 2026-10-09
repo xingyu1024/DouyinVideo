@@ -14,6 +14,9 @@ UI 端到端联调：真的把 Electron 拉起来，验证「外壳 → 内核 �
     python tools/test_ui_e2e.py --dev      # 开发模式（需先起 vite）
 
 注意：本机会被清掉 *_PROXY 环境变量（同 append 到 POC 的教训）。
+`DY_DATA_ROOT` 指到临时目录时，套件先给自己种一份最小数据（见 suites/ui_e2e/seed.py，
+真库不种）；不设这个变量连的就是当前数据根里那份 `config.db`，里面有明文会话
+cookie —— 所以收据一律在沙箱里取，姿势见 `docs/运行与排查.md` §9。
 """
 
 from __future__ import annotations
@@ -32,6 +35,7 @@ from tools.suites.ui_e2e import (  # noqa: E402
     check_api_surface,
     check_interface,
     clean_env,
+    seed,
 )
 from tools.testkit import check, find_spellcheck_shells, section, summary  # noqa: E402
 
@@ -55,6 +59,13 @@ def main() -> int:
     print("UI 端到端联调（真实 Electron 外壳 + Python 内核）")
     print("=" * 62)
 
+    # 数据根被 DY_DATA_ROOT 指到别处时，先给自己种一份最小数据：媒体库与作品记录
+    # 那两段的断言要"库里真有行"才成立，空库只会走到「共 0 个文件」。
+    # 判定与写入都在 seed() 里（真库绝不种），跑法见 docs/运行与排查.md §9。
+    seeded = seed()
+    if seeded:
+        print(f"    沙箱种子：{seeded}")
+
     desktop = Desktop(dev=parsed.dev)
     desktop.start()
     try:
@@ -67,6 +78,11 @@ def main() -> int:
         print(f"    内核 {desktop.api_base}  CDP {desktop.cdp_port}")
 
         section("【1】内核与界面")
+        # 令牌的去处：只经 stdin 交给内核，argv 与外壳日志里都不该再有它
+        # （以前这条就是从那行 argv 里抠出来的，见 harness.py）。
+        check("令牌没有出现在外壳的任何输出里",
+              desktop.token not in "\n".join(desktop.lines),
+              f"{desktop.token[:6]}…出现在输出里")
         status, health = desktop.call("GET", "/api/health")
         check("内核健康检查通过", health.get("ok") is True, f"{status} {health}")
         check("已打开真实配置库", "config.db" in str(health.get("db", "")),

@@ -7,6 +7,8 @@ import contextlib
 import inspect
 import io
 import json
+import subprocess
+import sys
 import types
 import urllib.error
 import urllib.parse
@@ -15,11 +17,27 @@ from pathlib import Path
 
 from app.api import app as api_app_module
 from app.api import handler as api_handler_module
-from app.server import ApiApp
+from app import server as server_module
+from app.server import ApiApp, _token_from_stdin
 from app.server import main as server_main
 from tools.netutil import safe_url
 from tools.suites.server.harness import Client
 from tools.testkit import check, section
+
+
+@contextlib.contextmanager
+def _stdin(text):
+    """换掉 sys.stdin 喂一行。
+
+    `contextlib.redirect_stdin` 并不存在（只有 stdout/stderr 有），而 `_token_from_stdin`
+    是每次调用现取 `sys.stdin`，所以直接换属性就能测到，不必起子进程。
+    """
+    saved = sys.stdin
+    sys.stdin = io.StringIO(text)
+    try:
+        yield
+    finally:
+        sys.stdin = saved
 
 
 def scenario_bootstrap(client: Client) -> None:
@@ -123,18 +141,78 @@ def scenario_auth_and_cors(client: Client) -> None:
           .count("_same_token") == 2)
 
     # 空 token 的第二道闸：不让内核带着"免鉴权"的默认值起来
-    for label, argv in (("不带 --token", ["--port", "0"]),
-                        ("带一个空的 --token", ["--port", "0", "--token", ""])):
+    for label, argv, stdin_text in (
+            ("不带 --token", ["--port", "0"], ""),
+            ("带一个空的 --token", ["--port", "0", "--token", ""], ""),
+            ("要求从 stdin 读但 stdin 是空的", ["--port", "0", "--token-stdin"], "")):
         stderr = io.StringIO()
         code = None
         try:
-            with contextlib.redirect_stderr(stderr):
+            with contextlib.redirect_stderr(stderr), _stdin(stdin_text):
                 server_main(argv)
         except SystemExit as exc:
             code = exc.code
         check(f"{label} 时内核拒绝启动（退出码 2）", code == 2, str(code))
         check("拒绝时把原因说清楚了（要带 --token）",
               "--token" in stderr.getvalue(), stderr.getvalue()[-160:])
+
+    # 没写 --token-stdin 就不许碰 stdin：老脚本里那些 `main(["--port", "0"])`
+    # 要是被改成"缺 token 就顺手读一行"，会在别人的管道上挂住。
+    # 这里把 ApiApp 换成只记参数的桩 —— 真起来就得等退出信号，测不到终点。
+    reads, handed, seen = [], {}, []
+
+    class _StopHere(Exception):
+        pass
+
+    class _StubApiApp:
+        def __init__(self, **kwargs):
+            handed.update(kwargs)
+            raise _StopHere()
+
+    real_api_app, real_helper = server_module.ApiApp, server_module._token_from_stdin
+    try:
+        server_module.ApiApp = _StubApiApp
+        server_module._token_from_stdin = lambda: (reads.append("stdin"), "from-stdin")[1]
+        for argv in (["--port", "0", "--token", "argv-token"],
+                     ["--port", "0", "--token-stdin"]):
+            reads.clear()
+            handed.clear()
+            try:
+                with _stdin("不该被读\n"):
+                    server_main(argv)
+            except _StopHere:
+                pass
+            seen.append((list(reads), handed.get("token")))
+        check("只给 --token 时不读 stdin（令牌从命令行走，管道不会挂住启动）",
+              seen[0] == ([], "argv-token"), str(seen[0]))
+        check("给了 --token-stdin 就把读到的那一行交给内核鉴权",
+              seen[1] == (["stdin"], "from-stdin"), str(seen[1]))
+    finally:
+        server_module.ApiApp, server_module._token_from_stdin = real_api_app, real_helper
+
+    # 令牌的正路：外壳用管道喂一行，argv 里一个字都不留。
+    # `tasklist /v`、WMI、资源监视器都能枚举同机进程的命令行，而这份令牌背后
+    # 是能读明文会话 cookie 的配置库 —— 所以这里钉的是"读法"而不只是"写法"。
+    with _stdin("  a1b2c3d4  \n"):
+        from_stdin = _token_from_stdin()
+    check("--token-stdin 读到的就是那一行（首尾空白去掉、换行不留）",
+          from_stdin == "a1b2c3d4", repr(from_stdin))
+    with _stdin(""):
+        at_eof = _token_from_stdin()
+    check("stdin 里没有令牌时回空串，由启动那道闸拒掉（不是挂住也不是抛）",
+          at_eof == "", repr(at_eof))
+    # 打包态是 --noconsole 冻结的 exe，PyInstaller 可能把 sys.stdin 置成 None。
+    # 真管道 + sys.stdin=None 跑子进程，才算测到了 os.fdopen(0) 那条退路。
+    probe = subprocess.run(
+        [sys.executable, "-c",
+         "import sys; sys.stdin = None;"
+         "from app.server import _token_from_stdin;"
+         "sys.stdout.write(_token_from_stdin())"],
+        input="fd0-token-line\n", capture_output=True, text=True, errors="replace",
+        cwd=str(Path(__file__).resolve().parents[3]), timeout=60,
+    )
+    check("sys.stdin 被置成 None 也能从裸 fd 0 读到令牌（打包态那条退路）",
+          probe.stdout == "fd0-token-line", f"{probe.stdout!r} {probe.stderr[-200:]}")
 
     status, headers = raw("/api/health", {**auth, "Origin": dev_origin})
     check("环回来源被回显（开发界面的跨源请求）",

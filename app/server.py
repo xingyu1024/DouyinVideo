@@ -7,16 +7,20 @@
 - 数据流（日志、进度）只需要**单向推送**，SSE 是浏览器原生支持的（EventSource），
   不用引入 websockets 依赖，断线还能自动重连。
 
-进程只监听 127.0.0.1，并带一个由 Electron 生成、经命令行传入的 token，
-避免同一台机器上的其它程序误调用。
+进程只监听 127.0.0.1，并带一个由 Electron 生成的 token，
+避免同一台机器上的其它程序误调用。令牌经 **stdin** 交给内核（`--token-stdin`）：
+argv 是同机任何进程都能枚举的（`tasklist /v`、WMI、资源监视器都读得到），
+而这份令牌背后是能读明文会话 cookie 的配置库。
 
-    python app/server.py --port 0 --token <随机串> --cdp-port 9222 --static ui/dist
+    python app/server.py --port 0 --token-stdin --cdp-port 9222 --static ui/dist   # 令牌从标准输入读一行
+    python app/server.py --port 0 --token <随机串>                                 # 手工调试
     就绪后向 stdout 打印一行 READY http://127.0.0.1:<port>，供宿主进程解析。
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 from typing import List, Optional
@@ -29,11 +33,33 @@ from app.api.app import DATA_ROOT, _within  # noqa: E402,F401
 __all__ = ["ApiApp", "ApiServer", "_within", "DATA_ROOT", "main"]
 
 
+def _token_from_stdin() -> str:
+    """读一行令牌。
+
+    打包态是 `--noconsole` 冻结的 exe，PyInstaller 可能把 `sys.stdin` 置成 None，
+    所以退回裸 fd 0 —— 外壳那根管道就在那儿。读不到就回空串，由调用方拒绝启动，
+    而不是在这里抛：抛出去的栈对排查没有任何额外信息。
+    """
+    stream = sys.stdin
+    if stream is None:
+        try:
+            stream = os.fdopen(0, "r", encoding="utf-8", closefd=False)
+        except OSError:
+            return ""
+    try:
+        return (stream.readline() or "").strip()
+    except (OSError, ValueError):
+        return ""
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="抖音下载器 - 本地内核服务")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=0, help="0 表示随机端口")
-    parser.add_argument("--token", default="", help="访问令牌，Electron 生成后传入（必填）")
+    parser.add_argument("--token", default="",
+                        help="访问令牌（手工调试用；外壳走 --token-stdin，令牌不进 argv）")
+    parser.add_argument("--token-stdin", dest="token_stdin", action="store_true",
+                        help="从标准输入读一行令牌")
     parser.add_argument("--db", default="", help="配置库路径")
     parser.add_argument("--cdp-port", type=int, default=0,
                         help="Electron 的 remote-debugging-port，用于接管浏览器视图")
@@ -45,14 +71,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     # 任务。以前 handler 里 `if not token: return True` 把"忘了传"变成了"整个
     # /api 免鉴权"，所以现在两道都收：这里挡住不带 token 的启动，处理器里空
     # token 一律 401。
-    if not args.token:
+    token = _token_from_stdin() if args.token_stdin else args.token
+    if not token:
         parser.error(
-            "必须用 --token 传入访问令牌（内核的 /api 全部按它校验）。"
-            '临时自己起内核调试时可以用 '
+            "必须用 --token 传入访问令牌，或用 --token-stdin 从标准输入读一行"
+            "（内核的 /api 全部按它校验）。临时自己起内核调试时可以用 "
             'python -c "import secrets;print(secrets.token_hex(24))" 现生成一个。'
         )
 
-    app = ApiApp(host=args.host, port=args.port, token=args.token,
+    app = ApiApp(host=args.host, port=args.port, token=token,
                  static_dir=args.static or None, db_path=args.db or None,
                  cdp_port=args.cdp_port)
     server = ApiServer(app)

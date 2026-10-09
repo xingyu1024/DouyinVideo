@@ -2,7 +2,7 @@
 """内核启动计划测试：ui/electron/kernel-launch.js（打包设计稿 M3 主体）。
 
 打包态与源码态拉内核的差别只有三处：可执行文件、有没有 `app/server.py` 这个
-位置参数、前端静态目录从哪来。协议本身（`--port/--token/--cdp-port` + READY 行）
+位置参数、前端静态目录从哪来。协议本身（`--port/--token-stdin/--cdp-port` + READY 行）
 两边一致。这段判据若写错，表现是"装出去的包双击没反应"，所以做成纯函数、
 由 node 直接喂参数验，而不是等 M4 出真包。
 
@@ -25,6 +25,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 MODULE = ROOT / "ui" / "electron" / "kernel-launch.js"
 MAIN_JS = (ROOT / "ui" / "electron" / "main.js").read_text(encoding="utf-8")
+LAUNCH_JS = MODULE.read_text(encoding="utf-8")
+SERVER_PY = (ROOT / "app" / "server.py").read_text(encoding="utf-8")
+HARNESS_PY = (ROOT / "tools" / "suites" / "ui_e2e" / "harness.py").read_text(encoding="utf-8")
 
 NODE = shutil.which("node") or ""
 
@@ -119,7 +122,7 @@ def main() -> int:
 
         src = call("buildPlan", {
             "isPackaged": False, "projectRoot": posix(proj),
-            "uiDist": posix(dist), "devMode": False, "cdpPort": 9333, "token": "tk",
+            "uiDist": posix(dist), "devMode": False, "cdpPort": 9333,
         })
         check("source 分支", src["source"] == "source", src["source"])
         check("不指定可执行文件（交给 findPython）", src["command"] == "", src["command"])
@@ -128,12 +131,14 @@ def main() -> int:
         check("静态目录 = ui/dist", flat(src["staticDir"]) == posix(dist), src["staticDir"])
         f = flags(src)
         check("协议参数一致：--port 0", f.get("--port") == "0", str(f))
-        check("协议参数一致：--token 传进去的令牌", f.get("--token") == "tk", str(f))
         check("协议参数一致：--cdp-port", f.get("--cdp-port") == "9333", str(f))
+        check("令牌走 stdin（argv 里既没有 --token 也没有令牌值）",
+              "--token-stdin" in src["args"] and "--token" not in src["args"],
+              str(src["args"]))
 
         dev = call("buildPlan", {
             "isPackaged": False, "projectRoot": posix(proj),
-            "devMode": True, "cdpPort": 9333, "token": "tk",
+            "devMode": True, "cdpPort": 9333,
         })
         check("开发模式不传静态目录（界面由 vite 提供）", dev["staticDir"] == "", dev["staticDir"])
         check("开发模式 argv 里没有 --static",
@@ -141,7 +146,7 @@ def main() -> int:
 
         missing = call("buildPlan", {
             "isPackaged": False, "projectRoot": posix(proj),
-            "uiDist": posix(tmp / "nope"), "cdpPort": 9333, "token": "tk",
+            "uiDist": posix(tmp / "nope"), "cdpPort": 9333,
         })
         check("静态目录不存在则不传（不把空目录喂给内核）", missing["staticDir"] == "",
               missing["staticDir"])
@@ -156,7 +161,7 @@ def main() -> int:
 
         pkg = call("buildPlan", {
             "isPackaged": True, "resourcesPath": posix(res),
-            "uiDist": "", "cdpPort": 9333, "token": "tk",
+            "uiDist": "", "cdpPort": 9333,
         })
         check("packaged 分支", pkg["source"] == "packaged", pkg["source"])
         check("command 指向 resources/kernel/douyin-kernel.exe",
@@ -174,7 +179,7 @@ def main() -> int:
 
         pkg_nostatic = call("buildPlan", {
             "isPackaged": True, "resourcesPath": posix(tmp / "empty-resources"),
-            "cdpPort": 9333, "token": "tk",
+            "cdpPort": 9333,
         })
         check("打包态前端目录缺失 → 不传 --static 而不是指向虚无",
               pkg_nostatic["staticDir"] == "", pkg_nostatic["staticDir"])
@@ -185,7 +190,7 @@ def main() -> int:
             "isPackaged": True,
             "resourcesPath": posix(res),
             "kernelExe": posix(tmp / "custom" / "douyin-kernel.exe"),
-            "cdpPort": 9333, "token": "tk",
+            "cdpPort": 9333,
         })
         check("kernelExe 注入优先（验收开关 DY_KERNEL_DIR 用的就是它）",
               override["command"].replace("\\", "/") == posix(tmp / "custom" / "douyin-kernel.exe"),
@@ -241,6 +246,53 @@ def main() -> int:
     check("调试端口本身照旧无条件开（内核靠它接管浏览器视图，见 D78）",
           'appendSwitch("remote-debugging-port"' in MAIN_JS
           and MAIN_JS.index('appendSwitch("remote-debugging-port"') < at)
+
+    section("【7】外壳那半边：令牌出 argv、IPC 认来源、单实例、退出等收尾")
+    # 这一节读源码文本，真机行为由 e2e 那两条配合钉住（令牌不出现在外壳输出里 /
+    # app:info 仍把令牌交给界面这一页）。单独看任何一条都只是形状，成对才闭口。
+    plan_block = MAIN_JS.split("buildPlan({", 1)[1].split("});", 1)[0]
+    check("外壳不再把令牌交给 buildPlan（argv 里从此没有它）",
+          "token" not in plan_block, plan_block.strip()[-120:])
+    check("kernel-launch 只发 --token-stdin，不再发 --token",
+          "--token-stdin" in LAUNCH_JS and '"--token",' not in LAUNCH_JS,
+          LAUNCH_JS.split("const args")[1][:70].strip())
+    check("stdin 是令牌唯一的去路（写完就关，EPIPE 不外抛）",
+          'stdio: ["pipe", "pipe", "pipe"]' in MAIN_JS
+          and "child.stdin.end(`${token}\\n`);" in MAIN_JS
+          and 'child.stdin.on("error"' in MAIN_JS)
+    check("测试侧信道只在 DY_TOKEN_FILE 设了才落盘（生产一个字节都不写）",
+          'process.env.DY_TOKEN_FILE' in MAIN_JS and "if (TOKEN_FILE)" in MAIN_JS)
+    check("内核认 --token-stdin，且 sys.stdin 不在时退回裸 fd 0（--noconsole 冻结态）",
+          '"--token-stdin"' in SERVER_PY and "os.fdopen(0" in SERVER_PY)
+    check("e2e 从文件取令牌，不再从外壳输出里抠 argv",
+          "DY_TOKEN_FILE" in HARNESS_PY and "--token" not in HARNESS_PY)
+
+    # `app:info` 回的是内核地址 + 令牌 + CDP 端口，以前谁调都给。
+    check("app:info 先认来源再给钥匙",
+          'ipcMain.handle("app:info", (event) =>' in MAIN_JS
+          and "isShellFrame(event, win)" in MAIN_JS)
+    check("认的是外壳自己那两页（生产与内核同源、开发是 vite）",
+          '[DEV_MODE ? DEV_URL : "", apiBase]' in MAIN_JS)
+    check("非外壳来源拿到的是空令牌（什么都开不了）",
+          'return { apiBase: "", token: "", cdpPort: 0' in MAIN_JS)
+
+    check("同一数据根只许一个实例", "if (!app.requestSingleInstanceLock()) {" in MAIN_JS)
+    check("第二实例只把已有窗口叫到眼前，不再起第二个内核",
+          'app.on("second-instance"' in MAIN_JS and "mainWindow.focus();" in MAIN_JS)
+    check("锁排在 userData 指向数据根之后、whenReady 之前（锁按 userData 分档）",
+          MAIN_JS.index('app.setPath("userData"') < MAIN_JS.index("requestSingleInstanceLock")
+          < MAIN_JS.index("await app.whenReady()"))
+
+    check("before-quit 拦下这一次，收尾做完再放行",
+          "event.preventDefault();" in MAIN_JS and "finishQuit();" in MAIN_JS)
+    check("最后一次登录态同步有等待上界（不把退出搭进去）",
+          "Promise.race" in MAIN_JS and "QUIT_COOKIE_BUDGET" in MAIN_JS)
+    check("等内核收尾用的是 wait: true（强杀与放弃各有定时器）",
+          "await stopKernel({ wait: true });" in MAIN_JS)
+    check("视图在收尾里关，不在窗口 closed 时抢在前面",
+          MAIN_JS.count('win.on("closed"') == 1 and "browserView.webContents.close();" in MAIN_JS)
+    check("window-all-closed 不再自己掐表退出（退出流程只有一条）",
+          "setTimeout(() => app.quit(), 500)" not in MAIN_JS)
 
     return summary()
 

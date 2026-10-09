@@ -7,7 +7,9 @@
  * 由 `tools/test_kernel_launch.py` 直接喂参数覆盖。
  *
  * 两条路的差别只有三处：解释器/可执行文件、`server.py` 那条位置参数、
- * 以及前端静态目录从哪来。协议（`--port/--token/--cdp-port`、READY 行）完全一致。
+ * 以及前端静态目录从哪来。协议（`--port/--token-stdin/--cdp-port` + READY 行）
+ * 完全一致。令牌**不在 argv 里**：argv 同机任何进程都能枚举，所以外壳生成之后
+ * 从 stdin 递给内核，本模块也就没有理由再见到它。
  */
 
 const fs = require("node:fs");
@@ -32,10 +34,9 @@ function buildPlan({
   uiDist = "",
   devMode = false,
   cdpPort = 0,
-  token = "",
   kernelExe = "",
 } = {}) {
-  const args = ["--port", "0", "--token", token, "--cdp-port", String(cdpPort)];
+  const args = ["--port", "0", "--token-stdin", "--cdp-port", String(cdpPort)];
 
   if (isPackaged) {
     const exe = kernelExe || path.join(resourcesPath, KERNEL_DIR_NAME, KERNEL_EXE_NAME);

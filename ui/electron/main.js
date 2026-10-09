@@ -85,6 +85,14 @@ const DEV_URL = process.env.VITE_DEV_URL || "http://127.0.0.1:5173";
 const DEV_MODE = process.env.DY_DEV === "1";
 /** 打包分支验收开关：冻结内核所在目录（含 douyin-kernel.exe），仅开发时使用。 */
 const KERNEL_OVERRIDE = process.env.DY_KERNEL_DIR || "";
+/**
+ * 只给测试的令牌出口：界面 e2e 要直接调内核接口，就得拿到这一次随机生成的令牌。
+ *
+ * 以前它从外壳日志里那行 argv 抠（`--token …`），而 argv 正是这次要堵的漏——同机
+ * 任何进程都能枚举。改成"外壳把令牌写进这个文件"后，argv 与日志里都没有它，
+ * 而这个变量没设时（生产路径）一个字节都不落盘。
+ */
+const TOKEN_FILE = process.env.DY_TOKEN_FILE || "";
 
 /**
  * 窗口底色。必须与 `ui/src/theme/tokens.js` 的 `themes.dark.bgBase` 一致 ——
@@ -168,9 +176,17 @@ function freePort() {
 /**
  * 启动 Python 内核，直到它打印 READY 行。
  * 约定：内核就绪后向 stdout 输出一行 `READY http://127.0.0.1:<port>`。
+ * 令牌走 stdin（`--token-stdin`）：argv 会被同机任何进程读到，日志与进程列表各抄一份。
  */
 function startKernel(cdpPort) {
   const token = crypto.randomBytes(24).toString("hex");
+  if (TOKEN_FILE) {
+    try {
+      fs.writeFileSync(TOKEN_FILE, token);
+    } catch (error) {
+      log("令牌文件写不进去（DY_TOKEN_FILE）：", error?.message || error);
+    }
+  }
   const plan = buildPlan({
     // DY_KERNEL_DIR 是打包分支的验收开关：指向一个冻结内核目录（里面有
     // douyin-kernel.exe），让真外壳在出包之前就能跑打包那条路。
@@ -186,7 +202,6 @@ function startKernel(cdpPort) {
     uiDist: app.isPackaged ? "" : DIST_DIR,
     devMode: DEV_MODE,
     cdpPort,
-    token,
   });
   // 源码态才需要解释器；打包态 plan.command 就是冻结 exe，找不到它没有回退可言
   const python = plan.command || findPython();
@@ -212,10 +227,15 @@ function startKernel(cdpPort) {
     // 写入侧本来就不依赖 CWD（M2b），这里只是顺手去掉一个坑。
     cwd: (dataRootInfo && dataRootInfo.root) || projectRoot,
     env: spawnEnv,
-    stdio: ["ignore", "pipe", "pipe"],
+    // stdin 不是摆设：它是令牌唯一的去路（内核按 --token-stdin 读一行）。
+    stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
   });
   kernel = child;
+  // 写完就关：内核按"读到一行"取令牌，留着写端等于让它一直等。
+  // 起不来时这一发是 EPIPE，真正的报错由 stderr / exit 那条路讲给用户。
+  child.stdin.on("error", () => {});
+  child.stdin.end(`${token}\n`);
 
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -476,6 +496,8 @@ const LOGIN_COOKIE_NAMES = new Set([
 ]);
 const COOKIE_PUSH_DELAY = 1500;      // changed 事件很密（滚一下就来一次），攒一攒
 const COOKIE_PUSH_INTERVAL = 30000;  // 兜底：万一 changed 事件漏了
+/** 退出前最后一次同步登录态的等待上界：超了就直接退，别把退出搭进去。 */
+const QUIT_COOKIE_BUDGET = 1500;
 
 let cookieTimer = null;
 let cookieTicker = null;
@@ -645,6 +667,38 @@ function placeBrowserView(bounds) {
 
 // ---------------------------------------------------------------- IPC
 
+/**
+ * 这个 IPC 调用是不是外壳自己的页面发来的。
+ *
+ * `app:info` 回的是 apiBase + 令牌 + CDP 端口，等于把内核的钥匙交出去。界面只有
+ * 两个来源：生产态由内核自己发（与 apiBase 同源），开发态由 vite 发（跨源，端口写在
+ * `VITE_DEV_URL`）。挡的是主窗口里被塞进来的第三方 frame —— 内嵌浏览器视图没有
+ * preload，本来就够不到这条桥（见 createBrowserView）。
+ */
+function isShellFrame(event, win) {
+  if (event.sender !== win.webContents) return false;
+  const frame = event.senderFrame;
+  const url = (frame && frame.url) || "";
+  // 导航还没提交（about:blank / 空）：窗口本身是我们的，此时没有"来源"可判
+  if (!url || url === "about:blank") return true;
+  let origin = "";
+  try {
+    origin = new URL(url).origin;
+  } catch {
+    return false;
+  }
+  if (!origin || origin === "null") return false;   // data: / blob: 这类不透明来源
+  return [DEV_MODE ? DEV_URL : "", apiBase]
+    .filter(Boolean)
+    .some((base) => {
+      try {
+        return new URL(base).origin === origin;
+      } catch {
+        return false;
+      }
+    });
+}
+
 function registerIpc(win) {
   // 无边框窗口的三件套：没有系统标题栏，就必须自己提供这些能力
   ipcMain.handle("window:minimize", () => {
@@ -706,13 +760,21 @@ function registerIpc(win) {
     }
   });
 
-  ipcMain.handle("app:info", () => ({
-    apiBase,
-    token: kernelToken,
-    cdpPort: Number(process.env.DY_CDP_PORT || 0),
-    projectRoot,
-    version: app.getVersion(),
-  }));
+  ipcMain.handle("app:info", (event) => {
+    if (!isShellFrame(event, win)) {
+      const from = ((event.senderFrame && event.senderFrame.url) || "").slice(0, 120);
+      log("app:info 被拒（来源不是外壳页面）：", from);
+      kernelNote(`app:info 调用被拒（来源不是外壳页面：${from || "未知"}）`, "warn");
+      return { apiBase: "", token: "", cdpPort: 0, projectRoot: "", version: app.getVersion() };
+    }
+    return {
+      apiBase,
+      token: kernelToken,
+      cdpPort: Number(process.env.DY_CDP_PORT || 0),
+      projectRoot,
+      version: app.getVersion(),
+    };
+  });
 
   ipcMain.handle("app:update-info", () => updateSnapshot());
 
@@ -1062,6 +1124,22 @@ async function bootstrap() {
   }
   log("数据根：", dataRootInfo.why);
 
+  // 同一个数据根只许一个实例（锁按 userData 目录分档，而 userData 刚被上面指到
+  // 数据根，所以指向不同数据根的两份仍能并存）。双开的后果不是"多一个窗口"：
+  // 两个内核抢同一份 SQLite 与同一个内嵌浏览器分区，用户看到第二个窗口什么都不对。
+  // 必须在 whenReady 之前请求 —— 过了那个点 Electron 不再认这个锁。
+  if (!app.requestSingleInstanceLock()) {
+    log("已有一个实例在用这个数据根，本实例退出。");
+    app.quit();
+    return;
+  }
+  app.on("second-instance", () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+
   await app.whenReady();
 
   let info;
@@ -1085,22 +1163,47 @@ async function bootstrap() {
   registerIpc(win);
   createBrowserView(win, cdpPort);
   startUpdater();
+}
 
-  win.on("closed", () => {
-    stopCookieBridge();
-    if (browserView) {
-      browserView.webContents.close();
-      browserView = null;
-    }
-  });
+/**
+ * 退出前的收尾，一次做完再放行退出。
+ *
+ * `before-quit` 里这些都是异步的：最后一次登录态同步是一发 fetch，内核收尾要等它
+ * 自己关浏览器、写日志。以前不拦下退出事件（`app.on("before-quit", () => stopKernel())`），
+ * 就等于让它们和 Electron 的退出流程赛跑 —— 窗口一关程序就没了，最后一次 cookie
+ * 同步和内核的收尾日志一起丢掉。所以：拦下这一次 → 做完 → 再 quit 一次（第二次不拦）。
+ *
+ * 时间上界是显式的：cookie 那一发最多等 `QUIT_COOKIE_BUDGET`，内核那一发由
+ * `stopKernel({ wait: true })` 里那两枚定时器兜着（1.2 秒强杀 / 5 秒放弃等待）。
+ * 内嵌视图也在这里收，而不是在窗口 `closed` 时——那时登录态还没推完就先关了页面，
+ * 正好把要抢的那一发 fetch 挡在前面。
+ */
+let quitting = false;
+
+async function finishQuit() {
+  stopCookieBridge();
+  await Promise.race([
+    pushCookies("quit").catch(() => {}),
+    new Promise((resolve) => setTimeout(resolve, QUIT_COOKIE_BUDGET)),
+  ]);
+  if (browserView) {
+    browserView.webContents.close();
+    browserView = null;
+  }
+  await stopKernel({ wait: true });
+  app.quit();
 }
 
 app.on("window-all-closed", () => {
-  stopKernel();
-  setTimeout(() => app.quit(), 500);
+  app.quit();
 });
 
-app.on("before-quit", () => stopKernel());
+app.on("before-quit", (event) => {
+  if (quitting) return;
+  quitting = true;
+  event.preventDefault();
+  finishQuit();
+});
 
 process.on("uncaughtException", (error) => {
   log("未捕获异常：", error);

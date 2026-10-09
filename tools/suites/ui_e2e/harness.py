@@ -6,8 +6,10 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -41,6 +43,7 @@ class Desktop:
         self.token = ""
         self.cdp_port = 0
         self.exe = ""
+        self.token_dir = ""
 
     def start(self) -> None:
         if sys.platform == "win32":
@@ -51,6 +54,11 @@ class Desktop:
             cmd = [str(UI / "node_modules" / ".bin" / "electron"), "."]
             self.exe = ""
         env = clean_env()
+        # 令牌现在只走 stdin（argv 谁都能枚举），外壳日志里也就再也抠不出来。
+        # 这套测试要直接调内核接口，所以给它开一条侧信道：设了这个变量，
+        # 外壳才把这一次的随机令牌写进这个文件；生产路径不设，一个字节都不落盘。
+        self.token_dir = tempfile.mkdtemp(prefix="dv_token_")
+        env["DY_TOKEN_FILE"] = str(Path(self.token_dir) / "token")
         # Codex / CI 的受限进程环境里 Chromium 沙箱拿不到缓存目录权限，
         # GPU 子进程会以 0x80000003 退出并拖死主进程；测试外壳显式关沙箱。
         env["DY_ELECTRON_NO_SANDBOX"] = "1"
@@ -78,15 +86,24 @@ class Desktop:
                 match = re.search(r"READY\s+(http://\S+)", text)
                 if match:
                     self.api_base = match.group(1)
-                token = re.search(r"--token\s+([0-9a-f]+)", text)
-                if token:
-                    self.token = token.group(1)
+                    self._take_token()
                 cdp = re.search(r"CDP 端口[:：]\s*(\d+)", text)
                 if cdp:
                     self.cdp_port = int(cdp.group(1))
                 self._ready.notify_all()
         with self._ready:
             self._ready.notify_all()
+
+    def _take_token(self) -> None:
+        """从 DY_TOKEN_FILE 那条侧信道取令牌（外壳在生成之后、起内核之前写）。"""
+        if self.token or not self.token_dir:
+            return
+        try:
+            value = (Path(self.token_dir) / "token").read_text(encoding="utf-8").strip()
+        except OSError:
+            return          # 还没写到：下一次 stdout 行或 wait_ready 的轮询再取
+        if value:
+            self.token = value
 
     def wait_ready(self, timeout: float = 45.0) -> bool:
         deadline = time.time() + timeout
@@ -97,7 +114,9 @@ class Desktop:
                 remaining = deadline - time.time()
                 if remaining <= 0:
                     return False
-                self._ready.wait(remaining)
+                # 令牌是文件、不是 stdout 行，所以要靠有界的轮询补齐（0.2 秒一次）
+                self._take_token()
+                self._ready.wait(min(remaining, 0.2))
             return True
 
     def stop(self) -> None:
@@ -119,6 +138,9 @@ class Desktop:
                 pass
         if sys.platform == "win32":
             self._kill_own_electron()
+        if self.token_dir:
+            shutil.rmtree(self.token_dir, ignore_errors=True)
+            self.token_dir = ""
         if self.reader:
             self.reader.join(timeout=1)
         if exit_code not in (0, None):
