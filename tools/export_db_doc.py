@@ -156,6 +156,8 @@ TABLES: dict[str, tuple[str, dict[str, str], str]] = {
             "log_level": "日志级别",
             "log_dir": "日志目录",
             "log_keep_days": "日志保留天数，0 = 永久",
+            "prefer_h264": "**已在 D125 下线**：列留在老库里但不再读写（`SETTING_SPECS` 名单一撤，"
+                           "读写两侧都按名单取键，孤儿列自动忽略）；新建库由 spec 决定不再带这一列",
             "updated_at": "最近修改时间",
         },
         "改库时不要重建这张表：新增列走 `_ensure_columns` 原地升级，保住既有设置。",

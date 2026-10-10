@@ -868,7 +868,7 @@ def test_image_album() -> None:
 
 
 def test_codec_choice() -> None:
-    section("[11] 编码选择：最佳画质避开 HEVC")
+    section("[11] 编码选择：最佳画质只看分辨率与码率，不再避开 HEVC")
     from core.domain import MediaItem
 
     def hevc_aweme() -> Dict[str, Any]:
@@ -884,12 +884,30 @@ def test_codec_choice() -> None:
         ]
         return base
 
+    # 新策略：同分辨率取码率最高那一路，编码不参与判断。
     item = MediaItem.from_aweme(hevc_aweme(), best_quality=True)
-    check("最佳画质默认避开 HEVC",
-          item.video_url.endswith("h264.mp4"), item.video_url)
-    item = MediaItem.from_aweme(hevc_aweme(), best_quality=True, prefer_h264=False)
-    check("关闭避开后仍选最高码率（HEVC）",
+    check("同分辨率取最高码率（HEVC 也收）",
           item.video_url.endswith("hevc.mp4"), item.video_url)
+
+    # 关键回归锁：4K 只有 HEVC、1080 有 H.264 时要拿到 4K。老 prefer_h264
+    # 会先把 H.264 从 bit_rate 池里筛出来再比 height，结果 HEVC-only 的 4K
+    # 被整条丢掉——就是最初「采不到 4K」的根因。
+    def hevc_only_4k_aweme() -> Dict[str, Any]:
+        base = video_aweme()
+        base["video"]["bit_rate"] = [
+            {"bit_rate": 6_000_000, "is_bytevc1": 1,
+             "play_addr": {"url_list": ["https://cdn.example.com/hevc_4k.mp4"],
+                           "width": 2160, "height": 3840}},
+            {"bit_rate": 1_900_000, "is_bytevc1": 0,
+             "play_addr": {"url_list": ["https://cdn.example.com/h264_1080.mp4"],
+                           "width": 1080, "height": 1920}},
+        ]
+        return base
+
+    item = MediaItem.from_aweme(hevc_only_4k_aweme(), best_quality=True)
+    check("4K HEVC 胜过 1080 H.264（不再避开编码）",
+          item.video_url.endswith("hevc_4k.mp4") and item.height == 3840,
+          f"{item.video_url} {item.width}x{item.height}")
 
     only_hevc = video_aweme()
     only_hevc["video"]["bit_rate"] = [

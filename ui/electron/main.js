@@ -1046,11 +1046,22 @@ async function bootstrap() {
     });
   });
 
-  // POC 实测：没有可用 GPU 时（远程桌面 / 沙箱 / CI）GPU 进程反复崩溃会拖死 Electron。
-  // 这个程序展示的是网页内容，关掉硬件加速没有可见损失。
-  app.disableHardwareAcceleration();
-  app.commandLine.appendSwitch("disable-gpu");
-  app.commandLine.appendSwitch("disable-software-rasterizer");
+  // GPU 与 4K/HEVC 预览：实测 Electron 38 关掉硬件加速后，1080p 的 HEVC 还能靠软件解码
+  // 预览，但 2160×3840 的 HEVC 会直接 videoWidth=0（一块黑框）——而抖音的 4K 又几乎只发
+  // HEVC。所以这里默认**开着**硬件加速，让内置 <video> 走平台硬解，4K HEVC 能预览。
+  //
+  // 兜底保留：POC 时发现没有可用 GPU 的环境（远程桌面 / 沙箱 / CI）GPU 进程会反复崩溃、
+  // 拖死整个 Electron（见本文件下方 --no-sandbox 那段同源的历史）。这类机器用
+  // DY_GPU_OFF=1 显式退回"关硬件加速"的老行为——代价是那种机器上 4K HEVC 预览仍是黑框，
+  // 但它们本来也扛不住 4K。PlatformHEVCDecoderSupport 只在 GPU 开着时才有意义，是替
+  // 其它机器拿到 HEVC 硬解的保险（本机硬件加速一开就已经硬解，这句属无害空转）。
+  if (process.env.DY_GPU_OFF === "1") {
+    app.disableHardwareAcceleration();
+    app.commandLine.appendSwitch("disable-gpu");
+    app.commandLine.appendSwitch("disable-software-rasterizer");
+  } else {
+    app.commandLine.appendSwitch("enable-features", "PlatformHEVCDecoderSupport");
+  }
 
   // 关闭 Chromium 沙箱是 POC 阶段的沙箱环境权宜之计（见 POC 报告：GPU 进程反复
   // 崩溃、沙箱环境起不来）。**必须显式要求**才关，见下。

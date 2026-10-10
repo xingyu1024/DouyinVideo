@@ -62,6 +62,9 @@ class Desktop:
         # Codex / CI 的受限进程环境里 Chromium 沙箱拿不到缓存目录权限，
         # GPU 子进程会以 0x80000003 退出并拖死主进程；测试外壳显式关沙箱。
         env["DY_ELECTRON_NO_SANDBOX"] = "1"
+        # main.js 现在默认开着硬件加速（4K HEVC 才能预览），CI / 沙箱里 GPU
+        # 子进程照样会拖死主进程；这一路显式退回老行为，让 Electron 起得来。
+        env["DY_GPU_OFF"] = "1"
         # 这一套验的是外壳、CDP 接管与界面本身，不依赖抖音外网。受限环境里
         # 生产引导会因 ERR_NETWORK_ACCESS_DENIED 失败，显式走离线引导路径。
         env["DY_BROWSER_BOOTSTRAP"] = "skip"

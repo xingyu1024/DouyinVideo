@@ -99,9 +99,6 @@ SETTING_SPECS: Dict[str, tuple] = {
                               "只取首屏加载出来的作品，不做滚动加载"),
     "force_best_quality":    ("INTEGER", 0, 0, 1, "最佳画质",
                               "优先挑码率最高的直链，画质更好但文件更大"),
-    "prefer_h264":           ("INTEGER", 1, 0, 1, "避开 HEVC 编码",
-                              "同样画质下优先 H.264（内置播放器解不了 HEVC，"
-                              "关掉后部分视频只能用本地播放器看）"),
     "skip_existing":         ("INTEGER", 1, 0, 1, "跳过已存在文件",
                               "同名文件已存在时直接跳过，不重新下载"),
     # ---- 并发与网络 ----
@@ -150,7 +147,6 @@ SETTING_LABELS = {
     "quick_download": "快速下载",
     "frontpage_only": "只下载主页作品",
     "force_best_quality": "最佳画质",
-    "prefer_h264": "避开 HEVC 编码",
     "skip_existing": "跳过已存在文件",
     "thread_count": "下载线程数",
     "request_timeout": "请求超时(秒)",
@@ -169,7 +165,7 @@ SETTING_LABELS = {
 SETTING_GROUPS = {
     "下载内容": ["user_avatar_download", "video_cover_download", "video_music_download",
                "video_desc_download", "image_music_download", "image_desc_download"],
-    "采集策略": ["quick_download", "frontpage_only", "force_best_quality", "prefer_h264",
+    "采集策略": ["quick_download", "frontpage_only", "force_best_quality",
                "skip_existing", "scroll_wait"],
     "并发与网络": ["thread_count", "request_timeout", "retry_count", "chunk_size_kb",
                  "min_file_size_kb"],
