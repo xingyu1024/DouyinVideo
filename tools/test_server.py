@@ -25,6 +25,7 @@ from tools.suites.server import (  # noqa: E402
     scenario_author_paging,
     scenario_bootstrap,
     scenario_browser_guards,
+    scenario_client_gone,
     scenario_cookie_bridge,
     scenario_drain_window,
     scenario_home_queue_batch_and_dedupe,
@@ -92,6 +93,9 @@ def main() -> int:
         scenario_records_runs(client, app)
         scenario_cookie_bridge(client, app)
         scenario_stream_release(client, app)
+        # 真连接那一发要把连接强关在 stdlib 的 readline 上，server 得还活着，
+        # 所以排在 scenario_shutdown 之前
+        scenario_client_gone(client, app, server)
         scenario_shutdown(client, app)
     finally:
         app.shutdown()

@@ -10,12 +10,15 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import socket
+import struct
 import time
 import types
 import urllib.parse
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 from app.api import server as server_module
 from app.api import handler as api_handler_module
@@ -454,3 +457,107 @@ def scenario_browser_guards(client: Client, app) -> None:
               "只允许打开抖音页面" not in str(data.get("error")), str(data))
     finally:
         app.in_kernel_thread = real_kernel  # type: ignore[assignment]
+
+
+GONE_NOTE = "连接在请求中途断开"
+
+
+def _drain(box) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    while True:
+        try:
+            out.append(box.get_nowait())
+        except Exception:  # noqa: BLE001 - 队列被别人取走就罢了
+            return out
+
+
+def _fired(server, app, exc: BaseException) -> Tuple[str, List[Dict[str, Any]]]:
+    """在 except 块里跑一次 `server.handle_error`，收它的两条出口。
+
+    `socketserver` 的默认处置是往 stderr 打一整段 traceback，`ApiServer` 接了这发
+    之后分成两种：对面走了 → 统一日志一句；真故障 → 照旧打栈。异常必须由
+    `sys.exc_info()` 读得到，所以只能像请求线程那样"抛出来再就地接住"。stderr 用
+    redirect 接：`traceback.print_exc()` 与 socketserver 的 print 都是调用时才读
+    `sys.stderr`，换成缓冲区就能收下它们。
+
+    `subscribe()` 会先补发最近 300 条历史，这里只交回"这一发之后新增的"那几条 ——
+    上一轮那句「对端走了」不能算到这一轮头上。
+    """
+    watch = app.bus.subscribe()
+    seen = {e.get("id") for e in _drain(watch)}
+    buf = io.StringIO()
+    try:
+        try:
+            raise exc
+        except BaseException:  # noqa: BLE001 - 模拟冒到线程终点的那一发
+            with contextlib.redirect_stderr(buf):
+                server.handle_error(None, ("127.0.0.1", 54321))
+    finally:
+        events = [e for e in _drain(watch) if e.get("id") not in seen]
+        app.bus.unsubscribe(watch)
+    return buf.getvalue(), events
+
+
+def scenario_client_gone(client: Client, app, server) -> None:
+    """对端在请求途中离开的分类：日志页一句就够，stderr 不许再出现整段 traceback。
+
+    现象来自真实连接：界面刷新、关窗口、外壳被杀都会把连接中途中止（WinError
+    10053 / 10054，都在 `ConnectionError` 这一家），异常落在 stdlib 的 readline 上，
+    只有线程终点的 `handle_error` 接得住。外壳把内核 stderr 原样收进统一日志，
+    满屏 traceback 看起来就是"内核坏了"，真故障混在里面反而看不见。
+    """
+    section("【连接中断】对面走了与内核坏了要分得开")
+    gone = (
+        ("远端强制关闭（WinError 10054）",
+         ConnectionResetError(10054, "远程主机强迫关闭了一个现有的连接")),
+        ("本机中止连接（WinError 10053）",
+         ConnectionAbortedError(10053, "连接被中止")),
+        ("写进没人读的管道", BrokenPipeError(32, "管道正在被关闭")),
+    )
+    for label, exc in gone:
+        err, events = _fired(server, app, exc)
+        notes = [e for e in events if GONE_NOTE in str(e.get("message", ""))]
+        check(f"{label}：stderr 一个字都不写", err == "", repr(err)[:200])
+        check(f"{label}：统一日志里就一句、记成 warn",
+              len(notes) == 1 and notes[0].get("level") == "warn",
+              str([str(e.get("message"))[:70] for e in events])[:200])
+        check(f"{label}：那句话带上了异常本身（10053 与 10054 分得开）",
+              len(notes) == 1 and str(exc) in str(notes[0].get("message", "")),
+              str(notes)[:200])
+
+    err, events = _fired(server, app, ValueError("这里是真的 bug"))
+    check("不是连接问题的异常照旧打整段 traceback",
+          "Traceback (most recent call last)" in err and "ValueError: 这里是真的 bug" in err,
+          repr(err)[:200])
+    check("真故障不伪装成「对端走了」那一句",
+          not any(GONE_NOTE in str(e.get("message", "")) for e in events), str(events)[:200])
+
+    # 真连接那一发：只发请求头的开头就把连接强关（SO_LINGER 0 让 Windows 发 RST），
+    # 于是异常由 stdlib 的 readline 抛出 —— 单位段的三种异常是照着它写的形状。
+    watch = app.bus.subscribe()
+    _drain(watch)  # 补发的历史先抽干，下面收到的都是这一发之后新增的
+    buf = io.StringIO()
+    hit: Dict[str, Any] = {}
+    host, port = app.base.split("://", 1)[1].split(":")
+    sock = socket.create_connection((host, int(port)), timeout=8)
+    try:
+        sock.sendall(b"GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        sock.close()
+        deadline = time.time() + 8.0
+        with contextlib.redirect_stderr(buf):
+            while time.time() < deadline and not hit:
+                try:
+                    event = watch.get(timeout=0.2)
+                except Exception:  # noqa: BLE001 - 这一发还没到，接着等
+                    continue
+                if GONE_NOTE in str(event.get("message", "")):
+                    hit = event
+    finally:
+        app.bus.unsubscribe(watch)
+    check("真连接中途断开：统一日志收到那一句（带着错误编号，认得出是哪一种）",
+          bool(hit) and "1005" in str(hit.get("message", "")), str(hit)[:200])
+    check("真连接中途断开：stderr 里没有 traceback 也没有那句分隔线",
+          "Traceback" not in buf.getvalue() and "Exception occurred during processing"
+          not in buf.getvalue(), repr(buf.getvalue())[:260])
+

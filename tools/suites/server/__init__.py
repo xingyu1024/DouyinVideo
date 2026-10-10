@@ -8,6 +8,7 @@ from .authors import (
 )
 from .boundary import (
     scenario_browser_guards,
+    scenario_client_gone,
     scenario_request_limits,
     scenario_save_root_cache,
     scenario_slot_ceiling,
@@ -37,6 +38,7 @@ __all__ = [
     "scenario_author_paging",
     "scenario_bootstrap",
     "scenario_browser_guards",
+    "scenario_client_gone",
     "scenario_cookie_bridge",
     "scenario_drain_window",
     "scenario_home_queue_batch_and_dedupe",

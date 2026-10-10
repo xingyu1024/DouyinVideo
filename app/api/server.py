@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import sys
 import threading
 from http.server import ThreadingHTTPServer
 
@@ -62,6 +63,29 @@ class ApiServer(ThreadingHTTPServer):
             super().finish_request(request, client_address)
         finally:
             self._slots.release()
+
+    def handle_error(self, request, client_address) -> None:
+        """对端在请求途中走掉只说一句，其余异常照旧打整段 traceback。
+
+        这条路是 `ThreadingMixIn.process_request_thread` 兜异常时走的：线程里冒出
+        任何异常都到这里，默认处置是 stderr 上一整段 traceback。而最常见的来源
+        根本不是故障 —— 刷新界面、关窗口、外壳被杀，连接被中途中止
+        （WinError 10053 本机中止 / 10054 远端强关，Python 都归在 `ConnectionError`
+        一家），栈顶那句是 stdlib 的 `readline` 读不动一个已经没了的 socket。
+        外壳把 stderr 原样收进统一日志（每行还只留前 500 字），于是日志页里满是
+        「看着像内核坏了」的段落，真的故障混在里面反而看不出来 —— 与 N65 是同一种
+        现象的两半。`ApiHandler` 里会写出的那几路（`_send` / `_media` /
+        `_stream_events`）自己已经分辨过，剩下的都落在 stdlib 手里，只能在终点分。
+        """
+        exc = sys.exc_info()[1]
+        if isinstance(exc, ConnectionError):
+            self.app.bus.publish(
+                "log",
+                message=f"连接在请求中途断开，对端已离开：{exc}",
+                level="warn",
+            )
+            return
+        super().handle_error(request, client_address)
 
     def serve_background(self) -> threading.Thread:
         thread = threading.Thread(target=self.serve_forever, name="api", daemon=True)
