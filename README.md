@@ -80,9 +80,9 @@ unset ELECTRON_RUN_AS_NODE          # Git Bash
 
 ## 测试
 
-22 个套件（本机全量实测 **1920** 项 / 127.7s，另有 **4** 项按数据不在场跳过：内核 14 套
-**1148** 项，要 `node` 的 8 套 **772** 项，其中两个真起 Electron 的占 16 / 209 项）。
-CI 跑的是另一条口径：`--skip-electron` 的 **20 套 / 1695** 项 / 48.0s（那两个真起
+22 个套件（本机全量实测 **1933** 项 / 153.7s，另有 **4** 项按数据不在场跳过：内核 14 套
+**1161** 项，要 `node` 的 8 套 **772** 项，其中两个真起 Electron 的占 16 / 209 项）。
+CI 跑的是另一条口径：`--skip-electron` 的 **20 套 / 1708** 项 / 62.7s（那两个真起
 Electron 的不进 CI）。全部离线可跑（下载 / 服务端测试起本地 HTTP，
 e2e 真起 Electron）。一条命令跑全部：
 
@@ -107,7 +107,7 @@ playwright / requests，14 个内核套件会在 import 阶段一起退出。聚
 
 推上 GitHub 后，`.github/workflows/tests.yml` 的 Windows job 会一次装齐 Node、uv 与
 Python 依赖：普通 push / PR 先跑 `--skip-electron` 的 20 套回归（**CI 基线 = 20 套 /
-1695 项**，与上面本机全量是两条口径）；推一个与 `pyproject.toml` 版本一致的 `v<版本>`
+1708 项**，与上面本机全量是两条口径）；推一个与 `pyproject.toml` 版本一致的 `v<版本>`
 tag（例 `v1.0.0`）或手动触发时，测试通过后继续跑 PyInstaller + electron-builder。
 出包第一步就生成 `build-info.json`（commit / 分支 / 工作树干净与否 / 构建时间 / 谁打的），
 一份随包走、一份放在 `dist/app`；tag 构建完再由一个不装依赖的发布 job 把
@@ -131,7 +131,7 @@ artifact，不动 Release。
 1 条任务历史，且只在 `DY_DATA_ROOT` 设了、解析出的库真落在里面时动手，否则一个字节不碰库）。
 下面这一列数字取 **2026-10-10 那一次沙箱全量**（空的 `DY_DATA_ROOT` 指临时目录，由套件自种，
 跑法见 `docs/运行与排查.md` §9；与上面那行是同一份收据）：
-合计 **22 套 / 1920 项**（另有 4 项跳过），干净检出或空库上会明显少于这个数：
+合计 **22 套 / 1933 项**（另有 4 项跳过），干净检出或空库上会明显少于这个数：
 
 ```bash
 .venv/Scripts/python.exe tools/test_storage.py         #  81   配置库（干净检出上空库那节计入跳过）+ 非法类型当场拒、拒绝后原值不被污染
@@ -141,7 +141,7 @@ artifact，不动 Release。
 .venv/Scripts/python.exe tools/test_service.py         # 163   采集模式编排（假浏览器，含主页批量 / 只加入清单 / 短链入口 / 单条走详情接口 / 断连自救 / 阈值 0 / 合集翻页推进）
 .venv/Scripts/python.exe tools/test_record.py          #  96   数据层去重（含只认主媒体）、任务历史与发布时间、类型白名单单源、排序四档与按主播筛选
 .venv/Scripts/python.exe tools/test_author.py          #  99   主页档案与改名
-.venv/Scripts/python.exe tools/test_server.py          # 352   内核 REST 接口（含静态/媒体/日志/打开目录的路径护栏 + 鉴权与跨源：空 token 拒、常量时间比、?token= 只两条、CORS 只回环回、令牌从 stdin 读的那四条读法 + 边界与资源上限：请求体 413、条数上界、socket 超时、64 个在途名额、放行名单缓存、事件流断开分类、接管端口与导航白名单 + 进度节流 + 记录筛选排序 + 收尾排空窗口 + 事件流首条真是历史补发、id 只增）
+.venv/Scripts/python.exe tools/test_server.py          # 365   内核 REST 接口（含静态/媒体/日志/打开目录的路径护栏 + 鉴权与跨源：空 token 拒、常量时间比、?token= 只两条、CORS 只回环回、令牌从 stdin 读的那四条读法 + 边界与资源上限：请求体 413、条数上界、socket 超时、64 个在途名额、放行名单缓存、事件流断开分类、接管端口与导航白名单、对端中途走了只记一句 + 进度节流 + 记录筛选排序 + 收尾排空窗口 + 事件流首条真是历史补发、id 只增）
 .venv/Scripts/python.exe tools/test_cli.py             #  11   命令行参数拼装
 .venv/Scripts/python.exe tools/test_logging.py         #  37   日志系统与日志清理（含命令行里的 token 打码、卸载之后再写一次看落没落盘）
 .venv/Scripts/python.exe tools/test_paths.py           #  15   路径锚点：APP_ROOT / DATA_ROOT 各形态
