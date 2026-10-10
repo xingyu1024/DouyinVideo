@@ -196,6 +196,30 @@ def main() -> int:
         check("统计记为 skipped", pool2.stats.skipped == 10, str(pool2.stats.as_dict()))
         pool2.shutdown()
 
+        # 2b. 画质升级：同名文件已存在，带 overwrite 的任务要绕过"存在即跳过"重下覆盖
+        section("[2b] overwrite 绕过文件层跳过（画质升级）")
+        base_job = make_jobs(base_url, str(dest), count=1)[0]
+        check("前置：同名旧文件确实存在",
+              os.path.exists(base_job.dest) and os.path.getsize(base_job.dest) > 0,
+              base_job.dest)
+        pool2b = DownloadPool(RequestsFetcher(retries=0), NullContext(),
+                              PoolConfig(workers=1), PeakObserver())
+        plain = pool2b.run([make_jobs(base_url, str(dest), count=1)[0]])
+        check("同名普通任务仍被跳过（对照）",
+              bool(plain) and plain[0].skipped, str([r.status for r in plain]))
+        pool2b.shutdown()
+
+        over_job = make_jobs(base_url, str(dest), count=1)[0]
+        over_job.overwrite = True
+        pool2c = DownloadPool(RequestsFetcher(retries=0), NullContext(),
+                              PoolConfig(workers=1), PeakObserver())
+        up = pool2c.run([over_job])
+        check("overwrite 任务不被跳过、重下成功",
+              bool(up) and up[0].ok and not up[0].skipped, str([r.status for r in up]))
+        check("覆盖后没留下 .part 临时文件",
+              not os.path.exists(over_job.dest + ".part"), over_job.dest + ".part")
+        pool2c.shutdown()
+
         # 3. 取消
         section("[3] 取消令牌")
         token = CancellationToken()

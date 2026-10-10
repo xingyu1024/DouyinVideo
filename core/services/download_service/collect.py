@@ -206,25 +206,52 @@ class CollectMixin:
         # 按作品去重：下载记录里成功下过的不再重复下。
         # 这是「改了文件名模板 / 改了保存目录之后不重复下载」的关键——
         # 靠 os.path.exists 判断会随着改名失效，靠记录不会（见设计文档 5.3）。
+        #
+        # 开了「最佳画质」时，去重再加一道画质维度：同名作品这次解析到的分辨率
+        # 比库里已下的更高，就放行重下并就地覆盖（低画质升 4K）。关着时 can_upgrade
+        # 为假，绝不覆盖——否则会用默认档盖掉已经下好的高清，成了降级。
         done: set = set()
+        best_h: dict = {}
+        can_upgrade = bool(self.settings.get("force_best_quality"))
         if self.settings.get("skip_existing"):
-            done = self._recorded_aweme_ids([i.aweme_id for i in items])
+            ids = [i.aweme_id for i in items]
+            done = self._recorded_aweme_ids(ids)
+            if can_upgrade:
+                best_h = self._recorded_video_heights(ids)
 
         jobs: List[DownloadJob] = []
         skipped_publish: List[tuple] = []
+        upgraded_count = 0
         for item in items:
+            upgrade = False
             if item.aweme_id in done:
-                self._skipped_aweme_count += 1
-                if item.create_time:
-                    # 这一条不再下载，但页面刚把它的发布时间读出来了：老记录是在
-                    # 没有这一列的年代写的，就靠这一步补齐。
-                    skipped_publish.append(
-                        (item.aweme_id, self._published_text(item.create_time))
-                    )
+                # 视频且这次更高才升级；其余（含图集、含不更高的）保持跳过。
+                if (can_upgrade and item.is_video and item.height
+                        and item.height > best_h.get(item.aweme_id, 0)):
+                    upgrade = True
+                else:
+                    self._skipped_aweme_count += 1
+                    if item.create_time:
+                        # 这一条不再下载，但页面刚把它的发布时间读出来了：老记录是在
+                        # 没有这一列的年代写的，就靠这一步补齐。
+                        skipped_publish.append(
+                            (item.aweme_id, self._published_text(item.create_time))
+                        )
+                    label = truncate_desc(item.desc, 18) or item.aweme_id
+                    self.ctx.log(f"《{label}》已在下载记录中，跳过", "info")
+                    continue
+            if upgrade:
+                upgraded_count += 1
                 label = truncate_desc(item.desc, 18) or item.aweme_id
-                self.ctx.log(f"《{label}》已在下载记录中，跳过", "info")
-                continue
-            jobs.extend(self._build_jobs(item, directory))
+                self.ctx.log(
+                    f"《{label}》这次解析到更高画质"
+                    f"（{best_h.get(item.aweme_id, 0)}→{item.height}），升级覆盖",
+                    "info",
+                )
+            jobs.extend(self._build_jobs(item, directory, overwrite=upgrade))
+
+        if upgraded_count:
+            self.ctx.log(f"本批 {upgraded_count} 个作品画质升级重下", "info")
 
         self._backfill_published(skipped_publish)
 

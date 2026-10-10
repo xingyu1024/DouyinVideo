@@ -328,6 +328,7 @@ class DownloadJob:
     width: int = 0                 # 媒体宽高，写下载记录用（0 = 未知）
     height: int = 0
     create_time: int = 0           # 作品发布时间（unix 秒），写下载记录用（0 = 未知）
+    overwrite: bool = False        # 画质升级：允许覆盖同名旧文件，绕过下载器的"存在即跳过"
 
     def __post_init__(self) -> None:
         if not self.title:

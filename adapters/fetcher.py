@@ -117,7 +117,11 @@ class RequestsFetcher(FetcherPort):
         observer = observer or NullObserver()
         dest = job.dest
 
-        if self.skip_existing and os.path.exists(dest) and os.path.getsize(dest) > 0:
+        # 画质升级任务（job.overwrite）要就地换掉同名旧文件：跳过只判"文件在不在"，
+        # 而升级恰恰是"文件在、但要覆盖"。落盘仍是 .part→成功后 os.replace，
+        # 中途失败只清 .part、旧文件原封不动，所以不预先删旧文件。
+        if (self.skip_existing and not job.overwrite
+                and os.path.exists(dest) and os.path.getsize(dest) > 0):
             return DownloadResult(job=job, ok=True, skipped=True,
                                   size=os.path.getsize(dest))
 

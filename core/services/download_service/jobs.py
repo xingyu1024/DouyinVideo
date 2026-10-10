@@ -15,8 +15,13 @@ from .pacing import format_ts
 
 
 class JobsMixin:
-    def _build_jobs(self, item: MediaItem, directory: Optional[str] = None) -> List[DownloadJob]:
-        """一个作品 → 若干下载任务（主文件 + 封面/音乐）。描述文本另外单独写。"""
+    def _build_jobs(self, item: MediaItem, directory: Optional[str] = None,
+                    overwrite: bool = False) -> List[DownloadJob]:
+        """一个作品 → 若干下载任务（主文件 + 封面/音乐）。描述文本另外单独写。
+
+        overwrite=True 只打在视频本体任务上：画质升级时重下这一条、就地覆盖同名旧
+        文件；封面/音乐/描述仍是"存在即跳过"，不跟着重下。
+        """
         jobs: List[DownloadJob] = []
         base_dir = directory or self._directory_for_item(item)
         ensure_dir(base_dir)
@@ -65,6 +70,7 @@ class JobsMixin:
                         width=item.width,
                         height=item.height,
                         create_time=item.create_time,
+                        overwrite=overwrite,   # 画质升级时仅视频本体覆盖旧文件
                     )
                 )
             if self.settings.get("video_cover_download") and item.cover_url:

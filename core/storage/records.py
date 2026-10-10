@@ -186,6 +186,31 @@ class RecordsMixin:
             found.update(r["aweme_id"] for r in rows)
         return found
 
+    def downloaded_video_heights(self, aweme_ids: Iterable[str]) -> dict:
+        """这批视频作品此前成功下到的**最高分辨率高度**，供画质升级判断。
+
+        与 `downloaded_aweme_ids` 分工：那张只答"下没下过"，这张答"下到的多高"。
+        只认 `media_type='video'` 的 success 记录——图集只记首图高度，拿它比分辨率
+        会误判，所以图集不进这张表、也不参与升级（见决策记录，Option A）。
+        """
+        ids = [str(i).strip() for i in aweme_ids if str(i or "").strip()]
+        if not ids:
+            return {}
+        best: dict = {}
+        # 分批查，避开 SQLite 的变量个数上限（默认 999）
+        for start in range(0, len(ids), 500):
+            chunk = ids[start:start + 500]
+            placeholders = ",".join("?" * len(chunk))
+            rows = self.conn.execute(
+                f"SELECT aweme_id, MAX(height) AS h FROM download_record "
+                f"WHERE status = 'success' AND media_type = 'video' "
+                f"AND aweme_id IN ({placeholders}) GROUP BY aweme_id",
+                chunk,
+            ).fetchall()
+            for r in rows:
+                best[r["aweme_id"]] = int(r["h"] or 0)
+        return best
+
     # 排序的字段与方向各走一份白名单，能进 SQL 的只有这里列出的值 ——
     # 界面传来的键绝不参与拼接，脏值一律回落默认档（tools/test_record.py [8]
     # 有一条就是拿 "id; DROP TABLE download_record" 试的）。

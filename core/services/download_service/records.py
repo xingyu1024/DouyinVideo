@@ -40,6 +40,17 @@ class RecordMixin:
             self.ctx.log(f"读取下载记录失败：{exc}", "warn")
             return set()
 
+    def _recorded_video_heights(self, aweme_ids: Sequence[str]) -> dict:
+        """这批视频作品已下到的最高高度（aweme_id -> height），读不到给空表。"""
+        db = self.db
+        if db is None or not hasattr(db, "downloaded_video_heights"):
+            return {}
+        try:
+            return db.downloaded_video_heights(aweme_ids)
+        except Exception as exc:  # noqa: BLE001 - 读不到就当没有可升级的基线
+            self.ctx.log(f"读取已下画质高度失败：{exc}", "warn")
+            return {}
+
     @staticmethod
     def _published_text(create_time: Any) -> str:
         """作品发布时间（unix 秒）→ 'YYYY-MM-DD HH:MM:SS'，未知给空串。

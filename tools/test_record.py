@@ -623,6 +623,65 @@ def scenario_media_types() -> None:
             empty.close()
 
 
+def scenario_quality_upgrade() -> None:
+    """[3b] 画质升级重采：开最佳画质才能升、关着绝不覆盖（防降级）、图集不升。
+
+    去重原本只认 `aweme_id`（下过就跳），所以 D125 让最佳画质能拿到 4K 之后，
+    已下过的老作品并不会被回头升级。这一节钉住新加的那一档：这次解析到的分辨率
+    **高于库里已下到的**才放行重下并就地覆盖；同时守住关最佳画质时的降级闸门。
+    """
+    section("[3b] 画质升级重采（开最佳画质才升、关着不降级）")
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+
+        # 造一条"以前只下到 1080"的成功记录，模拟历史低画质数据（不下载，直接塞）
+        seed = make(tmp, ts.FakeBrowser(payloads=[]), ts.FakeFetcher())
+        try:
+            seed.db.add_download_record(
+                aweme_id="1001", media_type="video", status="success",
+                file_path="video/主页/测试作者/low_1001.mp4", width=720, height=1080)
+            heights = seed.db.downloaded_video_heights(["1001"])
+            check("已下高度读得出来", heights.get("1001") == 1080, str(heights))
+        finally:
+            seed.close()
+            seed.db.close()
+
+        # 开最佳画质重采：video_aweme() 是 1920 > 1080 → 升级，任务带 overwrite
+        up = ts.FakeFetcher()
+        s = make(tmp, ts.FakeBrowser(payloads=[ts.payload([ts.video_aweme("1001")])]), up)
+        try:
+            s.db.save_download_settings(force_best_quality=1)
+            s.apply_settings()
+            s.download_home(URL)
+            vids = [j for j in up.jobs if j.kind == "video"]
+            check("更高清时确实重下（没被去重跳过）", len(vids) == 1,
+                  str([j.dest for j in up.jobs]))
+            check("重下的视频任务带覆盖标记",
+                  bool(vids) and vids[0].overwrite,
+                  str(vids[0].overwrite if vids else None))
+            check("升级不计入跳过数", s._skipped_aweme_count == 0,
+                  str(s._skipped_aweme_count))
+            check("升级后已下高度刷新到 1920",
+                  s.db.downloaded_video_heights(["1001"]).get("1001") == 1920,
+                  str(s.db.downloaded_video_heights(["1001"])))
+        finally:
+            s.close()
+            s.db.close()
+
+        # 关最佳画质再采：命中纯去重跳过，绝不重下（否则会用默认档盖掉高清 = 降级）
+        guard = ts.FakeFetcher()
+        g = make(tmp, ts.FakeBrowser(payloads=[ts.payload([ts.video_aweme("1001")])]), guard)
+        try:
+            g.db.save_download_settings(force_best_quality=0)
+            g.apply_settings()
+            g.download_home(URL)
+            check("关最佳画质时已下过的不重下（防降级）", not guard.jobs,
+                  str([j.dest for j in guard.jobs]))
+        finally:
+            g.close()
+            g.db.close()
+
+
 if __name__ == "__main__":
     print("=" * 62)
     print("下载记录与任务历史测试（P2 数据层，写操作都在临时库）")
@@ -630,6 +689,7 @@ if __name__ == "__main__":
     scenario_record_written()
     scenario_image_album()
     scenario_dedupe()
+    scenario_quality_upgrade()
     scenario_task_history_counts()
     scenario_failure_recorded()
     scenario_cancelled_run()
