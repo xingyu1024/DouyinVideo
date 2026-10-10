@@ -72,8 +72,11 @@ cd ui && yarn build
 1. **Electron 以纯 Node 启动**：环境里有 `ELECTRON_RUN_AS_NODE` 时，`electron.cmd`
    会静默变成 Node 解释器，报错停在 `app.on(...)` 的 `Cannot read properties of undefined`。
    `main.js` 顶部会先检测并打印原因，自己起用 `unset ELECTRON_RUN_AS_NODE && yarn start`。
-2. **GPU 进程崩溃**：无 GPU 环境（远程桌面/沙箱）需要 `--disable-gpu`，
-   main.js 已默认关闭硬件加速；真机如需开 GPU 可去掉这两行。
+2. **GPU 进程崩溃**：main.js **默认开着硬件加速**（4K HEVC 才走得通平台硬解，见决策记录 D125）。
+   无可用 GPU 的环境（远程桌面 / 沙箱 / CI）里 Chromium GPU 子进程会以 `0x80000003` 拖死主进程，
+   这时显式设 `DY_GPU_OFF=1` 退回老行为（`disableHardwareAcceleration()` + `--disable-gpu`
+   + `--disable-software-rasterizer`）；代价是那台机器上 4K HEVC 预览还是黑框。
+   测试外壳 `tools/suites/ui_e2e/harness.py` 就是靠这一枚开关把老稳定性契约钉住的。
 3. **沙箱会拦批量删除**：`yarn install` 的清理阶段（>50 个文件）与 `vite` 清空 `dist`
    都可能被 WorkBuddy 的删除守卫拦下。`dist` 已最新时用 `yarn start --ignore-scripts`
    跳过 prestart 的构建。
