@@ -80,9 +80,9 @@ unset ELECTRON_RUN_AS_NODE          # Git Bash
 
 ## 测试
 
-22 个套件（本机全量实测 **1933** 项 / 153.7s，另有 **4** 项按数据不在场跳过：内核 14 套
-**1161** 项，要 `node` 的 8 套 **772** 项，其中两个真起 Electron 的占 16 / 209 项）。
-CI 跑的是另一条口径：`--skip-electron` 的 **20 套 / 1708** 项 / 62.7s（那两个真起
+22 个套件（本机全量实测 **1947** 项 / 166.8s，另有 **2** 项按数据不在场跳过：内核 14 套
+**1173** 项，要 `node` 的 8 套 **774** 项，其中两个真起 Electron 的占 16 / 206 项）。
+CI 跑的是另一条口径：`--skip-electron` 的 **20 套 / 1725** 项 / 57.1s（那两个真起
 Electron 的不进 CI）。全部离线可跑（下载 / 服务端测试起本地 HTTP，
 e2e 真起 Electron）。一条命令跑全部：
 
@@ -102,12 +102,12 @@ playwright / requests，14 个内核套件会在 import 阶段一起退出。聚
 `run_tests.py` 只认各套件收尾那行「结果：通过 N，失败 M」——认不出就按失败处理，
 不会静默显示成全绿（子进程按 UTF-8 输出，收尾行才解析得到）。那行末尾的「跳过 K」
 由 `testkit.skip()` 提供，出现时才显示：**跳过不等于通过**，数据不在场的那几项要
-单独看得见，否则"通过 209"里混着 2 项没验，读的人以为全覆盖了。每行还会带上该套件
+单独看得见，否则"通过 206"里混着 2 项没验，读的人以为全覆盖了。每行还会带上该套件
 耗时，收尾汇总给出最慢的三个与总耗时，想知道"从哪儿省时间"不必自己掐表。
 
 推上 GitHub 后，`.github/workflows/tests.yml` 的 Windows job 会一次装齐 Node、uv 与
 Python 依赖：普通 push / PR 先跑 `--skip-electron` 的 20 套回归（**CI 基线 = 20 套 /
-1708 项**，与上面本机全量是两条口径）；推一个与 `pyproject.toml` 版本一致的 `v<版本>`
+1725 项**，与上面本机全量是两条口径）；推一个与 `pyproject.toml` 版本一致的 `v<版本>`
 tag（例 `v1.0.0`）或手动触发时，测试通过后继续跑 PyInstaller + electron-builder。
 出包第一步就生成 `build-info.json`（commit / 分支 / 工作树干净与否 / 构建时间 / 谁打的），
 一份随包走、一份放在 `dist/app`；tag 构建完再由一个不装依赖的发布 job 把
@@ -129,33 +129,33 @@ artifact，不动 Release。
 最近下载、记录路径能不能还原），空库时它们跳过而不是失败，库里有主播和下载记录时会多出一批。
 **2026-10-09 起这套种子由套件自己种**（`tools/suites/ui_e2e/seed.py`：3 位主播 / 90 条视频记录 /
 1 条任务历史，且只在 `DY_DATA_ROOT` 设了、解析出的库真落在里面时动手，否则一个字节不碰库）。
-下面这一列数字取 **2026-10-10 那一次沙箱全量**（空的 `DY_DATA_ROOT` 指临时目录，由套件自种，
+下面这一列数字取 **2026-10-11 那一次沙箱全量**（空的 `DY_DATA_ROOT` 指临时目录，由套件自种，
 跑法见 `docs/运行与排查.md` §9；与上面那行是同一份收据）：
-合计 **22 套 / 1933 项**（另有 4 项跳过），干净检出或空库上会明显少于这个数：
+合计 **22 套 / 1947 项**（另有 2 项跳过），干净检出或空库上会明显少于这个数：
 
 ```bash
-.venv/Scripts/python.exe tools/test_storage.py         #  81   配置库（干净检出上空库那节计入跳过）+ 非法类型当场拒、拒绝后原值不被污染
+.venv/Scripts/python.exe tools/test_storage.py         #  82   配置库（干净检出上空库那节计入跳过）+ 非法类型当场拒、拒绝后原值不被污染
 .venv/Scripts/python.exe tools/test_url_parser.py      #  40   链接识别（含 Markdown 链接目标）
 .venv/Scripts/python.exe tools/test_naming.py          #  52   文件名模板（非法模板要抛错，且拒了就不能把坏值写进去）
-.venv/Scripts/python.exe tools/test_downloader.py      #  53   多线程下载（起本地 HTTP 服务，含在途 stats 推本次差值）
+.venv/Scripts/python.exe tools/test_downloader.py      #  57   多线程下载（起本地 HTTP 服务，含在途 stats 推本次差值）
 .venv/Scripts/python.exe tools/test_service.py         # 163   采集模式编排（假浏览器，含主页批量 / 只加入清单 / 短链入口 / 单条走详情接口 / 断连自救 / 阈值 0 / 合集翻页推进）
-.venv/Scripts/python.exe tools/test_record.py          #  96   数据层去重（含只认主媒体）、任务历史与发布时间、类型白名单单源、排序四档与按主播筛选
+.venv/Scripts/python.exe tools/test_record.py          # 102   数据层去重（含只认主媒体）、任务历史与发布时间、类型白名单单源、排序四档与按主播筛选
 .venv/Scripts/python.exe tools/test_author.py          #  99   主页档案与改名
 .venv/Scripts/python.exe tools/test_server.py          # 365   内核 REST 接口（含静态/媒体/日志/打开目录的路径护栏 + 鉴权与跨源：空 token 拒、常量时间比、?token= 只两条、CORS 只回环回、令牌从 stdin 读的那四条读法 + 边界与资源上限：请求体 413、条数上界、socket 超时、64 个在途名额、放行名单缓存、事件流断开分类、接管端口与导航白名单、对端中途走了只记一句 + 进度节流 + 记录筛选排序 + 收尾排空窗口 + 事件流首条真是历史补发、id 只增）
 .venv/Scripts/python.exe tools/test_cli.py             #  11   命令行参数拼装
 .venv/Scripts/python.exe tools/test_logging.py         #  37   日志系统与日志清理（含命令行里的 token 打码、卸载之后再写一次看落没落盘）
 .venv/Scripts/python.exe tools/test_paths.py           #  15   路径锚点：APP_ROOT / DATA_ROOT 各形态
-.venv/Scripts/python.exe tools/test_save_root.py       #  29   保存根锚定：产物进数据根而不是 CWD，落库仍是相对串（对着真实库核对那节计入跳过）
+.venv/Scripts/python.exe tools/test_save_root.py       #  30   保存根锚定：产物进数据根而不是 CWD，落库仍是相对串（对着真实库核对那节计入跳过）
 .venv/Scripts/python.exe tools/test_data_root.py       #  44   外壳数据根判定：PORTABLE 标记决定四种走法（要 node）
 .venv/Scripts/python.exe tools/test_kernel_launch.py   #  58   内核启动计划：源码态/打包态分叉怎么拼 argv + 接管断连那两层接线 + CDP 开关只许一处 + 外壳那半边（令牌走 stdin、IPC 认来源、单实例、退出等收尾）（要 node）
 .venv/Scripts/python.exe tools/test_browser.py         #  86   浏览器适配器：三级回退选哪个 + 冻结态缺接管目标怎么报错 + 初始化失败回滚（按 attach 次数判"重试真走了初始化"）+ 响应缓冲只留 JSON + 接管目标按 URL 逐字认页面 + 惰性建连上锁
-.venv/Scripts/python.exe tools/test_packaging.py       #  86   出包契约：builder 配置/脚本顺序/asar 与 resources 的目录名对得上 + 版本单源 + 溯源那条链（生成时机、两处拷贝、`build-info.json` 的名字与内核读的那层）+ 签名闸门的位置与三条入口（要 node）
+.venv/Scripts/python.exe tools/test_packaging.py       #  91   出包契约：builder 配置/脚本顺序/asar 与 resources 的目录名对得上 + 版本单源 + 溯源那条链（生成时机、两处拷贝、`build-info.json` 的名字与内核读的那层）+ 签名闸门的位置与三条入口 + node 一律解 Volta 转发器（要 node）
 .venv/Scripts/python.exe tools/test_protocol_guard.py  #  16   外部协议拦截：douyin:// 之类不弹 Microsoft Store（要 Electron）
 .venv/Scripts/python.exe tools/test_updater.py         # 285   自动更新：形态分档 + 版本比较 + 有无更新源 + 报错分类 + 下载进度与取消 + 界面接线（要 node）
 .venv/Scripts/python.exe tools/test_ui_style.py        #  56   样式守卫：禁色值字面量 / 对比度 / 分层光效落点与常驻动画预算（要 node）
-.venv/Scripts/python.exe tools/test_stores.py          #  34   前端 store：任务队列、SSE 重连与源码守卫（槽位身份 / 日志末行 / cookie 指纹时机）（要 node）
+.venv/Scripts/python.exe tools/test_stores.py          #  34   前端 store：任务队列、SSE 重连与源码守卫（槽位身份 / 日志末行 / cookie 指纹时机）（纯读源码，不要 node）
 .venv/Scripts/python.exe tools/test_preview.py         #  18   预览类型单源：图集代表行走弹窗，丢失文件不发预览（要 node）
-.venv/Scripts/python.exe tools/test_ui_e2e.py          # 209   界面端到端（真起 Electron；自带沙箱种子，读真实数据的那批空库时跳过）
+.venv/Scripts/python.exe tools/test_ui_e2e.py          # 206   界面端到端（真起 Electron；自带沙箱种子，读真实数据的那批空库时跳过，本次另有 2 项计入跳过）
 ```
 
 **架构边界**（`core/` 不许依赖 `adapters/`、`app/` 与外部库）由 `test_downloader.py` 的
