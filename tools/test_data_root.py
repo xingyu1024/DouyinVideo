@@ -27,11 +27,12 @@ ROOT = Path(__file__).resolve().parent.parent
 MODULE = ROOT / "ui" / "electron" / "data-root.js"
 MAIN_JS = (ROOT / "ui" / "electron" / "main.js").read_text(encoding="utf-8")
 
-NODE = shutil.which("node") or ""
-
 sys.path.insert(0, str(ROOT))
 
-from tools.testkit import check, section, summary, unavailable  # noqa: E402
+from tools.testkit import check, section, summary, unavailable, unwrap_volta  # noqa: E402
+
+# 走 shim 会把多行 `-e` 脚本整段吞掉（原因见 testkit.unwrap_volta），这里只要真 node.exe。
+NODE = unwrap_volta(shutil.which("node") or "")
 
 
 def call(fn: str, arg):
@@ -79,8 +80,11 @@ const result = m.migrateLegacyUserData({
 });
 process.stdout.write(JSON.stringify({ result, calls }));
 """
+    # 三引号写法让脚本以一个换行开头，这类脚本正是 Volta shim 会静默吞掉的输入；
+    # NODE 已经换成真 node.exe（见上面 unwrap_volta），`.strip()` 只当卫生动作留着，
+    # 别再把它当"顺手排一下版"删掉。
     proc = subprocess.run(
-        [NODE, "-e", script, str(MODULE), json.dumps(arg)],
+        [NODE, "-e", script.strip(), str(MODULE), json.dumps(arg)],
         capture_output=True, text=True, encoding="utf-8")
     if proc.returncode != 0:
         raise RuntimeError(f"node 报错：{proc.stderr.strip()[:300]}")

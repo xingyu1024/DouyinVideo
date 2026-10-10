@@ -19,6 +19,10 @@ browsers/
 # 和前端产物。它同时是"载荷里绝不能有 config.db"这道闸门的检查对象。
 ui/resources-stage/
 
+# Yarn Berry 的本地安装状态（`.yarn/install-state.gz`）：机器相关、可重建，不入库。
+# 同目录的 `.yarnrc.yml` 是**要**提交的，`nodeLinker: node-modules` 就在那儿（见 D127）。
+ui/.yarn/
+
 # 工具与 IDE 的本地状态
 .workbuddy/
 .idea/

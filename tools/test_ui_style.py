@@ -42,7 +42,7 @@ COLLECT_PY = ROOT / "core" / "services" / "download_service" / "collect.py"
 
 sys.path.insert(0, str(ROOT))
 
-from tools.testkit import check, section, summary  # noqa: E402
+from tools.testkit import check, section, summary, unwrap_volta  # noqa: E402
 
 
 # ---------------------------------------------------------------- 源码读取
@@ -238,7 +238,7 @@ def node_exe() -> str:
     versions = sorted(root.glob("*/node.exe"))
     if versions:
         return str(versions[-1])  # 版本名按字面排序，最后一个当作最新
-    found = shutil.which("node")
+    found = unwrap_volta(shutil.which("node"))
     if not found:
         raise RuntimeError("找不到 node，无法读取 tokens.js")
     return found

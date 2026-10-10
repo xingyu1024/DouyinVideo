@@ -31,12 +31,14 @@ PS1 = (ROOT / "packaging" / "build_release.ps1").read_text(encoding="utf-8")
 WORKFLOW_PATH = ROOT / ".github" / "workflows" / "tests.yml"
 WORKFLOW = WORKFLOW_PATH.read_text(encoding="utf-8") if WORKFLOW_PATH.exists() else ""
 RELEASE_PATH = ROOT / ".github" / "workflows" / "release.yml"
-NODE = shutil.which("node") or ""
 
 sys.path.insert(0, str(ROOT))
 
 from core.build_info import BUILD_INFO_ENV, BUILD_INFO_NAME, describe, load  # noqa: E402
-from tools.testkit import check, section, summary, unavailable  # noqa: E402
+from tools.testkit import check, section, summary, unavailable, unwrap_volta  # noqa: E402
+
+# PATH 上的 node 可能是 Volta 的转发器，某些 `-e` 脚本会被静默吞掉（见 testkit.unwrap_volta）。
+NODE = unwrap_volta(shutil.which("node") or "")
 
 
 def block(text: str, key: str) -> str:
@@ -394,6 +396,20 @@ def main() -> int:
     check("CI 把签名输入接给出包脚本（挂了证书就自动生效，没挂是空串）",
           "WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}" in WORKFLOW
           and "WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}" in WORKFLOW)
+
+    # Volta 2026-10-10 接管了本机的 node/yarn，PATH 上的 node.EXE 是它的转发器；
+    # 转发器收到某些 `-e` 脚本会静默什么都不跑（第一段实测：以换行开头的多行脚本，
+    # rc=0、stdout/stderr 全空），套件的失败就报成下游那句 JSONDecodeError，
+    # 看着像被测模块坏了。所以凡是从 PATH 捞 node 来跑脚本的套件，都必须先过 unwrap_volta。
+    # 用 electron.exe 的 node 模式跑的不在本列（test_protocol_guard：那里没有 shim 这一层）。
+    section("【11】node 一律取 Volta 托管的真 node.exe")
+    for f in sorted((ROOT / "tools").glob("test_*.py")):
+        text = f.read_text(encoding="utf-8")
+        if 'shutil.which("node")' not in text:
+            continue
+        check(f"{f.name} 起 node 前解了 Volta shim",
+              "unwrap_volta" in text,
+              "补 unwrap_volta(shutil.which(\"node\"))，见 testkit.unwrap_volta")
 
     return summary()
 

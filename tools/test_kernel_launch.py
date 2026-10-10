@@ -29,11 +29,12 @@ LAUNCH_JS = MODULE.read_text(encoding="utf-8")
 SERVER_PY = (ROOT / "app" / "server.py").read_text(encoding="utf-8")
 HARNESS_PY = (ROOT / "tools" / "suites" / "ui_e2e" / "harness.py").read_text(encoding="utf-8")
 
-NODE = shutil.which("node") or ""
-
 sys.path.insert(0, str(ROOT))
 
-from tools.testkit import check, section, summary, unavailable  # noqa: E402
+from tools.testkit import check, section, summary, unavailable, unwrap_volta  # noqa: E402
+
+# PATH 上的 node 可能是 Volta 的转发器，某些 `-e` 脚本会被静默吞掉（见 testkit.unwrap_volta）。
+NODE = unwrap_volta(shutil.which("node") or "")
 
 
 def call(fn: str, arg):

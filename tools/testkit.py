@@ -113,3 +113,25 @@ def abort(reason: str) -> NoReturn:
     print(f"\n[中止] {reason}")
     failed += 1
     finish()
+
+
+def unwrap_volta(path: str) -> str:
+    """PATH 上解析到的 node 若正是 Volta 的 shim，就换成它托管的那份真 node.exe；不是就原样返回。
+
+    Volta（本机 2026-10-10 起接管 node/yarn）装在 `Program Files\\Volta` 的是转发器，
+    真的 node 在 `%LOCALAPPDATA%\\Volta\\tools\\image\\node\\<版本>\\node.exe`。
+    拿 shim 跑 `node -e` 会踩到会吞脚本的情形：实测一段**以换行开头**的多行 `-e` 脚本，
+    shim 返回 rc=0 而 stdout/stderr 皆空，测试那边就报成下游的 JSONDecodeError，
+    看着像被测模块坏了（本仓库第一处中招的是 `test_data_root.py` 的 call_migrate，2026-10-10）。
+    版本目录可能不止一个（升过版没清），取名字排序最后的那份。
+    """
+    if not path:
+        return path
+    normalized = path.replace("\\", "/").lower()
+    if "/volta/node.exe" not in normalized:
+        return path
+    image = Path.home() / "AppData" / "Local" / "Volta" / "tools" / "image" / "node"
+    if not image.is_dir():
+        return path
+    found = sorted(image.glob("*/node.exe"))
+    return str(found[-1]) if found else path

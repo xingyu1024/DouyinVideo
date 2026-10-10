@@ -28,6 +28,10 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "20"
+          # setup-node 看到 push/PR 就顺手全局装 yarn 1.22，而 1.x 读不了 Berry 锁文件，
+          # 会把下面那一步顶掉；关掉它，包管理器统一由 corepack 按 ui/package.json
+          # 的 packageManager 现场取。
+          package-manager-cache: false
 
       - name: 安装 uv
         uses: astral-sh/setup-uv@v6
@@ -60,11 +64,22 @@ jobs:
             throw "tag $tag 与 pyproject.toml 的 $src 不一致：先改版本再打 tag"
           }
 
-      # D37：electron-builder 钉在 26.12.0，装依赖必须带 --ignore-engines。
-      - name: 安装前端依赖（锁文件 + 忽略 engines）
+      # D37：electron-builder 钉在 26.12.0；它的硬依赖 @electron/rebuild@4.0.3 要 node ≥ 22.12，
+      # 而 runner 上是 Node 20——yarn 1 时代这必须 `--ignore-engines` 才装得下去。
+      # yarn 4 在 install 阶段根本不按 engines 拦包（本机 4.18.1 实测：`yarn install --frozen-lockfile`
+      # 直接通过，engines 只在 `yarn explain` 一类命令里当信息），所以这里**不再需要**那个参数；
+      # `--ignore-engines` 本身是 yarn 1 专有，yarn 4 会把未知 CLI 参数当用法错误顶回来。
+      # `--frozen-lockfile` 保留：yarn 4 认它（等价 --immutable），test_packaging.py 也按
+      # 这串字面量卡"回归 → 装依赖 → 出包"的顺序。
+      # yarn 由 corepack 按 ui/package.json 的 packageManager 现场取，不依赖 runner 预装。
+      - name: 安装前端依赖（锁文件）
         if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
         working-directory: ui
-        run: yarn install --frozen-lockfile --ignore-engines
+        shell: pwsh
+        run: |
+          corepack enable
+          corepack prepare yarn@4.18.1 --activate
+          yarn install --frozen-lockfile
 
       # package.json 的 dist 固定带 --publish never：electron-builder 在 tag 上
       # 默认会尝试自己发布 GitHub Release；上传统一交给最后一步的 gh release。
