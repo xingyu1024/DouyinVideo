@@ -80,9 +80,9 @@ unset ELECTRON_RUN_AS_NODE          # Git Bash
 
 ## 测试
 
-22 个套件（本机全量实测 **1948** 项 / 141.5s，另有 **4** 项按数据不在场跳过：内核 14 套
-**1171** 项，要 `node` 的 8 套 **777** 项，其中两个真起 Electron 的占 16 / 209 项）。
-CI 跑的是另一条口径：`--skip-electron` 的 **20 套 / 1723** 项 / 56.1s（那两个真起
+22 个套件（本机全量实测 **1950** 项 / 142.9s，另有 **4** 项按数据不在场跳过：内核 14 套
+**1171** 项，要 `node` 的 8 套 **779** 项，其中两个真起 Electron 的占 16 / 209 项）。
+CI 跑的是另一条口径：`--skip-electron` 的 **20 套 / 1725** 项 / 61.6s（那两个真起
 Electron 的不进 CI）。全部离线可跑（下载 / 服务端测试起本地 HTTP，
 e2e 真起 Electron）。一条命令跑全部：
 
@@ -107,7 +107,7 @@ playwright / requests，14 个内核套件会在 import 阶段一起退出。聚
 
 推上 GitHub 后，`.github/workflows/tests.yml` 的 Windows job 会一次装齐 Node、uv 与
 Python 依赖：普通 push / PR 先跑 `--skip-electron` 的 20 套回归（**CI 基线 = 20 套 /
-1723 项**，与上面本机全量是两条口径）；推一个与 `pyproject.toml` 版本一致的 `v<版本>`
+1725 项**，与上面本机全量是两条口径）；推一个与 `pyproject.toml` 版本一致的 `v<版本>`
 tag（例 `v1.0.0`）或手动触发时，测试通过后继续跑 PyInstaller + electron-builder。
 出包第一步就生成 `build-info.json`（commit / 分支 / 工作树干净与否 / 构建时间 / 谁打的），
 一份随包走、一份放在 `dist/app`；tag 构建完再由一个不装依赖的发布 job 把
@@ -131,7 +131,7 @@ artifact，不动 Release。
 1 条任务历史，且只在 `DY_DATA_ROOT` 设了、解析出的库真落在里面时动手，否则一个字节不碰库）。
 下面这一列数字取 **2026-10-11 那一次沙箱全量**（空的 `DY_DATA_ROOT` 指临时目录，由套件自种，
 跑法见 `docs/运行与排查.md` §9；与上面那行是同一份收据）：
-合计 **22 套 / 1948 项**（另有 4 项跳过），干净检出或空库上会明显少于这个数：
+合计 **22 套 / 1950 项**（另有 4 项跳过），干净检出或空库上会明显少于这个数：
 
 ```bash
 .venv/Scripts/python.exe tools/test_storage.py         #  81   配置库（干净检出上空库那节计入跳过）+ 非法类型当场拒、拒绝后原值不被污染
@@ -149,7 +149,7 @@ artifact，不动 Release。
 .venv/Scripts/python.exe tools/test_data_root.py       #  44   外壳数据根判定：PORTABLE 标记决定四种走法（要 node）
 .venv/Scripts/python.exe tools/test_kernel_launch.py   #  58   内核启动计划：源码态/打包态分叉怎么拼 argv + 接管断连那两层接线 + CDP 开关只许一处 + 外壳那半边（令牌走 stdin、IPC 认来源、单实例、退出等收尾）（要 node）
 .venv/Scripts/python.exe tools/test_browser.py         #  86   浏览器适配器：三级回退选哪个 + 冻结态缺接管目标怎么报错 + 初始化失败回滚（按 attach 次数判"重试真走了初始化"）+ 响应缓冲只留 JSON + 接管目标按 URL 逐字认页面 + 惰性建连上锁
-.venv/Scripts/python.exe tools/test_packaging.py       #  91   出包契约：builder 配置/脚本顺序/asar 与 resources 的目录名对得上 + 版本单源 + 溯源那条链（生成时机、两处拷贝、`build-info.json` 的名字与内核读的那层）+ 签名闸门的位置与三条入口 + node 一律解 Volta 转发器（要 node）
+.venv/Scripts/python.exe tools/test_packaging.py       #  93   出包契约：builder 配置/脚本顺序/asar 与 resources 的目录名对得上 + 版本单源 + 溯源那条链（生成时机、两处拷贝、`build-info.json` 的名字与内核读的那层）+ 签名闸门的位置与三条入口 + node 一律解 Volta 转发器（要 node）
 .venv/Scripts/python.exe tools/test_protocol_guard.py  #  16   外部协议拦截：douyin:// 之类不弹 Microsoft Store（要 Electron）
 .venv/Scripts/python.exe tools/test_updater.py         # 285   自动更新：形态分档 + 版本比较 + 有无更新源 + 报错分类 + 下载进度与取消 + 界面接线（要 node）
 .venv/Scripts/python.exe tools/test_ui_style.py        #  56   样式守卫：禁色值字面量 / 对比度 / 分层光效落点与常驻动画预算（要 node）

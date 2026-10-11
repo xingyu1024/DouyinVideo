@@ -41,7 +41,7 @@ jobs:
       - name: 同步 Python 依赖（含 PyInstaller）
         run: uv sync --frozen
 
-      # CI 基线 = 20 套 / 1723 项 / 跳过 2（本机同一条命令、沙箱数据根下实测，56.1s，2026-10-11）。
+      # CI 基线 = 20 套 / 1725 项 / 跳过 2（本机同一条命令、空沙箱数据根下实测，61.6s，2026-10-11）。
       # 排除的是 test_protocol_guard.py 与 test_ui_e2e.py 这两套**真起 electron.exe**
       # 的：它们要图形环境，还要一个干净的 DY_DATA_ROOT，在 runner 上跑起来
       # 不稳，所以口径就写"CI 20 套"，另外 2 套只在本机全量里算。
