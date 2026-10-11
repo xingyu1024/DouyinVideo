@@ -344,8 +344,26 @@ def main() -> int:
             check("内核侧读的是同一份：一行里能看见版本、短号、构建时间",
                   head[:7] in line and info["version"] in line
                   and info["built_at"] in line, line)
-            check("本机构建与 GitHub run 分得清",
-                  "本机构建" in line, line)
+            ci_id = str((info.get("ci") or {}).get("GITHUB_RUN_ID") or "")
+            expect = f"GitHub run {ci_id}" if ci_id else "本机构建"
+            # 这一格是**环境分叉**的：runner 上 write_build_info.py 会从 GITHUB_* 里
+            # 记到 run id，本机没有。断言只许"本机构建"的话，本机全绿、CI 必红
+            # （2026-10-11 v1.0.11 那次就这样），所以按当场读到的 ci 判，
+            # 再把另一侧现场造一份出来钉 —— 两侧都在**任何一台**机器上验过。
+            check("本机/CI 各自那一格只出现自己（跟着这份文件里的 run id 走）",
+                  expect in line and ("本机构建" in line) == (not ci_id), line)
+            for fake_ci, want, refuse in (
+                ({"GITHUB_RUN_ID": "4321"}, "GitHub run 4321", "本机构建"),
+                ({}, "本机构建", "GitHub run"),
+            ):
+                probe = Path(td) / f"fork-{'ci' if fake_ci else 'local'}.json"
+                probe.write_text(json.dumps({**info, "ci": fake_ci}, ensure_ascii=False),
+                                 encoding="utf-8")
+                os.environ[BUILD_INFO_ENV] = str(probe)
+                shown = describe()
+                check(f"造一份 ci={'有 run id' if fake_ci else '空'} 的：回「{want}」",
+                      want in shown and refuse not in shown, shown)
+            os.environ[BUILD_INFO_ENV] = str(out_file)
             os.environ[BUILD_INFO_ENV] = str(Path(td) / "没有这个文件.json")
             check("文件不在就不写这一行（源码态、老包、手工 yarn dist 都归此类）",
                   load() is None and describe() == "", describe())
