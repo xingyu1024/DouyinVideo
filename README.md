@@ -119,9 +119,11 @@ artifact，不动 Release。
 发布 job 是**靠 artifact 中转**的（它按 `DouyinVideo-windows-<run_number>` 去
 `download-artifact`），所以上传那步不能省，而**存储额度顶穿就等于"没发版"**：`v1.0.13`
 那次出包成功、上传报 `Artifact storage quota has been hit.`、`release` 整个跳过。原因是
-攒了 11 个 artifact × ~309 MB ≈ 3.3 GB（`gh api` 报的合计 3,565,286,506 字节），而私有库额度是 500 MB。现在钉了
-`retention-days: 7`；额度按 6–12 小时重算，撞上时得去各 run 页面逐个删（细节见
-`docs/运行与排查.md` §10）。
+攒了 11 个 artifact × ~309 MB ≈ 3.3 GB（`gh api` 报的合计 3,565,286,506 字节），而私有库额度是
+500 MB。收口是两段：`retention-days: 1` 只当兜底，正常路径由发布 job 在**发布成功之后**
+自己 `DELETE` 掉那个中转产物。**撞上额度只能等**——它按 6–12 小时重算，而删除只改清单
+不改计费（实测删净 11 个、`total_count` 归 0 后紧接着重跑，不到 6 分钟又死在同一步）。细节见
+`docs/运行与排查.md` §10。
 
 签名：`forceCodeSigning` 仍是 false（没证书时改它 = 本机与 CI 出包全红，原因写在
 `ui/electron-builder.yml`）。真正的闸在 `packaging/build_release.ps1` 最后一步：
