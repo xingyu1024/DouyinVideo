@@ -557,19 +557,11 @@ const tableScrollX = columns.reduce(
 
         <div class="tool-group">
           <n-button
-            size="small" data-test="authors-refresh" @click="checkUpdates"
+            size="small" data-test="authors-check-updates" @click="checkUpdates"
           >
             <template #icon><AppIcon name="refresh" :size="14" /></template>
             检测更新
           </n-button>
-          <n-tooltip trigger="hover">
-            <template #trigger>
-              <n-button quaternary size="small" circle @click="refreshAuthors()">
-                <template #icon><AppIcon name="refresh" :size="15" /></template>
-              </n-button>
-            </template>
-            刷新
-          </n-tooltip>
         </div>
 
         <span class="tool-sep" aria-hidden="true" />
