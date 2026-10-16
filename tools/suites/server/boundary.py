@@ -174,6 +174,57 @@ def scenario_slot_ceiling(client: Client, app, server) -> None:
     check("还回名额之后照常服务", status == 200, str(status))
 
 
+def scenario_reject_delivery(server) -> None:
+    """名额用尽时那记 503 要**每一次都真送到对面**，不是碰运气。
+
+    Windows 上带着未读字节 close() 发出去的是 RST，而 RST 会把对面还没取走的响应
+    一起丢掉。这条以前是整个套件里唯一"红得没有理由"的地方：裸 socket 十次能撞上
+    三四次 `ConnectionAbortedError [WinError 10053]`，而 `scenario_slot_ceiling`
+    只有一个不带 except 的 request —— 撞上就是整套没有结果行，`run_tests.py` 只能
+    记「未识别到结果行（按失败处理）」，仓库明明是绿的。
+    所以判据从"有一次算一次"换成"一次都不许有"：503 送达本身是界面的依赖（轮询要
+    知道现在挤，而不是连接断了）。
+
+    排在 `scenario_slot_ceiling` 之后：那一条会把名额还回去，这里要自己再占一次。
+    """
+    section("【并发上限】503 送达是确定的")
+    cap = server_module.MAX_INFLIGHT
+    port = server.server_address[1]
+    probe_request = (b"GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                     b"Accept-Encoding: identity\r\nConnection: close\r\n\r\n")
+    rounds = 12
+    delivered = 0
+    aborted: List[str] = []
+
+    held = 0
+    while server._slots.acquire(blocking=False):
+        held += 1
+    try:
+        check("先把名额整格占满，才谈得上量拒答的送达", held == cap, f"{held}/{cap}")
+        for _ in range(rounds):
+            # 裸 socket：urllib 会跟着系统代理走，而这条要量的是内核自己那个套接字
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=5) as conn:
+                    conn.sendall(probe_request)
+                    head = b""
+                    while b"\r\n\r\n" not in head:
+                        chunk = conn.recv(4096)
+                        if not chunk:
+                            break
+                        head += chunk
+                    if head.startswith(b"HTTP/1.1 503"):
+                        delivered += 1
+            except OSError as exc:
+                aborted.append(
+                    f"{type(exc).__name__}/{getattr(exc, 'winerror', None) or exc.errno}")
+        check(f"占满名额之后 {rounds} 次请求全部真收到 503",
+              delivered == rounds, f"{delivered}/{rounds}")
+        check("一次都没被 RST 吞成断连", not aborted, "、".join(aborted[:3]) or "无")
+    finally:
+        for _ in range(held):
+            server._slots.release()
+
+
 def scenario_request_limits(client: Client, app) -> None:
     """请求体体积、一次取多少条、连接挂多久 —— 三处由对端决定的量各钉一颗。"""
     section("【请求边界】体积、条数与超时")

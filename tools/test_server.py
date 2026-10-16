@@ -35,6 +35,7 @@ from tools.suites.server import (  # noqa: E402
     scenario_observer_throttle,
     scenario_path_guard,
     scenario_records_runs,
+    scenario_reject_delivery,
     scenario_request_limits,
     scenario_save_root_cache,
     scenario_settings,
@@ -74,6 +75,9 @@ def main() -> int:
         # 并发名额要抢光 server 的槽位，必须排在任何场景打开事件流之前（事件流
         # 那条连接要等下一次写出才发现对面走了，这期间一格名额一直被占）
         scenario_slot_ceiling(client, app, server)
+        # 拒答的 503 光"回得出来"不够，还得每一次真能到对面（Windows 的
+        # RST-on-close 会把它吞成 10053，见 scenario_reject_delivery 的文档字符串）
+        scenario_reject_delivery(server)
         scenario_request_limits(client, app)
         scenario_auth_and_cors(client)
         scenario_settings(client)

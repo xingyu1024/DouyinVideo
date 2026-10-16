@@ -3,8 +3,11 @@
 
 from __future__ import annotations
 
+import select
+import socket
 import sys
 import threading
+import time
 from http.server import ThreadingHTTPServer
 
 from app.api.app import ApiApp
@@ -23,6 +26,16 @@ _REJECT = (b"HTTP/1.1 503 Service Unavailable\r\n"
            b"Content-Type: text/plain; charset=utf-8\r\n"
            b"Connection: close\r\n"
            b"Content-Length: 0\r\n\r\n")
+
+# 拒答收尾：把对端的请求读干净才关，读多久由这两个数钉。
+# 25ms 是实测出来的地板，不是估的：本机 loopback 上"读到一个完整请求头"平均就要
+# ~5ms、p95 ~11ms，所以 10ms 会把三分之一的**合法**请求也读成半截，照样退化成 RST
+# （100 次只送到 68 次）；25ms 起，空载 / 8 条 CPU 负载 / 请求分两次写出，三种情况
+# 都是 100/100。再往上（50ms、250ms）送达率没有好处，只有顶人的代价：64 条只发半截
+# 请求的连接会把 accept 循环按期限这么久挨个堵住（实测 25ms→1.3s、250ms→15.8s）。
+# 字节上限防的是"一条脏连接把内核内存灌满"，和 MAX_BODY_BYTES 同一个理由。
+REJECT_DRAIN_SECONDS = 0.025
+REJECT_DRAIN_BYTES = 64 * 1024
 
 
 class ApiServer(ThreadingHTTPServer):
@@ -44,11 +57,7 @@ class ApiServer(ThreadingHTTPServer):
         名单）是它管的，自己起线程会悄悄把优雅关闭等不到人。
         """
         if not self._slots.acquire(blocking=False):
-            try:
-                request.sendall(_REJECT)
-            except OSError:
-                pass  # 对面已经走了，那就没什么可拒绝的
-            self.shutdown_request(request)
+            self._reject(request)
             return
         try:
             super().process_request(request, client_address)
@@ -57,6 +66,78 @@ class ApiServer(ThreadingHTTPServer):
             # 否则每漏一次就少一格，漏够 64 次这个服务等于自己把自己关死了。
             self._slots.release()
             raise
+
+    def _reject(self, request: socket.socket) -> None:
+        """回 503，并且保证对面真能读到它。
+
+        Windows 上 close() 一条接收缓冲里还有未读字节的套接字，发出去的是 RST 而不是
+        FIN，而 RST 会把对面尚未取走的响应一起丢掉 —— 现象就是调用方拿到
+        `ConnectionAbortedError [WinError 10053]` 而不是 503。原来的写法（`sendall`
+        完直接 `shutdown_request`）一个请求字节都不读，探针实测 120 次里 42 次把
+        503 吞成了 10053，`test_server` 抢满名额那一条是每三轮必红。
+
+        收尾顺序按这条不变：写出 503 → 只关写方向（FIN 让守规矩的客户端读完就收）→
+        在 REJECT_DRAIN_SECONDS 内读到完整请求头或 EOF → 非阻塞再扫一遍兜住尾巴 →
+        才 close()。读到完整请求头就收手，是因为正常客户端欠我们的就只有这一截；
+        死等 EOF 会把"读完 503 但连接还留着"的合法客户端也按期限一条条堵在 accept
+        循环外（64 条实测 1.2s，而提前收手是 0.7ms）。
+        """
+        try:
+            request.sendall(_REJECT)
+        except OSError:
+            pass  # 对面已经走了，那就没什么可拒绝的
+        try:
+            request.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+        self._drain_for_close(request)
+        try:
+            request.close()
+        except OSError:
+            pass
+
+    def _drain_for_close(self, request: socket.socket) -> None:
+        """在期限内把对端已经发来的字节读走，让 close() 无从发 RST。
+
+        只读到"一个完整请求头"就收手（正常客户端欠我们的就只有这一截），但收手
+        之后一定再非阻塞扫一遍 —— 判据是"关的那一刻缓冲里没有未读字节"，
+        不是"请求头读全了"。
+        """
+        seen = 0
+        tail = b""  # 上一块的最后 3 字节：请求头的结束符可能正好跨在两块之间
+        deadline = time.monotonic() + REJECT_DRAIN_SECONDS
+        while seen < REJECT_DRAIN_BYTES:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                readable, _, _ = select.select([request], [], [], remaining)
+            except (OSError, ValueError):
+                break
+            if not readable:
+                break
+            try:
+                chunk = request.recv(4096)
+            except OSError:
+                break  # 含非阻塞下的 BlockingIOError：此刻没有待读的字节
+            if not chunk:
+                break  # EOF：缓冲区的定义就是空了
+            seen += len(chunk)
+            if b"\r\n\r\n" in tail + chunk:
+                break
+            tail = (tail + chunk)[-3:]
+        request.setblocking(False)
+        try:
+            while seen < REJECT_DRAIN_BYTES:
+                try:
+                    chunk = request.recv(4096)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                seen += len(chunk)
+        finally:
+            request.setblocking(True)
 
     def finish_request(self, request, client_address) -> None:
         try:

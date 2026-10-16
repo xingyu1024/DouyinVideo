@@ -9,6 +9,7 @@ from .authors import (
 from .boundary import (
     scenario_browser_guards,
     scenario_client_gone,
+    scenario_reject_delivery,
     scenario_request_limits,
     scenario_save_root_cache,
     scenario_slot_ceiling,
@@ -48,6 +49,7 @@ __all__ = [
     "scenario_observer_throttle",
     "scenario_path_guard",
     "scenario_records_runs",
+    "scenario_reject_delivery",
     "scenario_request_limits",
     "scenario_save_root_cache",
     "scenario_settings",
