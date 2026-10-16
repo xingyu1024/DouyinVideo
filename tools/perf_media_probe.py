@@ -87,10 +87,14 @@ def cpu_cores(before: dict, after: dict, wall: float):
 # （P15 之后探针的 heapMb 读数从未解释过用户报的占用）。
 # PeakWorkingSet 是累计峰值：每个阶段各取一次首尾， transient 的涨落（比如
 # 一次预览解码出的整帧）关掉窗口也照样记在账上——闲置看不出它，峰值看得出。
+# 第二个口径 PrivateMemorySize64（提交内存）是后加的，因为 WorkingSet 会说谎：
+# 进程 free 掉一块内存，页只是退回它自己的分配器池子，工作集**不会缩**——Windows
+# 只在系统级内存吃紧时才裁。所以「WS 大」可能是真攥着，也可能是用完没还。
+# 配合 --trim（EmptyWorkingSet 主动裁一刀）就能把这两种分开。
 MEM_PS = (
   'Get-Process | Where-Object { $_.ProcessName -in "electron","python" } '
   '| ForEach-Object { '
-  '"$($_.Id):$($_.WorkingSet64):$($_.PeakWorkingSet64):$($_.Path)" }'
+  '"$($_.Id):$($_.WorkingSet64):$($_.PeakWorkingSet64):$($_.PrivateMemorySize64):$($_.Path)" }'
 )
 
 # Win32_Process 用来给 pid 认身份（同名的 electron 进程树里，主进程没有
@@ -104,7 +108,7 @@ ROLE_PS = (
 
 
 def mem_snapshot() -> dict:
-    """pid → {ws, peak, path}；PowerShell 起不来就回空表（读数缺，不算失败）。"""
+    """pid → {ws, peak, priv, path}；PowerShell 起不来就回空表（读数缺，不算失败）。"""
     try:
         out = subprocess.run(["powershell", "-NoProfile", "-Command", MEM_PS],
                              capture_output=True, text=True, timeout=20).stdout
@@ -112,15 +116,47 @@ def mem_snapshot() -> dict:
         return {}
     snap = {}
     for line in out.splitlines():
-        parts = line.strip().split(":", 3)
-        if len(parts) < 3:
+        parts = line.strip().split(":", 4)
+        if len(parts) < 4:
             continue
         try:
             snap[int(parts[0])] = {"ws": int(parts[1]), "peak": int(parts[2]),
-                                   "path": parts[3] if len(parts) > 3 else ""}
+                                   "priv": int(parts[3]),
+                                   "path": parts[4] if len(parts) > 4 else ""}
         except ValueError:
             pass
     return snap
+
+
+# --trim 用的 Windows 调用。EmptyWorkingSet 把「冷但仍常驻」的页裁回 standby：
+# 裁得动 = 那笔是没还的冷页（系统要就用得走），裁不动 = 页仍被进程用着。
+# 这是把「WorkingSet 大」这一条读数拆成两种性质的唯一硬办法——因为进程自己 free
+# 之后工作集并不会缩，前两轮的空结果（摘池 −0.1MB、挤压 −0.9MB）都堵在这里。
+TRIM_PS = (
+  'Add-Type -Namespace Win32 -Name PsTrim -MemberDefinition '
+  '\'[System.Runtime.InteropServices.DllImport("kernel32.dll")] '
+  'public static extern IntPtr OpenProcess(uint access, bool inherit, int pid); '
+  '[System.Runtime.InteropServices.DllImport("psapi.dll", SetLastError=true)] '
+  'public static extern bool EmptyWorkingSet(IntPtr h); '
+  '[System.Runtime.InteropServices.DllImport("kernel32.dll")] '
+  'public static extern bool CloseHandle(IntPtr h);\' ; '
+  '$h=[Win32.PsTrim]::OpenProcess(1296,$false,{pid}) ; '
+  'if ($h -eq [IntPtr]::Zero) { "OpenProcess 失败（权限/进程没了）" } else { '
+  '$ok=[Win32.PsTrim]::EmptyWorkingSet($h) ; [void][Win32.PsTrim]::CloseHandle($h) ; '
+  'if ($ok) { "裁了 {pid}" } else { "EmptyWorkingSet 返回 false" } }'
+)
+
+
+def trim_working_set(pid: int) -> str:
+    """对某个 pid 裁一次工作集。返回值原样进日志，失败不炸探针（Add-Type 要 .NET
+    编译器，受限环境里可能起不来——那种情况下这一格就是空的，不影响别的读数）。"""
+    ps = TRIM_PS.replace("{pid}", str(int(pid)))
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-Command", ps],
+                           capture_output=True, text=True, timeout=90)
+        return ((r.stdout or "") + (r.stderr or "")).strip()[-160:]
+    except Exception as exc:  # noqa: BLE001
+        return f"trim 调用失败：{exc}"
 
 
 def proc_roles() -> dict:
@@ -174,7 +210,9 @@ def mem_delta(before: dict, after: dict, roles: dict):
         d = max(0, v["peak"] - b["ws"])
         bump += d
         detail.append(f"{roles.get(pid, 'electron?')}/{pid} "
-                      f"闲置{round(v['ws'] / 1048576)}MB 峰增{round(d / 1048576)}MB")
+                      f"闲置{round(v['ws'] / 1048576)}MB"
+                      f"/私{round((v.get('priv') or 0) / 1048576)}MB "
+                      f"峰增{round(d / 1048576)}MB")
     return idle, round(bump / 1048576, 1), "；".join(detail[:4])
 
 # 探针口径：向下滚几行、回滚几行、每步停多久。写成常数是因为改前/改后必须用
@@ -424,7 +462,6 @@ def parse_heap_snapshot(path: Path, top: int = 14) -> dict:
         out["warn"] = f"节点只收到 {node_count}/{declared}，快照没收全，账偏低"
     return out
 
-
 # 归因用（--drop-pool）：把 thumbQueue 的元素池整宿主摘掉。
 # 认法与 `host()` 的写法一一对应（fixed + aria-hidden + 里面住着 video/img）。
 # 摘之前先给每台解码器断源卸载——只 remove() 宿主，解码管线未必松手。
@@ -445,6 +482,32 @@ POOL_DROP = """
   return { hosts: hosts.length, videos: nVid, imgs: nImg };
 }
 """
+
+# 归因用（--squeeze）：在渲染进程里造一次内存压力。Chromium 收到压力信号会把
+# 自己那批「缓存类」内存（媒体数据缓存、代码缓存、各种池）主动缩一遍。
+# 于是离场多留的那笔有了分界：**压得动 = 没人用了只是没还给系统**（修法在少造峰值），
+# **压不动 = 媒体栈还攥着的活缓冲**（修法在离场主动松手）。
+# 逐页摸一遍是必要的：只 new 不碰的页可能停在保留的虚拟地址上，压力根本没真发生过。
+SQUEEZE = """
+async ({ mb, rounds }) => {
+  const step = 32 * 1048576;
+  const per = Math.max(1, Math.round(mb * 1048576 / step));
+  let peakBytes = 0;
+  for (let r = 0; r < rounds; r++) {
+    const held = [];
+    for (let i = 0; i < per; i++) {
+      const b = new Uint8Array(step);
+      for (let j = 0; j < step; j += 4096) b[j] = 1;
+      held.push(b);
+    }
+    peakBytes = Math.max(peakBytes, held.length * step);
+    held.length = 0;
+    await new Promise((res) => setTimeout(res, 300));
+  }
+  return { rounds, mb, peakMb: Math.round(peakBytes / 1048576) };
+}
+"""
+
 
 def metrics(session) -> dict:
     """CDP 的主线程耗时累计值（秒）。只取我们关心的四项。"""
@@ -530,6 +593,14 @@ def main() -> int:
     ap.add_argument("--heap-snapshot", action="store_true",
                     help="在媒体页（回滚后）与离场后各取一份 CDP 堆快照并聚合，"
                          "点名 JS 侧攥着的东西；先 GC 一次，量的是「不靠 GC 还不掉的」")
+    ap.add_argument("--trim", action="store_true",
+                    help="离场静置后对渲染 pid 调一次 EmptyWorkingSet 再采——"
+                         "裁掉多少 = 那笔里有多少是「用完没还的冷页」，裁不动的才是真攥着的")
+    ap.add_argument("--squeeze", action="store_true",
+                    help="离场静置后在渲染进程里反复大块分配再松手（制造内存压力），"
+                         "再采一次——渲染闲置掉多少 = 那笔占用里有多少是「没人用了但没还」的")
+    ap.add_argument("--squeeze-mb", type=int, default=512,
+                    help="挤压每一轮吃多大（默认 512MB × 3 轮）")
     args = ap.parse_args()
 
     out_dir = Path(args.json).parent if args.json else Path.cwd() / "_shots"
@@ -639,10 +710,30 @@ def main() -> int:
                  "treeIdleAfterMb": round(tree_leave / 1048576, 1),
                  "treeRemainMb": round((tree_leave - tree_home) / 1048576, 1),
                  "rendererRemainMb": round((r1 - r0) / 1048576, 1),
-                 "rendererIdleMb": round(r1 / 1048576, 1)}
+                 "rendererIdleMb": round(r1 / 1048576, 1),
+                 "rendererPrivMb": round(((mem_leave.get(renderer_pid) or {}).get("priv") or 0) / 1048576, 1)}
         print(f"  {'离场':<10} 基线树 {leave['treeIdleBeforeMb']}MB → "
               f"离场树 {leave['treeIdleAfterMb']}MB（静置 {args.leave_wait}s） "
-              f"多留 {leave['treeRemainMb']}MB  其中渲染进程 {leave['rendererRemainMb']}MB")
+              f"多留 {leave['treeRemainMb']}MB  其中渲染进程 {leave['rendererRemainMb']}MB"
+              f"（提交 {leave['rendererPrivMb']}MB）")
+        if args.trim:
+            # 裁页紧跟离场读数做，且排在挤压之前：裁的是「此刻还常驻但已经冷」的页，
+            # 中间任何一次自造压力都会把冷页重新摸热，那条读数就废了。
+            res = trim_working_set(renderer_pid)
+            page.wait_for_timeout(3000)
+            mem_trim = mem_snapshot()
+            rt = mem_trim.get(renderer_pid) or {}
+            trim = {"tag": "trim", "rendererPid": renderer_pid, "ps": res,
+                    "rendererIdleBeforeMb": round(r1 / 1048576, 1),
+                    "rendererIdleAfterMb": round((rt.get("ws") or 0) / 1048576, 1),
+                    "coldReleaseMb": round((r1 - (rt.get("ws") or 0)) / 1048576, 1),
+                    "privBeforeMb": leave["rendererPrivMb"],
+                    "privAfterMb": round((rt.get("priv") or 0) / 1048576, 1),
+                    "treeIdleAfterMb": round(sum(v["ws"] for v in mem_trim.values()) / 1048576, 1)}
+            print(f"  {'裁页':<10} {res} → 渲染闲置 {trim['rendererIdleAfterMb']}MB "
+                  f"(裁掉 {trim['coldReleaseMb']}MB 冷页；裁后仍提交 "
+                  f"{trim['privAfterMb']}MB＝真攥着的那截)")
+            extras.append(trim)
         if args.drop_pool:
             dropped = page.evaluate(POOL_DROP)
             page.wait_for_timeout(4000)
@@ -656,6 +747,28 @@ def main() -> int:
                   f"(比静置后还 {(r1 - r2) / 1048576:+.1f}MB；归零=占用全在池位，"
                   f"≈0=占用与池位无关)")
         extras.append(leave)
+        if args.squeeze:
+            # 压力测试紧接着离场读数做：压完 GC 一次、静置 8s 再采，
+            # 把「V8 松手要等的」和「Chromium 被压力逼着还的」都算进这次复采里。
+            sq = page.evaluate(SQUEEZE, {"mb": args.squeeze_mb, "rounds": 3})
+            try:
+                session.send("HeapProfiler.collectGarbage")
+            except Exception:  # noqa: BLE001
+                pass
+            page.wait_for_timeout(8000)
+            mem_sq = mem_snapshot()
+            r2 = (mem_sq.get(renderer_pid) or {}).get("ws", 0)
+            squeeze = {"tag": "squeeze", **sq,
+                       "treeIdleMb": round(sum(v["ws"] for v in mem_sq.values()) / 1048576, 1),
+                       "rendererIdleMb": round(r2 / 1048576, 1),
+                       "rendererReleaseMb": round((r1 - r2) / 1048576, 1),
+                       "rendererRemainMb": leave["rendererRemainMb"]}
+            print(f"  {'挤压':<10} 每轮 {sq['mb']}MB×{sq['rounds']} 松手后 → "
+                  f"渲染闲置 {squeeze['rendererIdleMb']}MB "
+                  f"(比离场 {-(squeeze['rendererReleaseMb']):+.1f}MB；"
+                  f"大幅回落=那笔是可回收缓存，≈0=媒体栈还攥着活缓冲。"
+                  f"注意涨不能当结论，挤压自己也会抬高地板)")
+            extras.append(squeeze)
         if args.heap_snapshot:
             # 离场后再一份：与「在页」那份的差就是卸载松手的，剩下的是这页真攥着的
             do_heap_pass(session, page, "离场", out_dir, extras)
@@ -675,6 +788,19 @@ def main() -> int:
     print(f"  离场多留：树 {leave_row.get('treeRemainMb', '?')}MB"
           f"（渲染 {leave_row.get('rendererRemainMb', '?')}MB）  "
           f"← 内存的主判据：这页「走了还不还」的部分")
+    trim_row = next((r for r in rows if r.get("tag") == "trim"), None)
+    if trim_row:
+        print(f"  裁页冷页：{trim_row.get('coldReleaseMb', '?')}MB "
+              f"（渲染闲置 {trim_row.get('rendererIdleBeforeMb')}→"
+              f"{trim_row.get('rendererIdleAfterMb')}MB，裁后仍提交 "
+              f"{trim_row.get('privAfterMb')}MB）  "
+              f"← 归因的分界：裁掉的是没还的冷页，剩下那截才是真攥着的")
+    sq_row = next((r for r in rows if r.get("tag") == "squeeze"), None)
+    if sq_row:
+        print(f"  挤压回落：{sq_row.get('rendererReleaseMb', '?')}MB"
+              f"（离场闲置 {leave_row.get('rendererIdleMb', '?')}MB → 挤压后 "
+              f"{sq_row.get('rendererIdleMb', '?')}MB）  "
+              f"← 归因的分界：回落大 = 可回收缓存没主动还，≈0 = 活缓冲仍被攥着")
     if args.json:
         Path(args.json).write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"已写 {args.json}")
