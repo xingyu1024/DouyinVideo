@@ -356,11 +356,16 @@ def take_heap_snapshot(session, page, out_path: Path) -> dict:
 MB = 1048576
 
 
-def _accumulate(flat, fields, type_names, by_type, by_ref) -> int:
-    """按 node_fields 的步长走一遍节点表，累计 self_size。
+def _accumulate(flat, fields, type_names, by_type, by_ref,
+                n_type=None, n_ref=None) -> int:
+    """按 node_fields 的步长走一遍节点表，累计 self_size（可选：同时数个数）。
 
     名字先按**下标**记着：这份快照里 `nodes` 段排在 `strings` 段前面，
     当场查表只会全查成空串，所以留到最后统一翻译。
+
+    个数这一维是后加的，因为 self_size 会说另一类谎：ImageBitmap 的节点自身只有
+    几十字节（位图数据在堆外），按字节排行它永远进不了榜，但它是不是真的放手了
+    恰恰要看条数 —— 离场收口那条判据就得用「还剩几个」来说。
     """
     stride = len(fields)
     si = fields.index("self_size")
@@ -380,6 +385,10 @@ def _accumulate(flat, fields, type_names, by_type, by_ref) -> int:
         by_type[t] = by_type.get(t, 0) + size
         key = (t, flat[base + ni])
         by_ref[key] = by_ref.get(key, 0) + size
+        if n_type is not None:
+            n_type[t] = n_type.get(t, 0) + 1
+        if n_ref is not None:
+            n_ref[key] = n_ref.get(key, 0) + 1
     return count
 
 
@@ -392,6 +401,8 @@ def parse_heap_snapshot(path: Path, top: int = 14) -> dict:
     """
     by_type: dict = {}
     by_ref: dict = {}
+    n_type: dict = {}
+    n_ref: dict = {}
     strings: list = []
     declared = 0
 
@@ -413,7 +424,7 @@ def parse_heap_snapshot(path: Path, top: int = 14) -> dict:
         declared = (whole.get("snapshot") or {}).get("node_count") or 0
         if "self_size" not in fields:
             return {"error": "node_fields 里没有 self_size"}
-        node_count = _accumulate(whole["nodes"], fields, type_names, by_type, by_ref)
+        node_count = _accumulate(whole["nodes"], fields, type_names, by_type, by_ref, n_type, n_ref)
     else:
         fields, type_names = [], []
         node_count = 0
@@ -433,14 +444,14 @@ def parse_heap_snapshot(path: Path, top: int = 14) -> dict:
                     fields, type_names = meta_of(obj.get("snapshot") or obj)
                     declared = (obj.get("snapshot") or {}).get("node_count") or declared
                 if "nodes" in obj:
-                    node_count += _accumulate(obj["nodes"], fields, type_names, by_type, by_ref)
+                    node_count += _accumulate(obj["nodes"], fields, type_names, by_type, by_ref, n_type, n_ref)
                 if "strings" in obj:
                     strings = obj["strings"] or strings
             elif isinstance(obj, list) and obj and fields:
                 if isinstance(obj[0], str):        # strings 段（只在裸数组形态里出现）
                     strings = obj
                 else:
-                    node_count += _accumulate(obj, fields, type_names, by_type, by_ref)
+                    node_count += _accumulate(obj, fields, type_names, by_type, by_ref, n_type, n_ref)
 
     if not node_count:
         return {"error": "快照里没解析出 nodes（文件可能没收全）"}
@@ -457,10 +468,33 @@ def parse_heap_snapshot(path: Path, top: int = 14) -> dict:
                       sorted(by_type.items(), key=lambda kv: -kv[1])[:top]],
         "byNameTop": [[label(t, r), round(v / MB, 1)]
                       for (t, r), v in sorted(by_ref.items(), key=lambda kv: -kv[1])[:top]],
+        # 按个数的榜：self_size 会说堆外那一类谎（ImageBitmap / 媒体元素自身近乎 0），
+        # 「还剩几个」才是离场收口的判据。name→个数（同名合并各类型），只点媒体相关这几类。
+        "counts": {name: sum(v for (t, r), v in n_ref.items()
+                              if (strings[r] if isinstance(r, int) and 0 <= r < len(strings) else t) == name)
+                   for name in ("ImageBitmap", "HTMLCanvasElement", "HTMLVideoElement", "HTMLImageElement")},
     }
     if declared and node_count != declared:
         out["warn"] = f"节点只收到 {node_count}/{declared}，快照没收全，账偏低"
     return out
+
+# 离场收口的判据：数一数文档里还剩几个池位元素 —— 只看，不摘。
+# 为什么不能拿 READOUT 当这一条的证据：它只统计 `[data-test="media-grid"]` 里面的
+# 媒体元素，而 thumbQueue 的池位挂在一个离屏宿主 div 上、住在 document.body 里，
+# 卡片早就没了它还在（这也是 P15 之后「墙上活媒体 = 0」那句读数一路正常的原因）。
+POOL_COUNT = """
+() => {
+  const hosts = [...document.querySelectorAll('div[aria-hidden="true"]')]
+    .filter((d) => d.style.position === 'fixed');
+  const inHost = (sel) => hosts.reduce((n, h) => n + h.querySelectorAll(sel).length, 0);
+  return {
+    hosts: hosts.length,
+    videos: inHost('video'),
+    imgs: inHost('img'),
+    bodyMedia: document.body.querySelectorAll('video,img').length,
+  };
+}
+"""
 
 # 归因用（--drop-pool）：把 thumbQueue 的元素池整宿主摘掉。
 # 认法与 `host()` 的写法一一对应（fixed + aria-hidden + 里面住着 video/img）。
@@ -703,19 +737,33 @@ def main() -> int:
         mem_leave = mem_snapshot()
         tree_home = sum(v["ws"] for v in mem_home.values())
         tree_leave = sum(v["ws"] for v in mem_leave.values())
+        # 提交内存（PrivateMemorySize64）才是「走了还不还」的那笔真账：工作集里
+        # 有一截是冷页，Windows 不主动往外还（--trim 实测这截能有八九百 MB），
+        # 拿闲置工作集当判据会把没还的冷页读成攥着的内存。
+        priv_home = sum((v["priv"] or 0) for v in mem_home.values())
+        priv_leave = sum((v["priv"] or 0) for v in mem_leave.values())
         r0 = (mem_home.get(renderer_pid) or {}).get("ws", 0)
         r1 = (mem_leave.get(renderer_pid) or {}).get("ws", 0)
         leave = {"tag": "leave", "leaveWaitSec": args.leave_wait,
                  "treeIdleBeforeMb": round(tree_home / 1048576, 1),
                  "treeIdleAfterMb": round(tree_leave / 1048576, 1),
                  "treeRemainMb": round((tree_leave - tree_home) / 1048576, 1),
+                 "treePrivHomeMb": round(priv_home / 1048576, 1),
+                 "treePrivLeaveMb": round(priv_leave / 1048576, 1),
+                 "treePrivRemainMb": round((priv_leave - priv_home) / 1048576, 1),
+                 "treePeakMb": round(sum((v["peak"] or 0) for v in mem_leave.values()) / 1048576, 1),
                  "rendererRemainMb": round((r1 - r0) / 1048576, 1),
                  "rendererIdleMb": round(r1 / 1048576, 1),
                  "rendererPrivMb": round(((mem_leave.get(renderer_pid) or {}).get("priv") or 0) / 1048576, 1)}
+        # 收口判据：池位是拆掉的还是还留在 body 里（READOUT 看不见它，见 POOL_COUNT 那段）
+        leave["pool"] = page.evaluate(POOL_COUNT)
         print(f"  {'离场':<10} 基线树 {leave['treeIdleBeforeMb']}MB → "
               f"离场树 {leave['treeIdleAfterMb']}MB（静置 {args.leave_wait}s） "
               f"多留 {leave['treeRemainMb']}MB  其中渲染进程 {leave['rendererRemainMb']}MB"
               f"（提交 {leave['rendererPrivMb']}MB）")
+        print(f"  {'':<10} 提交：树 {leave['treePrivHomeMb']}→{leave['treePrivLeaveMb']}MB"
+              f"（多留 {leave['treePrivRemainMb']}MB）  峰值 {leave['treePeakMb']}MB  "
+              f"池位余 {leave['pool']}")
         if args.trim:
             # 裁页紧跟离场读数做，且排在挤压之前：裁的是「此刻还常驻但已经冷」的页，
             # 中间任何一次自造压力都会把冷页重新摸热，那条读数就废了。
@@ -787,7 +835,18 @@ def main() -> int:
     leave_row = next((r for r in rows if r.get("tag") == "leave"), {})
     print(f"  离场多留：树 {leave_row.get('treeRemainMb', '?')}MB"
           f"（渲染 {leave_row.get('rendererRemainMb', '?')}MB）  "
-          f"← 内存的主判据：这页「走了还不还」的部分")
+          f"← 工作集口径：含「用完了没还给系统」的冷页，别拿它当优化目标")
+    print(f"  离场提交：树多留 {leave_row.get('treePrivRemainMb', '?')}MB"
+          f"（{leave_row.get('treePrivHomeMb', '?')}→"
+          f"{leave_row.get('treePrivLeaveMb', '?')}MB，渲染 "
+          f"{leave_row.get('rendererPrivMb', '?')}MB）  峰值 "
+          f"{leave_row.get('treePeakMb', '?')}MB  "
+          f"← 内存的主判据：只有提交不会被裁页/挤压的假象抬起来")
+    pool_row = (leave_row.get("pool") or {})
+    print(f"  离场池位：<video> {pool_row.get('videos', '?')} / <img> "
+          f"{pool_row.get('imgs', '?')}（宿主 {pool_row.get('hosts', '?')} 个，"
+          f"body 内媒体共 {pool_row.get('bodyMedia', '?')}）  "
+          f"← 收口判据：disposePools 之后这两个数应当是 0")
     trim_row = next((r for r in rows if r.get("tag") == "trim"), None)
     if trim_row:
         print(f"  裁页冷页：{trim_row.get('coldReleaseMb', '?')}MB "
