@@ -41,7 +41,11 @@ jobs:
       - name: 同步 Python 依赖（含 PyInstaller）
         run: uv sync --frozen
 
-      # CI 基线 = 20 套 / 1725 项 / 跳过 2（本机同一条命令、空沙箱数据根下实测，61.6s，2026-10-11）。
+      # CI 基线 = 20 套 / 1727 项 / 跳过 2（runner 自己报的，run 38939653694 @ 7c994b1，98.9s）。
+      # 那 2 项跳过是 test_save_root 1 + test_storage 1；test_ui_e2e 的 2 项随套件一起被排除，
+      # 所以别把"跳过 4"（本机全量那条）写在这一行下面。
+      # 本机跑同一条命令会多 2 项（1729）：test_save_root【7】"真实库只读核对"读的是
+      # 仓库里那份 config/config.db（ROOT 相对，与 DY_DATA_ROOT 无关），干净检出上整节跳过。
       # 排除的是 test_protocol_guard.py 与 test_ui_e2e.py 这两套**真起 electron.exe**
       # 的：它们要图形环境，还要一个干净的 DY_DATA_ROOT，在 runner 上跑起来
       # 不稳，所以口径就写"CI 20 套"，另外 2 套只在本机全量里算。
@@ -111,6 +115,12 @@ jobs:
             # 几天后回头看某个包"带没带上那次修复"，凭据就是这份文件。
             dist/app/build-info.json
           if-no-files-found: error
+          # 不设就是默认 90 天：11 个包 × 309 MB ≈ 3.3 GB，直接顶穿私有库 500 MB 的
+          # Actions 存储额度，v1.0.13 那次 tag 构建就是这么死的 —— 出包成功、
+          # 上传报 "Artifact storage quota has been hit"，release job 跟着跳过。
+          # 这份产物只是给同一个 run 里 release job 中转用的（它按 run_number
+          # download-artifact），真正长期留存的是 Release 上那五个文件，所以 7 天足够。
+          retention-days: 7
 
   release:
     needs: windows
