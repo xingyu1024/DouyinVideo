@@ -81,17 +81,61 @@ function close() {
   emit("update:show", false);
 }
 
+/**
+ * 关掉弹窗时主动把媒体资源松手 —— 断源 + `load()`，不等 GC。
+ *
+ * 为什么不能只靠卸载：`n-modal` 的 `display-directive` 默认是 `"if"`，关掉确实把
+ * `<video>` 摘出了文档，但 Chromium 的解码管线跟着 **JS 对象**走，元素没被回收之前
+ * demuxer 与解出来的帧照样攥着。主动断源是把松手的时间钉在「关窗这一刻」，而不是
+ * 交给 GC 什么时候有空。
+ *
+ * 实测口径说清楚：这是一处**确定性收口**，不是已证伪的内存大户。G 轮预览开合这一拍
+ * 的提交从 318.9MB 降到 304.6MB（裁页后仍提交 313.2 / 318.9 / 304.6 三轮摊开约 5%），
+ * 降幅落在轮间波动里 —— 留它的理由是「关掉即松手」这个行为本身，不是那个数。
+ *
+ * 元素在摘出文档之后 Vue 就把 ref 清了，所以这里自己留着最后一个：
+ * 关窗的 watch 是 pre-flush，跑在这里时元素还挂在文档上，停得下来。
+ */
+let liveMedia = null;
+
+function trackMedia(el) {
+  if (el) liveMedia = el;
+}
+
+function releaseMedia() {
+  const el = liveMedia;
+  liveMedia = null;
+  if (!el) return;
+  try {
+    el.pause();
+  } catch (error) {
+    // 已经不在文档里了，没什么可停的
+  }
+  el.removeAttribute("src");
+  try {
+    el.load();
+  } catch (error) {
+    // 断源本身已经做到了，load() 只是催它立刻生效
+  }
+}
+
 // 弹窗打开时把原生浏览器视图挪走，关掉再摆回来
 watch(
   () => props.show,
   (open) => {
     if (open) pushOverlay();
-    else popOverlay();
+    else {
+      popOverlay();
+      releaseMedia();
+    }
   }
 );
 
 // 弹窗还开着就被卸载时补一次 pop，否则遮罩计数只增不减（见 stores/ui.js）
-onBeforeUnmount(() => { if (props.show) popOverlay(); });
+onBeforeUnmount(() => {
+  if (props.show) popOverlay();
+  releaseMedia();
+});
 </script>
 
 <template>
@@ -110,6 +154,7 @@ onBeforeUnmount(() => { if (props.show) popOverlay(); });
       <template v-if="canRender">
         <video
           v-if="tag === 'video'"
+          :ref="trackMedia"
           :src="url" controls autoplay
           class="preview-media" @loadedmetadata="onVideoMeta" @error="onVideoError"
         />
@@ -118,7 +163,7 @@ onBeforeUnmount(() => { if (props.show) popOverlay(); });
           :src="url" class="preview-media" alt="" @error="failed = true"
         />
         <audio
-          v-else-if="tag === 'audio'" :src="url" controls
+          v-else-if="tag === 'audio'" :ref="trackMedia" :src="url" controls
           class="preview-audio" @error="failed = true"
         />
       </template>
