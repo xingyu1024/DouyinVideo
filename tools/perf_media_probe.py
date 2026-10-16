@@ -263,6 +263,168 @@ STEP = """
 }
 """
 
+
+# CDPSession 只有 on/once/send，没有 off——回调挂上去摘不下来。所以全进程只挂一次，
+# 靠这个「谁在收」的开关把碎片路由给当前这一轮快照；上一轮漏投的迟到碎片因此不会串账。
+_SNK = {"parts": [], "done": False, "armed": False, "session": None, "count": -1}
+
+
+def _snk_chunk(payload):        # 回调只收一个参数：事件 payload 本体
+    if _SNK["armed"]:
+        _SNK["parts"].append(payload.get("chunk", ""))
+
+
+def _snk_progress(payload):
+    if _SNK["armed"] and payload.get("finished"):
+        _SNK["done"] = True
+
+
+def take_heap_snapshot(session, page, out_path: Path) -> dict:
+    """CDP 堆快照落盘。快照是**一整个 JSON 句子**流式切成等长碎片发回来的，
+    跨回调拼串即可；攒完再落盘，中途不落（碎片对齐这些事后人质低）。
+
+    口径先说死：**这是 JS 堆的账**。它能点名 ImageBitmap / canvas / DOM 节点 /
+    记录行这些「JS 侧攥着的东西」各占多少；也能用一个反证收口——若快照总量远小于
+    进程多留的那 ~790MB，就说明大头不在 JS 堆（媒体缓存、分配器分区那一类）。
+    """
+    if _SNK["session"] is not session:
+        session.send("HeapProfiler.enable")
+        session.on("HeapProfiler.addHeapSnapshotChunk", _snk_chunk)
+        session.on("HeapProfiler.reportHeapSnapshotProgress", _snk_progress)
+        _SNK["session"] = session
+    _SNK.update(parts=[], done=False, count=-1, armed=True)
+    try:
+        session.send("HeapProfiler.takeHeapSnapshot",
+                     {"reportProgress": True, "treatGlobalObjectsAsRoots": True})
+        # send 收口不等于碎片落齐：进度事件未必发 finished，用「连续两轮无新碎片」兜底
+        deadline = time.monotonic() + 180
+        stable = 0
+        while time.monotonic() < deadline and not _SNK["done"]:
+            page.wait_for_timeout(1000)
+            count = len(_SNK["parts"])
+            stable = stable + 1 if count == _SNK["count"] else 0
+            _SNK["count"] = count
+            if stable >= 2:
+                break
+    finally:
+        _SNK["armed"] = False
+    if not _SNK["parts"]:
+        return {"path": str(out_path), "error": "一片碎片都没收到"}
+    text = "".join(_SNK["parts"])
+    out_path.write_text(text, encoding="utf-8")
+    return {"path": str(out_path), "bytes": len(text.encode("utf-8"))}
+
+
+MB = 1048576
+
+
+def _accumulate(flat, fields, type_names, by_type, by_ref) -> int:
+    """按 node_fields 的步长走一遍节点表，累计 self_size。
+
+    名字先按**下标**记着：这份快照里 `nodes` 段排在 `strings` 段前面，
+    当场查表只会全查成空串，所以留到最后统一翻译。
+    """
+    stride = len(fields)
+    si = fields.index("self_size")
+    ti = fields.index("type") if "type" in fields else 0
+    ni = fields.index("name") if "name" in fields else 1
+    count = 0
+    for base in range(0, len(flat) - stride + 1, stride):
+        try:
+            size = int(flat[base + si])
+        except (ValueError, TypeError):
+            continue
+        t = flat[base + ti]
+        if isinstance(t, int) and 0 <= t < len(type_names):
+            t = type_names[t]
+        t = str(t)
+        count += 1
+        by_type[t] = by_type.get(t, 0) + size
+        key = (t, flat[base + ni])
+        by_ref[key] = by_ref.get(key, 0) + size
+    return count
+
+
+def parse_heap_snapshot(path: Path, top: int = 14) -> dict:
+    """读回快照，聚合 self_size：按节点类型、按「类型/名字」各排一张榜。
+
+    CDP 这条路发回来的是**一整个 JSON 句子**：`{snapshot:{meta,node_count}, nodes:[…],
+    edges:[…], strings:[…]}`（节点表是扁平数组，步长 = node_fields 的长度）。
+    老/流式那种「meta 行 + 裸数组」的形态也留着兜底，按句子切开逐段喂。
+    """
+    by_type: dict = {}
+    by_ref: dict = {}
+    strings: list = []
+    declared = 0
+
+    def meta_of(obj):
+        fields = obj.get("node_fields") or []
+        if not fields:
+            fields = (obj.get("meta") or {}).get("node_fields") or []
+        types = (obj.get("node_types") or (obj.get("meta") or {}).get("node_types") or [[]])[0]
+        return fields, types
+
+    text = path.read_text(encoding="utf-8", errors="replace")
+    try:
+        whole = json.loads(text)
+    except ValueError:
+        whole = None
+    if isinstance(whole, dict) and isinstance(whole.get("nodes"), list):
+        fields, type_names = meta_of(whole.get("snapshot") or whole)
+        strings = whole.get("strings") or []
+        declared = (whole.get("snapshot") or {}).get("node_count") or 0
+        if "self_size" not in fields:
+            return {"error": "node_fields 里没有 self_size"}
+        node_count = _accumulate(whole["nodes"], fields, type_names, by_type, by_ref)
+    else:
+        fields, type_names = [], []
+        node_count = 0
+        dec = json.JSONDecoder()
+        i, n = 0, len(text)
+        while i < n:
+            while i < n and text[i] in " \n\r\t,":
+                i += 1
+            if i >= n:
+                break
+            try:
+                obj, i = dec.raw_decode(text, i)
+            except ValueError:
+                break
+            if isinstance(obj, dict):
+                if obj.get("snapshot") or obj.get("meta"):
+                    fields, type_names = meta_of(obj.get("snapshot") or obj)
+                    declared = (obj.get("snapshot") or {}).get("node_count") or declared
+                if "nodes" in obj:
+                    node_count += _accumulate(obj["nodes"], fields, type_names, by_type, by_ref)
+                if "strings" in obj:
+                    strings = obj["strings"] or strings
+            elif isinstance(obj, list) and obj and fields:
+                if isinstance(obj[0], str):        # strings 段（只在裸数组形态里出现）
+                    strings = obj
+                else:
+                    node_count += _accumulate(obj, fields, type_names, by_type, by_ref)
+
+    if not node_count:
+        return {"error": "快照里没解析出 nodes（文件可能没收全）"}
+
+    def label(t, r):
+        if isinstance(r, int):
+            r = strings[r] if 0 <= r < len(strings) else f"#{r}"
+        return f"{t} / {str(r)[:64]}"
+
+    out = {
+        "nodes": node_count,
+        "totalSelfMb": round(sum(by_type.values()) / MB, 1),
+        "byTypeTop": [[k, round(v / MB, 1)] for k, v in
+                      sorted(by_type.items(), key=lambda kv: -kv[1])[:top]],
+        "byNameTop": [[label(t, r), round(v / MB, 1)]
+                      for (t, r), v in sorted(by_ref.items(), key=lambda kv: -kv[1])[:top]],
+    }
+    if declared and node_count != declared:
+        out["warn"] = f"节点只收到 {node_count}/{declared}，快照没收全，账偏低"
+    return out
+
+
 # 归因用（--drop-pool）：把 thumbQueue 的元素池整宿主摘掉。
 # 认法与 `host()` 的写法一一对应（fixed + aria-hidden + 里面住着 video/img）。
 # 摘之前先给每台解码器断源卸载——只 remove() 宿主，解码管线未必松手。
@@ -283,7 +445,6 @@ POOL_DROP = """
   return { hosts: hosts.length, videos: nVid, imgs: nImg };
 }
 """
-
 
 def metrics(session) -> dict:
     """CDP 的主线程耗时累计值（秒）。只取我们关心的四项。"""
@@ -329,6 +490,33 @@ def phase(session, page, tag: str, start_m: dict, cpu_before: dict, direction: i
     return row
 
 
+def do_heap_pass(session, page, tag: str, out_dir: Path, extras: list) -> None:
+    """GC 一次再取快照、聚合、打榜。GC 先行是为了把"等Major就还的"排除在账外。"""
+    try:
+        session.send("HeapProfiler.enable")
+        session.send("HeapProfiler.collectGarbage")
+        page.wait_for_timeout(500)
+        info = take_heap_snapshot(session, page, out_dir / f"heap-{tag}.heapsnapshot")
+        if info.get("error"):
+            print(f"  快照[{tag}] 没取成：{info['error']}")
+            return
+        agg = parse_heap_snapshot(Path(info["path"]))
+        agg["tag"] = tag
+        agg["file"] = info["path"]
+        extras.append(agg)
+        if agg.get("error"):
+            print(f"  快照[{tag}] 解析失败：{agg['error']}")
+            return
+        print(f"  快照[{tag}] 文件 {round(info['bytes'] / 1048576)}MB "
+              f"节点 {agg['nodes']} self 总量 {agg['totalSelfMb']}MB")
+        for k, v in agg["byTypeTop"][:8]:
+            print(f"    {k:<22} {v}MB")
+        for k, v in agg["byNameTop"][:8]:
+            print(f"    {k:<46} {v}MB")
+    except Exception as exc:  # noqa: BLE001
+        print(f"  快照[{tag}] 翻车：{exc}")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--json", default="", help="把这轮读数写成 JSON，供改后对比")
@@ -339,7 +527,13 @@ def main() -> int:
     ap.add_argument("--drop-pool", action="store_true",
                     help="离场静置后把 thumbQueue 元素池整宿主摘掉，再采一次——"
                          "渲染闲置掉多少 = 池位解码缓冲占多少（实验口径，不是产品路径）")
+    ap.add_argument("--heap-snapshot", action="store_true",
+                    help="在媒体页（回滚后）与离场后各取一份 CDP 堆快照并聚合，"
+                         "点名 JS 侧攥着的东西；先 GC 一次，量的是「不靠 GC 还不掉的」")
     args = ap.parse_args()
+
+    out_dir = Path(args.json).parent if args.json else Path.cwd() / "_shots"
+    out_dir.mkdir(parents=True, exist_ok=True)
 
     desktop = Desktop(dev=args.dev)
     desktop.start()
@@ -403,6 +597,8 @@ def main() -> int:
             # 回滚之后拍：这一屏是"看过的东西又看一遍"，缓存生效就该看见封面而不是类型符
             snapshot(page, Path(args.shot))
             print(f"已拍 {args.shot}")
+        if args.heap_snapshot:
+            do_heap_pass(session, page, "在页", out_dir, extras)
 
         # 预览开合：一次 960px 宽的整帧解码是瞬时涨落，闲置读数抓不住它，
         # 所以单独一段、看峰值增量。点不开就跳过，不算失败。
@@ -460,6 +656,9 @@ def main() -> int:
                   f"(比静置后还 {(r1 - r2) / 1048576:+.1f}MB；归零=占用全在池位，"
                   f"≈0=占用与池位无关)")
         extras.append(leave)
+        if args.heap_snapshot:
+            # 离场后再一份：与「在页」那份的差就是卸载松手的，剩下的是这页真攥着的
+            do_heap_pass(session, page, "离场", out_dir, extras)
 
         rows = [{"tag": "rest", **rest}, down, up] + extras
     finally:
