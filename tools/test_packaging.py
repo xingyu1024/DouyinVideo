@@ -247,7 +247,7 @@ def main() -> int:
           and "workflow_dispatch:" in WORKFLOW)
     check("测试与构建默认只读，写权限只给发布 job",
           "permissions:\n  contents: read" in WORKFLOW
-          and "permissions:\n      actions: read\n      contents: write" in WORKFLOW)
+          and "permissions:\n      actions: write\n      contents: write" in WORKFLOW)
     release_block = WORKFLOW[WORKFLOW.index("  release:"):]
     check("发布 job 只下载产物并上传 Release，不重复安装依赖",
           "download-artifact" in release_block
@@ -276,6 +276,18 @@ def main() -> int:
               "latest.yml",
               "dist/app/build-info.json",
           )))
+    # N79：产物只是同一个 run 里 release job 的中转，长期留存的是 Release 上那五个文件。
+    # 不设 retention-days 就是 90 天，11 个 tag × 309 MB ≈ 3.3 GB，顶穿私有库 500 MB 的
+    # Actions 存储额度：出包成功、上传报 "Artifact storage quota has been hit"、release job
+    # 跟着跳过——从 run 列表看只是一条 failure，很容易误判成"构建坏了"。
+    check("中转产物不留过夜：钉最小保留期，且发布成功后由 release job 自己删",
+          "retention-days: 1" in WORKFLOW
+          and "-X DELETE" in release_block
+          and "/actions/artifacts/" in release_block
+          and release_block.index("-X DELETE") > release_block.index("gh release create"))
+    check("删的是自己上传的那个名字（改名会让删除静默落空、额度照样被占满）",
+          WORKFLOW.count("DouyinVideo-windows-${{ github.run_number }}") >= 3,
+          str(WORKFLOW.count("DouyinVideo-windows-${{ github.run_number }}")))
     check("溯源也挂上 Release 资产（下载页上就能看出包出自哪次提交）",
           "release-assets/build-info.json" in WORKFLOW)
     check("Release 首次创建失败后可重跑覆盖资产",

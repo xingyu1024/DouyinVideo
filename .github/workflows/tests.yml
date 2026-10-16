@@ -119,15 +119,20 @@ jobs:
           # Actions 存储额度，v1.0.13 那次 tag 构建就是这么死的 —— 出包成功、
           # 上传报 "Artifact storage quota has been hit"，release job 跟着跳过。
           # 这份产物只是给同一个 run 里 release job 中转用的（它按 run_number
-          # download-artifact），真正长期留存的是 Release 上那五个文件，所以 7 天足够。
-          retention-days: 7
+          # download-artifact），真正长期留存的是 Release 上那五个文件。release job
+          # 发布完会主动删掉它，这里的 1 天只是那个 job 自己红掉时的兜底，
+          # 也是 retention-days 能填的最小值。
+          retention-days: 1
 
   release:
     needs: windows
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
+    # 比 read 多的那一档只给最后一步删中转产物用（DELETE /actions/artifacts/{id}）。
+    # 不删的话每个 tag 要在私有库 500 MB 的额度里压 309 MB，两个 tag 撞在同一天
+    # 就会重演 v1.0.13 那次「包打出来了、Release 却没有」。
     permissions:
-      actions: read
+      actions: write
       contents: write
     steps:
       - name: 下载构建产物
@@ -163,3 +168,22 @@ jobs:
               @assets
           }
           if ($LASTEXITCODE -ne 0) { throw "GitHub Release 发布失败：$tag" }
+
+      # 产物到这一步已经用完：Release 上那五个文件才是长期留存的那份。只在发布成功时删——
+      # 失败时要留着它，人工重跑 release job 才不必把整个 windows job（约 6 分钟）再来一遍。
+      - name: 删除中转产物
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ARTIFACT_NAME: DouyinVideo-windows-${{ github.run_number }}
+        run: |
+          id=$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/artifacts" \
+            --jq '.artifacts[] | select(.name == env.ARTIFACT_NAME) | .id')
+          if [ -z "$id" ]; then
+            echo "没找到产物 $ARTIFACT_NAME，跳过删除"
+            exit 0
+          fi
+          # 删不掉不该把已经发布成功的 Release 染红：额度那边还有 retention-days: 1 兜底。
+          gh api -X DELETE "repos/$GH_REPO/actions/artifacts/$id" \
+            && echo "已删除中转产物 $ARTIFACT_NAME（id $id）" \
+            || echo "删除中转产物失败（不影响已发布的 Release）：$ARTIFACT_NAME（id $id）"
