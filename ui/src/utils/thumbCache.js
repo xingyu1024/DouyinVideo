@@ -23,6 +23,13 @@ const MAX_BYTES = 40 * 1024 * 1024;
 const MAX_ITEMS = 200;
 /** 位图长边封顶（CSS px × dpr 之后的物理像素）。超过它只是在给肉眼看不见的分辨率付解码成本。 */
 const MAX_EDGE = 480;
+/**
+ * 离场留下几张。按 LRU 末尾（最近用过的那批）留，成本封顶：
+ * 25 × 480×480 RGBA ≈ 23MB，正好盖住首屏那一屏半。
+ * 为什么不全清：清光了二次进入这一页要整墙重解码，首屏会空着等一批解码器；
+ * 为什么要清：模块级 Map 跨页存活，改前离场快照里 103 张位图一张没还。
+ */
+export const KEEP_ON_LEAVE = 25;
 
 /** key → ImageBitmap。Map 的插入顺序就是 LRU 顺序：读一次要先删再塞回去。 */
 const bitmaps = new Map();
@@ -88,4 +95,18 @@ export function putBitmap(key, bitmap) {
   bitmaps.set(key, bitmap);
   bytes += bitmap.width * bitmap.height * 4;
   evict();
+}
+
+/**
+ * 离场收口：从 LRU 最旧的一端往后关掉，只留最近用过的 `keep` 张。
+ *
+ * 必须走 `closeOne`（也就是 `bitmap.close()`），不能 `bitmaps.clear()`：位图数据
+ * 在 JS 堆之外，放下引用只是等 GC 哪天来还 —— 这一页离场工作集里那几百 MB
+ * 就是这么攒下的（见本文件开头）。淘汰路径已经在管字节了，这一条管的是
+ * "整页不再需要它"：没人再来 `getBitmap`，LRU 自己永远等不到淘汰。
+ */
+export function purge(keep = 0) {
+  const keys = [...bitmaps.keys()];
+  const drop = Math.max(0, keys.length - Math.max(0, keep));
+  for (let i = 0; i < drop; i += 1) closeOne(keys[i]);
 }

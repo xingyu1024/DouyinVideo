@@ -1261,7 +1261,24 @@ def _check_media(page, switch):
             page.wait_for_timeout(400)
 
     switch(page, "home")
-    page.wait_for_timeout(400)
+    page.wait_for_timeout(1200)
+
+    # 离场收口：这一页的内存几乎都在 JS 堆之外 —— ImageBitmap 的位图、池位
+    # <video> 的解码缓冲，放下引用不等于还给系统，得主动 close() / 断源 / 摘 DOM。
+    # 池位住在 document.body 的那个离屏宿主里，媒体卡片早就没了它还在，所以
+    # 上面那条「墙上一个活的媒体元素都没有」根本看不见它 —— 这一条专钉宿主。
+    leftover = page.evaluate("""
+        () => {
+          const hosts = [...document.querySelectorAll('[aria-hidden]')]
+            .filter((d) => d.style.position === 'fixed');
+          const n = (sel) => hosts.reduce((a, h) => a + h.querySelectorAll(sel).length, 0);
+          return { videos: n('video'), imgs: n('img'), hosts: hosts.length };
+        }
+    """) or {}
+    check("离开媒体库之后解码器池位已拆掉（堆外那截由卸载主动归还）",
+          leftover.get("videos") == 0 and leftover.get("imgs") == 0,
+          f"离场仍剩 <video> {leftover.get('videos')} / <img> {leftover.get('imgs')}"
+          f"（宿主 {leftover.get('hosts')} 个）")
 
 
 def _check_settings_and_tasks(page, home_input, row_count, switch):

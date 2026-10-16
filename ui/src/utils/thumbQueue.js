@@ -62,8 +62,42 @@ class ElementPool {
   }
 
   release(el) {
+    // 宿主被摘掉过（离场收口、或探针把池整份端走）时，这台元素已经抽不出帧了：
+    // 塞回 idle 等于把一块"画出来全黑"的元素交给下一条任务（见 host() 那段实测）。
+    // 直接丢掉并让 made 退一格，下一条 acquire 会造一块在文档里的新元素。
+    if (!el.isConnected) {
+      this.made = Math.max(0, this.made - 1);
+      this.dropScratch(el);
+      return;
+    }
     this.reset(el);
     this.idle.push(el);
+  }
+
+  /** scratch canvas 的位图也在堆外：宽高归零才当场还，不等 GC。 */
+  dropScratch(el) {
+    const scratch = el.__scratch;
+    if (!scratch) return;
+    scratch.width = 0;
+    scratch.height = 0;
+    el.__scratch = null;
+  }
+
+  /**
+   * 池整份拆掉（媒体库离场时调用）：停解码、断源、摘出文档，`made` 归零。
+   *
+   * 与 `release` 的分工：这里只收 idle 里那些闲着攥内存的；还在手上跑的那些由它
+   * 自己的 `finally` 归还，那时元素已经不在文档里，走的是 `release` 的丢弃分支。
+   */
+  dispose() {
+    const idle = [...this.idle];
+    this.idle = [];
+    this.made = 0;
+    for (const el of idle) {
+      this.reset(el);
+      this.dropScratch(el);
+      el.remove();
+    }
   }
 }
 
@@ -392,6 +426,23 @@ export function cancelAll() {
 /** 换数据集后清掉失败档案，否则老 id 的失败会跟着一路走过去。 */
 export function forgetFailures() {
   failedIds.clear();
+}
+
+/**
+ * 离场收口：队列整份作废 + 两个元素池真的拆掉。
+ *
+ * 为什么要有这一条：池位是常驻的 —— `made` 只增不减，元素挂在一个离屏宿主里
+ * 从不离开文档（那是取帧唯一被验证过的写法），于是这一页卸载之后 6 台解码器
+ * 还留在树上，各自攥着堆外缓冲。拆掉不省首屏：`host()` 在下次 acquire 时会
+ * 自己重建宿主、`create()` 再造元素，代价只是二次进入时多等一次造元素。
+ *
+ * `active`/`boost` 在这里不动：还在跑的那几条会自己 `settle()` 把它们减回去，
+ * 这里清零反而会让并发档算漏。
+ */
+export function disposePools() {
+  cancelAll();
+  videoPool.dispose();
+  imgPool.dispose();
 }
 
 /** 给探针读的四个数：排队、在手、首屏档、已定性失败的条数。 */

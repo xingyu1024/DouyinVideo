@@ -40,6 +40,8 @@
  * 现在格子里是一块 canvas：图由 `thumbQueue` 按并发 4 生成（元素池复用、可取消、
  * 带超时），落成 ImageBitmap 进 `thumbCache`（按字节封顶），回到屏上只剩一次
  * `drawImage`。**格子本身不再攥着活的解码器** —— 全页只有队列手上那 ≤6 个。
+ * 这 ≤6 个加上缓存里的位图在离场时也不再留下：卸载走 `disposePools()` +
+ * `purge(KEEP_ON_LEAVE)`，它们都在堆外，不清等于把这页的内存永久挂在树上。
  *
  * 点击分流留在这里（与主页当年的横带同一条口径）：能预览就交给宿主弹窗，
  * 文件已不在时既不弹空预览也不去开外部程序，只有"类型不认识但文件在"
@@ -50,8 +52,8 @@ import AppIcon from "./AppIcon.vue";
 import AnimatedTooltip from "./inspira/AnimatedTooltip.vue";
 import GlareCard from "./inspira/GlareCard.vue";
 import { canPreview, mediaLabel, previewTag } from "../utils/media";
-import { getBitmap, putBitmap, thumbKey, thumbSize } from "../utils/thumbCache";
-import { cancel, cancelAll, forgetFailures, schedule } from "../utils/thumbQueue";
+import { getBitmap, KEEP_ON_LEAVE, putBitmap, purge, thumbKey, thumbSize } from "../utils/thumbCache";
+import { cancel, cancelAll, disposePools, forgetFailures, schedule } from "../utils/thumbQueue";
 import { fmt, mediaSrc, openPath } from "../api";
 
 /** 屏外最多**再**预挂几格（离可见区最近的那些）。
@@ -363,7 +365,12 @@ onBeforeUnmount(() => {
   clearTimeout(sizeTimer);
   sizeWatch?.disconnect();
   sizeWatch = null;
-  cancelAll();
+  // 离场收口：这页的内存几乎都在堆外 —— 位图与解码器缓冲都不归 GC 管，
+  // 光把引用扔掉等于没还。留 KEEP_ON_LEAVE 张给二次进入的首屏，池位整份拆掉。
+  // 挂在格子上而不是 MediaView 上：Vue 是先跑父的 beforeUnmount 再跑子的，
+  // 放父组件里会早于这里的一次 `cancelAll`，队列还能从残留的队首再捞一条起来。
+  disposePools();
+  purge(KEEP_ON_LEAVE);
   requested = new Set();
 });
 
