@@ -14,6 +14,12 @@
 其中"回滚那一段"是主判据：往下看是新增内容，怎么都免不了要解码；**往回看**才是
 缓存该起作用的地方 —— 改后那一段的请求数与挂载数应该塌到接近 0。
 
+内存口径（后补的，与 CPU 同源）：PowerShell 逐 pid 采整棵 electron 进程树 +
+python 内核的 WorkingSet（闲置）与 PeakWorkingSet（峰值），**不用** `performance.memory`
+—— 媒体页的大头（ImageBitmap、canvas backing store、解码帧）全在 JS 堆之外，
+heapMb 那条读数从没解释过用户报的占用。主判据是「离场多留」：进页前与切回主页后
+各取一次树闲置，差值就是这页走了还不还的部分。
+
 用法：
     python tools/perf_media_probe.py                # 用构建产物 ui/dist
     python tools/perf_media_probe.py --json out.json
@@ -23,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 import time
@@ -73,6 +80,102 @@ def cpu_cores(before: dict, after: dict, wall: float):
         return None
     used = sum(max(0.0, value - before.get(pid, 0.0)) for pid, value in after.items())
     return round(used / wall, 2)
+
+# 内存取的是**进程树的 WorkingSet**（物理内存），不是渲染进程的 JS 堆。
+# 口径必须如此：媒体库的大头在堆外——ImageBitmap、canvas backing store、
+# 视频解码帧都住在 GPU/合成侧，`performance.memory` 一条都看不见
+# （P15 之后探针的 heapMb 读数从未解释过用户报的占用）。
+# PeakWorkingSet 是累计峰值：每个阶段各取一次首尾， transient 的涨落（比如
+# 一次预览解码出的整帧）关掉窗口也照样记在账上——闲置看不出它，峰值看得出。
+MEM_PS = (
+  'Get-Process | Where-Object { $_.ProcessName -in "electron","python" } '
+  '| ForEach-Object { '
+  '"$($_.Id):$($_.WorkingSet64):$($_.PeakWorkingSet64):$($_.Path)" }'
+)
+
+# Win32_Process 用来给 pid 认身份（同名的 electron 进程树里，主进程没有
+# --type=，渲染/GPU/utility 各有一种）。一次 CIM 查询比每个 pid 一次快，
+# 且只在阶段首尾起，不轮询——理由同 CPU_PS。
+ROLE_PS = (
+  'Get-CimInstance Win32_Process '
+  "-Filter \"Name='electron.exe' OR Name='python.exe' OR Name='python3.exe'\" "
+  '| ForEach-Object { "$($_.ProcessId):$($_.CommandLine)" }'
+)
+
+
+def mem_snapshot() -> dict:
+    """pid → {ws, peak, path}；PowerShell 起不来就回空表（读数缺，不算失败）。"""
+    try:
+        out = subprocess.run(["powershell", "-NoProfile", "-Command", MEM_PS],
+                             capture_output=True, text=True, timeout=20).stdout
+    except Exception:  # noqa: BLE001
+        return {}
+    snap = {}
+    for line in out.splitlines():
+        parts = line.strip().split(":", 3)
+        if len(parts) < 3:
+            continue
+        try:
+            snap[int(parts[0])] = {"ws": int(parts[1]), "peak": int(parts[2]),
+                                   "path": parts[3] if len(parts) > 3 else ""}
+        except ValueError:
+            pass
+    return snap
+
+
+def proc_roles() -> dict:
+    """pid → 角色名。认不出来回 'electron?'，宁可不认识也不给错名字。"""
+    try:
+        out = subprocess.run(["powershell", "-NoProfile", "-Command", ROLE_PS],
+                             capture_output=True, text=True, timeout=30).stdout
+    except Exception:  # noqa: BLE001
+        return {}
+    roles = {}
+    for line in out.splitlines():
+        pid, sep, cmd = line.strip().partition(":")
+        if not sep:
+            continue
+        try:
+            key = int(pid)
+        except ValueError:
+            continue
+        roles[key] = role_of(cmd)
+    return roles
+
+
+def role_of(command_line: str) -> str:
+    low = (command_line or "").lower()
+    if "app/server.py" in low or ("python" in low and "server.py" in low):
+        return "内核"
+    m = re.search(r"--type=([a-z-]+)", low)
+    if m:
+        return {"gpu-process": "GPU", "utility": "utility",
+                "renderer": "renderer"}.get(m.group(1), m.group(1))
+    if "--type=" not in low and "electron ." in low:
+        return "Main"
+    if "electron ." in low:
+        return "Main?"
+    return "electron?"
+
+
+def mem_delta(before: dict, after: dict, roles: dict):
+    """(闲置 MB, 峰值增量 MB, 明细串)。峰值增量 = 各进程 max(0, peak_after − ws_before)。
+
+    减 `ws_before` 而不是 `peak_before`：要答的是"这一段把谁的地板抬高了"——
+    阶段开始前那份常驻不该算进这一段头上。
+    """
+    if not after:
+        return None, None, ""
+    idle = round(sum(v["ws"] for v in after.values()) / 1048576, 1)
+    bump = 0
+    detail = []
+    for pid, v in sorted(after.items(), key=lambda kv: -kv[1]["ws"]):
+        b = before.get(pid) or {"ws": 0}
+        d = max(0, v["peak"] - b["ws"])
+        bump += d
+        detail.append(f"{roles.get(pid, 'electron?')}/{pid} "
+                      f"闲置{round(v['ws'] / 1048576)}MB 峰增{round(d / 1048576)}MB")
+    return idle, round(bump / 1048576, 1), "；".join(detail[:4])
 
 # 探针口径：向下滚几行、回滚几行、每步停多久。写成常数是因为改前/改后必须用
 # **同一组数**比，调它其中一次就等于废掉另一一次的读数。
@@ -160,6 +263,27 @@ STEP = """
 }
 """
 
+# 归因用（--drop-pool）：把 thumbQueue 的元素池整宿主摘掉。
+# 认法与 `host()` 的写法一一对应（fixed + aria-hidden + 里面住着 video/img）。
+# 摘之前先给每台解码器断源卸载——只 remove() 宿主，解码管线未必松手。
+# 这不是产品路径，是实验：摘完本轮读数作废，只对「离场多留」那一条做归因。
+POOL_DROP = """
+() => {
+  const hosts = [...document.querySelectorAll('div[aria-hidden="true"]')].filter(
+    (d) => d.style.position === 'fixed' && (d.querySelector('video') || d.querySelector('img')));
+  const nVid = hosts.reduce((n, h) => n + h.querySelectorAll('video').length, 0);
+  const nImg = hosts.reduce((n, h) => n + h.querySelectorAll('img').length, 0);
+  for (const h of hosts) {
+    for (const v of h.querySelectorAll('video')) {
+      try { v.pause(); v.removeAttribute('src'); v.load(); } catch (e) { /* 摘不动就算了 */ }
+    }
+    for (const i of h.querySelectorAll('img')) { i.removeAttribute('src'); }
+    h.remove();
+  }
+  return { hosts: hosts.length, videos: nVid, imgs: nImg };
+}
+"""
+
 
 def metrics(session) -> dict:
     """CDP 的主线程耗时累计值（秒）。只取我们关心的四项。"""
@@ -168,7 +292,8 @@ def metrics(session) -> dict:
     return {k: round(raw.get(k, 0.0) * 1000) for k in keys}  # 换成毫秒，读数好读
 
 
-def phase(session, page, tag: str, start_m: dict, cpu_before: dict, direction: int) -> dict:
+def phase(session, page, tag: str, start_m: dict, cpu_before: dict, direction: int,
+          mem_before: dict | None = None, roles: dict | None = None) -> dict:
     """滚 SCROLL_ROWS 行 → 静置 → 收这一阶段的增量。"""
     geo = None
     t0 = time.monotonic()
@@ -184,6 +309,11 @@ def phase(session, page, tag: str, start_m: dict, cpu_before: dict, direction: i
     row["wall"] = round(wall, 2)
     row["cores"] = cpu_cores(cpu_before, cpu_snapshot(), wall)
     row["geo"] = geo
+    if mem_before is not None:
+        idle, bump, detail = mem_delta(mem_before, mem_snapshot(), roles or {})
+        row["memIdleMb"] = idle
+        row["memBumpMb"] = bump
+        row["memDetail"] = detail
     print(f"  {tag:<10} 请求 {row.get('requests', '?')}"
           f"  读盘 {round((row.get('bytes', 0) or 0) / 1024)}KB"
           f"  过线 {round((row.get('wire', 0) or 0) / 1024)}KB"
@@ -192,7 +322,10 @@ def phase(session, page, tag: str, start_m: dict, cpu_before: dict, direction: i
           f"  CPU {row.get('cores', '?')}核"
           f"  Task {row.get('TaskDuration', '?')}ms"
           f"  Layout {row.get('LayoutDuration', '?')}ms"
-          f"  heap {row.get('heapMb', '?')}MB")
+          f"  heap {row.get('heapMb', '?')}MB"
+          f"  树闲置 {row.get('memIdleMb', '?')}MB 峰增 {row.get('memBumpMb', '?')}MB")
+    if row.get("memDetail"):
+        print(f"  {'':<10} {row['memDetail']}")
     return row
 
 
@@ -201,6 +334,11 @@ def main() -> int:
     ap.add_argument("--json", default="", help="把这轮读数写成 JSON，供改后对比")
     ap.add_argument("--shot", default="", help="跑完拍一张媒体库，肉眼确认画面上的是封面不是类型符")
     ap.add_argument("--dev", action="store_true", help="走 vite 开发模式")
+    ap.add_argument("--leave-wait", type=int, default=2,
+                    help="离场段静置秒数（归因用：300 能把「晚归还」与「永不还」分开）")
+    ap.add_argument("--drop-pool", action="store_true",
+                    help="离场静置后把 thumbQueue 元素池整宿主摘掉，再采一次——"
+                         "渲染闲置掉多少 = 池位解码缓冲占多少（实验口径，不是产品路径）")
     args = ap.parse_args()
 
     desktop = Desktop(dev=args.dev)
@@ -214,10 +352,14 @@ def main() -> int:
     print(f"READY {desktop.api_base}  CDP {desktop.cdp_port}")
 
     playwright = browser = page = session = None
-    rows: list = []
+    extras: list = []
     try:
         playwright, browser, page = attach(desktop.cdp_port, desktop.api_base)
-        # 首屏那批解码发生在"切进媒体库"到"data-ready"之间，所以 CPU 从这儿开始记
+        # 进媒体库**之前**的基线：离场回落就是对着这个数比的。
+        mem_home = mem_snapshot()
+        roles = proc_roles()
+        renderer_pid = next((p for p, r in roles.items() if r == "renderer"), None)
+        # 首屏那批解码发生在"切进媒体库"到"data-ready"之间，所以 CPU 从这儿记
         cpu_enter = cpu_snapshot()
         t_enter = time.monotonic()
         if not switch(page, "media", settle=600):
@@ -239,19 +381,87 @@ def main() -> int:
         rest_wall = time.monotonic() - t_enter
         rest["wall"] = round(rest_wall, 2)
         rest["cores"] = cpu_cores(cpu_enter, cpu_snapshot(), rest_wall)
+        mem_after_enter = mem_snapshot()
+        idle, bump, detail = mem_delta(mem_home, mem_after_enter, roles)
+        rest["memIdleMb"] = idle
+        rest["memBumpMb"] = bump
+        rest["memDetail"] = detail
         print(f"  {'静置':<10} canvas {rest.get('painted', '?')}/{rest.get('canvases', '?')}"
               f"  活媒体 {rest.get('liveMedia', '?')}"
               f"  首屏请求 {rest.get('requests', '?')}"
               f"  CPU {rest.get('cores', '?')}核"
               f"  占位 {rest.get('fallbacks', '?')}")
+        print(f"  {'':<10} 进页对比基线：树闲置 {idle}MB 峰增 {bump}MB")
+        if detail:
+            print(f"  {'':<10} {detail}")
 
-        down = phase(session, page, "下滚", base, cpu_snapshot(), 1)
-        up = phase(session, page, "回滚", metrics(session), cpu_snapshot(), -1)
-        rows = [{"tag": "rest", **rest}, down, up]
+        down = phase(session, page, "下滚", base, cpu_snapshot(), 1,
+                     mem_after_enter, roles)
+        up = phase(session, page, "回滚", metrics(session), cpu_snapshot(), -1,
+                   mem_snapshot(), roles)
         if args.shot:
             # 回滚之后拍：这一屏是"看过的东西又看一遍"，缓存生效就该看见封面而不是类型符
             snapshot(page, Path(args.shot))
             print(f"已拍 {args.shot}")
+
+        # 预览开合：一次 960px 宽的整帧解码是瞬时涨落，闲置读数抓不住它，
+        # 所以单独一段、看峰值增量。点不开就跳过，不算失败。
+        tile = page.locator('[data-page="media"] [data-tile]').first
+        if tile.count():
+            tile.click()
+        opened = False
+        try:
+            page.wait_for_selector('[data-test="preview-modal"]', timeout=4000)
+            opened = True
+        except Exception:  # noqa: BLE001
+            pass
+        if opened:
+            mem_before_preview = mem_snapshot()
+            page.wait_for_timeout(3500)  # 让它 autoplay 几秒，解码管线全速跑一段
+            page.mouse.click(6, 6)        # 点弹层外的角落关闭（mask 点击即关）
+            page.wait_for_timeout(1500)
+            idle2, bump2, detail2 = mem_delta(mem_before_preview, mem_snapshot(), roles)
+            extras.append({"tag": "preview", "memIdleMb": idle2,
+                           "memBumpMb": bump2, "memDetail": detail2})
+            print(f"  {'预览开合':<8} 树闲置 {idle2}MB 峰增 {bump2}MB")
+            if detail2:
+                print(f"  {'':<10} {detail2}")
+
+        # 离场回落：切回主页静置后，整棵树比基线多留了多少。
+        # 多留的就是这页「走了还不还」的部分（LRU 常驻 + 池位 + 抬高的地板）。
+        # --leave-wait 拉长静置段，把「晚归还」与「永不还」分开；
+        # --drop-pool 再把元素池整宿主摘掉，点名解码缓冲那一截。
+        switch(page, "home", settle=600)
+        page.wait_for_timeout(args.leave_wait * 1000)
+        mem_leave = mem_snapshot()
+        tree_home = sum(v["ws"] for v in mem_home.values())
+        tree_leave = sum(v["ws"] for v in mem_leave.values())
+        r0 = (mem_home.get(renderer_pid) or {}).get("ws", 0)
+        r1 = (mem_leave.get(renderer_pid) or {}).get("ws", 0)
+        leave = {"tag": "leave", "leaveWaitSec": args.leave_wait,
+                 "treeIdleBeforeMb": round(tree_home / 1048576, 1),
+                 "treeIdleAfterMb": round(tree_leave / 1048576, 1),
+                 "treeRemainMb": round((tree_leave - tree_home) / 1048576, 1),
+                 "rendererRemainMb": round((r1 - r0) / 1048576, 1),
+                 "rendererIdleMb": round(r1 / 1048576, 1)}
+        print(f"  {'离场':<10} 基线树 {leave['treeIdleBeforeMb']}MB → "
+              f"离场树 {leave['treeIdleAfterMb']}MB（静置 {args.leave_wait}s） "
+              f"多留 {leave['treeRemainMb']}MB  其中渲染进程 {leave['rendererRemainMb']}MB")
+        if args.drop_pool:
+            dropped = page.evaluate(POOL_DROP)
+            page.wait_for_timeout(4000)
+            mem_drop = mem_snapshot()
+            r2 = (mem_drop.get(renderer_pid) or {}).get("ws", 0)
+            leave["dropped"] = dropped
+            leave["treeAfterDropMb"] = round(sum(v["ws"] for v in mem_drop.values()) / 1048576, 1)
+            leave["rendererAfterDropMb"] = round(r2 / 1048576, 1)
+            leave["rendererDropReleaseMb"] = round((r1 - r2) / 1048576, 1)
+            print(f"  {'摘池':<10} 摘掉 {dropped} → 渲染闲置 {leave['rendererAfterDropMb']}MB "
+                  f"(比静置后还 {(r1 - r2) / 1048576:+.1f}MB；归零=占用全在池位，"
+                  f"≈0=占用与池位无关)")
+        extras.append(leave)
+
+        rows = [{"tag": "rest", **rest}, down, up] + extras
     finally:
         if playwright:
             playwright.stop()
@@ -262,6 +472,10 @@ def main() -> int:
           f"Task {down.get('TaskDuration')}ms")
     print(f"  回滚：挂载 +{up.get('added')}→请求 {up.get('requests')}  "
           f"Task {up.get('TaskDuration')}ms   ← 缓存的收益全在这一行")
+    leave_row = next((r for r in rows if r.get("tag") == "leave"), {})
+    print(f"  离场多留：树 {leave_row.get('treeRemainMb', '?')}MB"
+          f"（渲染 {leave_row.get('rendererRemainMb', '?')}MB）  "
+          f"← 内存的主判据：这页「走了还不还」的部分")
     if args.json:
         Path(args.json).write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"已写 {args.json}")
