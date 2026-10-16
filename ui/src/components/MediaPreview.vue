@@ -190,17 +190,24 @@ onBeforeUnmount(() => {
 /* 井身（底色/描边/内投影）交给全局 .mat-well：预览是这块弹层里唯一的"屏幕"，
    浮起卡片内再凹一格，视频的黑边才不会和弹层的灰边糊在一起。 */
 .preview-body {
+  /* 「这块屏幕有多高」只有一个预算。媒体必须装进它减去内距之后的内容框：
+     全局 box-sizing 是 border-box（见 styles/index.css），.mat-well 还带 1px 描边，
+     所以井的 max-height 含内距与边框，而媒体的 max-height 含它自己全部 —— 两处
+     都写同一个 70vh 时，竖屏封面必然比格子高 18px，`overflow: auto` 就每次都出
+     滚动条（用户报的那条就是这个，不是内容真的放不下）。 */
+  --well-h: 70vh;
   display: flex;
   align-items: center;
   justify-content: center;
   min-height: 200px;
-  max-height: 70vh;
+  max-height: var(--well-h);
   overflow: auto;
   padding: var(--sp-sm);
 }
 .preview-media {
   max-width: 100%;
-  max-height: 70vh;
+  /* 18px = 内距 8×2 + 描边 1×2，正是井的内容框比它的 max-height 少掉的那一截 */
+  max-height: calc(var(--well-h) - var(--sp-sm) * 2 - 2px);
   border-radius: var(--r-md);
   background: var(--media-bg);
 }

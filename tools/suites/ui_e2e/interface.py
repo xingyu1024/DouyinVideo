@@ -1272,13 +1272,24 @@ def _check_media(page, switch):
           const hosts = [...document.querySelectorAll('[aria-hidden]')]
             .filter((d) => d.style.position === 'fixed');
           const n = (sel) => hosts.reduce((a, h) => a + h.querySelectorAll(sel).length, 0);
-          return { videos: n('video'), imgs: n('img'), hosts: hosts.length };
+          // 剩了要能说出是谁造的：src 指向哪条记录、readyState 走到哪一步、
+          // 这一页还在不在（在=没拆，不在=拆完之后被谁复活了）。
+          const vids = [...document.querySelectorAll('video')].map((v) => ({
+            src: decodeURIComponent(v.currentSrc || v.src || '').split('/').slice(-1)[0],
+            inHost: !!v.closest('[aria-hidden]'),
+            readyState: v.readyState,
+          }));
+          return {
+            videos: n('video'), imgs: n('img'), hosts: hosts.length, vids,
+            page: document.querySelector('[data-page]')?.dataset.page || '?',
+          };
         }
     """) or {}
     check("离开媒体库之后解码器池位已拆掉（堆外那截由卸载主动归还）",
           leftover.get("videos") == 0 and leftover.get("imgs") == 0,
           f"离场仍剩 <video> {leftover.get('videos')} / <img> {leftover.get('imgs')}"
-          f"（宿主 {leftover.get('hosts')} 个）")
+          f"（宿主 {leftover.get('hosts')} 个｜当前页 {leftover.get('page')}｜"
+          f"{leftover.get('vids')}）")
 
 
 def _check_settings_and_tasks(page, home_input, row_count, switch):

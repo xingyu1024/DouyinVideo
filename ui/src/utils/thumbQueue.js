@@ -6,7 +6,7 @@
  * 所有权随之转移给调用方（要么 `putBitmap` 进缓存，要么 `close()`）。
  *
  * 四件事各自封一个数，缺一个都会漏（V2 方案第五条的核心判断）：
- *   ① 队列限**任务数**（并发 4，首屏短时 6）；
+ *   ① 队列限**任务数**（并发与首屏短时都封 3，见 `CONCURRENCY` 那段为什么是 3）；
  *   ② 元素池限**同时活着的解码器数**（池 = 并发，用完归还，不再"每格现造现毁"）；
  *   ③ 取消令牌限**已经没价值的任务还能占多久**（三个检查点）；
  *   ④ 超时限**一条不回来的任务占死一个池位**——这条文档没写，但必须有：
@@ -26,10 +26,25 @@
  * （见 `app/api/handler.py` 的 `/api/media` 缓存头）。
  */
 
-/** 正常并发。再高就是拿解码器数量换首屏速度，收益递减、抖动线性涨。 */
-const CONCURRENCY = 4;
-/** 首屏短时并发：只有还有"首屏任务"在队里或手上时才用这个数。 */
-const BOOST_CONCURRENCY = 6;
+/**
+ * 并发上限 3 —— 这一条是按「削峰值」定的，不是按首屏速度定的。
+ *
+ * 归因跑数（attr_e~g）把地板定在 ~313MB，并说明它跟着**解码这一活动的高水位**走
+ * （逐阶段提交：进页 225 → 下滚 342 → 回滚 440 → 预览 447 → 离场 313）。JS 侧
+ * 主动 close() 还不掉它，能动的只有"同时在解几路"。再往上就是拿解码器数量换首屏
+ * 速度，收益递减、抖动线性涨。
+ *
+ * 与池容量的耦合（改这里必须记住）：两个池的容量取的是并发上限的较大值，而首屏之后
+ * `boost` 归零、跑的是本条这个数。只把 `BOOST_CONCURRENCY` 调小碰不到下滚/回滚那两拍
+ * 的峰值，还会把池降到比常规并发还小 —— 抢不到池位的任务会走 `requeue()` 的 250ms
+ * 延迟再泵，墙反而更慢。
+ */
+const CONCURRENCY = 3;
+/** 首屏短时并发：本轮与 `CONCURRENCY` 取同一个数，这一档因此是惰性的（留着是为了把
+ *  「首屏要不要单独拔高」这件事留给实测回答，而不是顺手删掉一条被验证过的机制）。 */
+const BOOST_CONCURRENCY = 3;
+/** 池容量必须罩住并发上限，否则抢不到池位的那条要去等 `requeue()` 的 250ms。 */
+const POOL_SIZE = Math.max(CONCURRENCY, BOOST_CONCURRENCY);
 const T_METADATA = 6000;
 /** 单条任务的总闸。分段超时都在它之内，这条兜的是"某个环节压根不回调"。 */
 const T_TASK = 12000;
@@ -41,6 +56,18 @@ const pending = new Map();
 let active = 0;
 /** 还在等结果的首屏任务数 —— 它决定并发档，归零就退回 CONCURRENCY。 */
 let boost = 0;
+/**
+ * 池已拆掉（媒体库离场收口）—— 这条闸只管「还要不要造新的池位元素」。
+ *
+ * 为什么必须有：`disposePools()` 收的是 idle 里那些闲着攥内存的，正在解的那几条由自己的
+ * `finally` 归还。但「还在跑、却还没走到 acquire」的也算还在手上：它继续往下跑，
+ * 看见 `made` 刚被归零，就再造一台，顺带让 `host()` 把宿主重新挂回 body ——
+ * 离场那一笔又活了（2026-10-16 e2e 实测：离场仍剩 `<video>` 恰好 3 台 = 池容量）。
+ * 并发 4·池 6 时这扇门撞不上：池比并发大，一条任务一开工就拿到元素，
+ * 「在跑但没池位」这个状态压根不存在（`requeue` 那句「只可能在任务全部超时不回来时
+ * 发生」说的就是它）。把两个数钉成 3 之后池与并发相等，它才第一次露出来。
+ */
+let poolsDisposed = true;
 /** 永久失败的作品 id：第二次失败之后不再自动入队（坏文件不许反复占队列）。 */
 const failedIds = new Set();
 
@@ -55,6 +82,9 @@ class ElementPool {
 
   /** 池子空着且不满员时才造新的；满了返回 null，由调用方把任务塞回队列。 */
   acquire() {
+    // 离场之后（见 `poolsDisposed`）一律不给：返回 null 走的正是"抢不到池位"那条
+    // —— 任务 BUSY、由 `requeue` 作废掉，不会再造一台把宿主挂回 body。
+    if (poolsDisposed) return null;
     if (this.idle.length) return this.idle.pop();
     if (this.made >= this.size) return null;
     this.made += 1;
@@ -84,10 +114,16 @@ class ElementPool {
   }
 
   /**
-   * 池整份拆掉（媒体库离场时调用）：停解码、断源、摘出文档，`made` 归零。
+   * 池整份拆掉（媒体库离场时调用）：停解码、断源、**连宿主一起**摘出文档，`made` 归零。
    *
-   * 与 `release` 的分工：这里只收 idle 里那些闲着攥内存的；还在手上跑的那些由它
-   * 自己的 `finally` 归还，那时元素已经不在文档里，走的是 `release` 的丢弃分支。
+   * 为什么要把宿主一起摘：只清 `idle` 是不够的——离场那一刻还在跑的那几条（沙箱与坏
+   * 文件要等 6s 元数据超时才松手）会在拆池**之后**才 `release`。元素还连着文档，
+   * `release` 的丢弃分支就不认，于是原样回到 idle：池位一台没少。
+   * 摘掉宿主之后它们归还时 `isConnected` 为假，走的才是那条丢弃；`host()` 下次
+   * `acquire` 自己重建（二次进入只多等一次造元素）。2026-10-16 实测：不摘宿主时
+   * 离场仍剩 `<video>` 3 台、`readyState` 全 0（正是那三条没解出帧的）。
+   *
+   * **还没走到 acquire 的**不归这儿管 —— 那部分靠 `poolsDisposed` 那道闸（见它的注释）。
    */
   dispose() {
     const idle = [...this.idle];
@@ -97,6 +133,10 @@ class ElementPool {
       this.reset(el);
       this.dropScratch(el);
       el.remove();
+    }
+    if (poolHost) {
+      poolHost.remove();
+      poolHost = null;
     }
   }
 }
@@ -124,7 +164,7 @@ function host() {
 }
 
 /** 归还时把 src 摘掉并 `load()`：否则那台解码器还攥着上一部片子。 */
-const videoPool = new ElementPool(BOOST_CONCURRENCY,
+const videoPool = new ElementPool(POOL_SIZE,
   () => {
     const v = document.createElement("video");
     v.muted = true;
@@ -139,7 +179,7 @@ const videoPool = new ElementPool(BOOST_CONCURRENCY,
     v.load();
   });
 
-const imgPool = new ElementPool(BOOST_CONCURRENCY,
+const imgPool = new ElementPool(POOL_SIZE,
   () => {
     const img = new Image();
     host().appendChild(img);
@@ -184,7 +224,7 @@ function coverCrop(sw, sh, tw, th) {
  * 缩放交给合成路径去做，再从这块小 canvas 拷一张 1:1 的位图 —— 拷贝不缩放，
  * 才是这条路上唯一必须发生在主线程上的活。
  *
- * 每个池位配一块自己的 scratch：并发 4~6 条任务同时在跑，共用一块会互相覆盖。
+ * 每个池位配一块自己的 scratch：几条任务同时在跑，共用一块会互相覆盖。
  */
 async function blit(source, sw, sh, w, h) {
   const scratch = source.__scratch || (source.__scratch = document.createElement("canvas"));
@@ -340,6 +380,15 @@ function settle(task) {
 function requeue(task) {
   active -= 1;
   task.running = false;
+  if (poolsDisposed) {
+    // 池已经拆掉，再等也不会有元素回来：当场作废。留它在队列里等二次进入，
+    // 等于把上一轮的旧地址解给下一面墙（`pending` 里那条也得摘，不然同 key 的
+    // 新任务会被 `schedule` 认成"已在队里"而不再排一次）。
+    if (pending.get(task.key) === task) pending.delete(task.key);
+    if (task.first) boost -= 1;
+    task.onDone(null);
+    return;
+  }
   insertSorted(task);
   setTimeout(pump, 250);
 }
@@ -378,6 +427,9 @@ export function schedule(task) {
     task.onDone(null);
     return;
   }
+  // 二次进入媒体库：上一次离场把池拆了，这里重新开工就得把闸放回来
+  // （`host()` 会重建宿主、`create()` 再造元素，代价只是多等一次造元素）。
+  poolsDisposed = false;
   const existing = pending.get(task.key);
   if (existing) {
     if (!existing.running && task.priority < existing.priority) {
@@ -432,7 +484,7 @@ export function forgetFailures() {
  * 离场收口：队列整份作废 + 两个元素池真的拆掉。
  *
  * 为什么要有这一条：池位是常驻的 —— `made` 只增不减，元素挂在一个离屏宿主里
- * 从不离开文档（那是取帧唯一被验证过的写法），于是这一页卸载之后 6 台解码器
+ * 从不离开文档（那是取帧唯一被验证过的写法），于是这一页卸载之后满池解码器
  * 还留在树上，各自攥着堆外缓冲。拆掉不省首屏：`host()` 在下次 acquire 时会
  * 自己重建宿主、`create()` 再造元素，代价只是二次进入时多等一次造元素。
  *
@@ -441,6 +493,7 @@ export function forgetFailures() {
  */
 export function disposePools() {
   cancelAll();
+  poolsDisposed = true;
   videoPool.dispose();
   imgPool.dispose();
 }

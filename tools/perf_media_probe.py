@@ -496,6 +496,36 @@ POOL_COUNT = """
 }
 """
 
+# 预览弹窗的「放得下吗」：用户报的是弹窗里有滚动条，而这条只能在**真片**上验。
+# e2e 的沙箱库里那些 .mp4 是占位文件，解码必失败 → 走的是说明文字那一支，`<video>`
+# 根本没挂上，量出来的 `scrolls=false` 是假绿。所以钉在本探针里（跑默认数据根，
+# 装的是真下载回来的竖屏片），跟着「预览开合」那一拍一起采。
+PREVIEW_FIT = """
+() => {
+  const well = document.querySelector('.preview-body');
+  const media = well && well.querySelector('.preview-media');
+  if (!well) return null;
+  return {
+    // 溢出 1px 就算：竖向滚动条正是「媒体比井的内容框高一点点」的可见形式
+    scrolls: well.scrollHeight > well.clientHeight + 1,
+    scrollH: well.scrollHeight,
+    clientH: well.clientHeight,
+    // 井里渲染的到底是哪一支。J 轮就是这么露馅的：scrollH 与 clientH 都是 198
+    // （井的 min-height 200 减两道 1px 描边）、media 是 None —— 那一次点到的格子
+    // 解码失败、走的是说明文字那一支，「无滚动条」量的根本不是画面。
+    kind: media ? media.tagName.toLowerCase() : (well.querySelector('.preview-empty') ? 'empty' : 'none'),
+    wellMaxH: getComputedStyle(well).maxHeight,
+    mediaH: media ? Math.round(media.getBoundingClientRect().height) : null,
+    mediaW: media ? Math.round(media.getBoundingClientRect().width) : null,
+    // 画面自身的尺寸（videoWidth / naturalWidth）。没有它，`kind:'video'` 也可能是
+    // 一块还没解出首帧的黑框（CSS 给到 300×150 的默认宽高），那条「无滚动条」不算数。
+    natW: media ? (media.videoWidth || media.naturalWidth || 0) : 0,
+    natH: media ? (media.videoHeight || media.naturalHeight || 0) : 0,
+    dpr: window.devicePixelRatio,
+  };
+}
+"""
+
 # 归因用（--drop-pool）：把 thumbQueue 的元素池整宿主摘掉。
 # 认法与 `host()` 的写法一一对应（fixed + aria-hidden + 里面住着 video/img）。
 # 摘之前先给每台解码器断源卸载——只 remove() 宿主，解码管线未必松手。
@@ -587,6 +617,67 @@ def phase(session, page, tag: str, start_m: dict, cpu_before: dict, direction: i
     return row
 
 
+def fit_report(fit) -> str:
+    """把 `PREVIEW_FIT` 的读数拼成一行。井里不是解出来的画面就当场说「这条不作数」——
+    J 轮那次「无滚动条」的假绿就是因为没把这句话打在读数上。"""
+    if not fit:
+        return "弹窗内容：没量到（预览没开起来，或这一页上没有井）"
+    ok = fit.get("kind") in ("video", "img") and fit.get("natW")
+    caveat = "" if ok else "  ← 井里不是解出来的画面，这条不作数"
+    return (f"弹窗内容：{'出滚动条' if fit.get('scrolls') else '无滚动条'}"
+            f"（井里是「{fit.get('kind')}」，scrollH {fit.get('scrollH')} / "
+            f"clientH {fit.get('clientH')}，井上限 {fit.get('wellMaxH')}，"
+            f"画面 {fit.get('natW')}×{fit.get('natH')} 摆成 "
+            f"{fit.get('mediaW')}×{fit.get('mediaH')}，dpr {fit.get('dpr')}）{caveat}")
+
+
+def preview_fit_pass(page, max_tiles: int = 12) -> dict:
+    """在**解得出画面的真片**上逐个开预览，直到量到一次为止（--preview-fit）。
+
+    为什么单独一段：这一条要反复开合弹窗试格子（HEVC 解不了的那批只画说明文字，
+    量不到画面），夹在内存判据之间会把「离场多留」那笔读脏。放在所有判据采完之后，
+    折腾的只是这一段自己。
+    """
+    if not switch(page, "media", settle=600):
+        return {"tried": 0, "fit": None, "why": "媒体库没切进去"}
+    try:
+        page.wait_for_selector('[data-page="media"][data-ready="true"]', timeout=15000)
+        page.wait_for_timeout(SETTLE_MS // 2)
+    except Exception:  # noqa: BLE001
+        return {"tried": 0, "fit": None, "why": "媒体库没就绪"}
+    video_tiles = page.locator(
+        '[data-page="media"] [data-tile][data-media="video"][data-file-exists="true"]')
+    # 视频全都解不出来时退到别的格子：滚动条那一条是几何问题，`<img>` 与 `<video>`
+    # 走的是同一个 `.preview-media` 封顶、量的是同一笔高度预算。
+    # 这里不按类型枚举挑（那等于在探针里抄第二份白名单）：先点「不是视频」的格子，
+    # 再看井里真挂上了哪个标签 —— 认类型的事归 utils/media.js 单源。
+    other_tiles = page.locator(
+        '[data-page="media"] [data-tile][data-file-exists="true"]:not([data-media="video"])')
+    tried = 0
+    fallback = None
+    for accept, tiles in (("video", video_tiles), ("img", other_tiles)):
+        for i in range(min(tiles.count(), max_tiles)):
+            tried += 1
+            try:
+                tiles.nth(i).click(timeout=3000)
+                page.wait_for_selector('[data-test="preview-modal"]', timeout=4000)
+                # 给解码留时间：首帧没出来时井里只是一块没内容的黑框，量不到画面
+                page.wait_for_timeout(2500)
+                fit = page.evaluate(PREVIEW_FIT)
+                # 关掉再试下一个（弹窗开着点不到别的格子）
+                page.mouse.click(6, 6)
+                page.wait_for_timeout(800)
+            except Exception:  # noqa: BLE001
+                continue
+            if not (fit and fit.get("natW") and fit.get("kind") == accept):
+                continue
+            if accept == "video":
+                return {"tried": tried, "fit": fit, "why": ""}
+            fallback = fallback or fit
+    return {"tried": tried, "fit": fallback,
+            "why": "" if fallback else f"{tried} 个格子开出来全是解不出画面的那一支"}
+
+
 def do_heap_pass(session, page, tag: str, out_dir: Path, extras: list) -> None:
     """GC 一次再取快照、聚合、打榜。GC 先行是为了把"等Major就还的"排除在账外。"""
     try:
@@ -620,7 +711,9 @@ def main() -> int:
     ap.add_argument("--shot", default="", help="跑完拍一张媒体库，肉眼确认画面上的是封面不是类型符")
     ap.add_argument("--dev", action="store_true", help="走 vite 开发模式")
     ap.add_argument("--leave-wait", type=int, default=2,
-                    help="离场段静置秒数（归因用：300 能把「晚归还」与「永不还」分开）")
+                    help="离场段静置秒数。**口径**：判内存用的七轮全是 120（2026-10-16 实测："
+                         "同一条改动、同一份 dist，2s 读到渲染提交 369.5/383.0MB，"
+                         "120s 读到 277.2~287.4MB —— 松手要等，别跨口径比）")
     ap.add_argument("--drop-pool", action="store_true",
                     help="离场静置后把 thumbQueue 元素池整宿主摘掉，再采一次——"
                          "渲染闲置掉多少 = 池位解码缓冲占多少（实验口径，不是产品路径）")
@@ -635,6 +728,10 @@ def main() -> int:
                          "再采一次——渲染闲置掉多少 = 那笔占用里有多少是「没人用了但没还」的")
     ap.add_argument("--squeeze-mb", type=int, default=512,
                     help="挤压每一轮吃多大（默认 512MB × 3 轮）")
+    ap.add_argument("--preview-fit", action="store_true",
+                    help="判据全采完之后，单独在解得出画面的真片上开预览量「放不放得下」"
+                         "（滚动条那一条只能这样验：e2e 的沙箱 .mp4 是占位文件，"
+                         "解不出画面，井里走的是说明文字那一支，断言必假绿）")
     args = ap.parse_args()
 
     out_dir = Path(args.json).parent if args.json else Path.cwd() / "_shots"
@@ -707,7 +804,13 @@ def main() -> int:
 
         # 预览开合：一次 960px 宽的整帧解码是瞬时涨落，闲置读数抓不住它，
         # 所以单独一段、看峰值增量。点不开就跳过，不算失败。
-        tile = page.locator('[data-page="media"] [data-tile]').first
+        # 必须点**真视频的格子**：图片/图集那一支不解码，这一拍量的是空气；
+        # 解码失败那一支（HEVC 或坏文件）只画说明文字，井里没有媒体 —— 「无滚动条」
+        # 那条读数会因此假绿（J 轮实测：scrollH 与 clientH 都是井的 min-height 198）。
+        video_tile = page.locator(
+            '[data-page="media"] [data-tile][data-media="video"][data-file-exists="true"]')
+        tile = video_tile.first if video_tile.count() else page.locator(
+            '[data-page="media"] [data-tile]').first
         if tile.count():
             tile.click()
         opened = False
@@ -719,14 +822,16 @@ def main() -> int:
         if opened:
             mem_before_preview = mem_snapshot()
             page.wait_for_timeout(3500)  # 让它 autoplay 几秒，解码管线全速跑一段
+            fit = page.evaluate(PREVIEW_FIT)   # 关掉之前量：弹窗一关内容就没了
             page.mouse.click(6, 6)        # 点弹层外的角落关闭（mask 点击即关）
             page.wait_for_timeout(1500)
             idle2, bump2, detail2 = mem_delta(mem_before_preview, mem_snapshot(), roles)
             extras.append({"tag": "preview", "memIdleMb": idle2,
-                           "memBumpMb": bump2, "memDetail": detail2})
+                           "memBumpMb": bump2, "memDetail": detail2, "fit": fit})
             print(f"  {'预览开合':<8} 树闲置 {idle2}MB 峰增 {bump2}MB")
             if detail2:
                 print(f"  {'':<10} {detail2}")
+            print(f"  {'':<10} {fit_report(fit)}")
 
         # 离场回落：切回主页静置后，整棵树比基线多留了多少。
         # 多留的就是这页「走了还不还」的部分（LRU 常驻 + 池位 + 抬高的地板）。
@@ -820,6 +925,14 @@ def main() -> int:
         if args.heap_snapshot:
             # 离场后再一份：与「在页」那份的差就是卸载松手的，剩下的是这页真攥着的
             do_heap_pass(session, page, "离场", out_dir, extras)
+        if args.preview_fit:
+            # 排在所有内存判据之后：这一段要反复开合弹窗试格子，找解得出画面的那一条，
+            # 夹在中间会把「离场多留」那笔读脏。
+            pf = preview_fit_pass(page)
+            extras.append({"tag": "preview_fit", **pf})
+            print(f"  {'弹窗实测':<8} 试到第 {pf['tried']} 个格子"
+                  f"{'' if pf.get('fit') else '（' + pf['why'] + '）'}")
+            print(f"  {'':<10} {fit_report(pf.get('fit'))}")
 
         rows = [{"tag": "rest", **rest}, down, up] + extras
     finally:

@@ -32,6 +32,8 @@ from typing import Any, Dict, List
 ROOT = Path(__file__).resolve().parent.parent
 UI_SRC = ROOT / "ui" / "src"
 MEDIA_MODULE = UI_SRC / "utils" / "media.js"
+# 弹窗自己的样式也归本套件管：它决定的正是「这条记录能不能在弹窗里显示出来」。
+PREVIEW_COMPONENT = UI_SRC / "components" / "MediaPreview.vue"
 # 会拿共用模块做「能不能预览 / 显示成什么类型」判断的地方，一个都不能漏。
 # 2026-10-07（P8）换过一轮：主页原先画一条封面横带、自己是第一处调用点；横带搬进
 # 「媒体库」页之后主页**一帧画面都不画**，判断权交给共用的渲染器 components/MediaGrid.vue
@@ -207,6 +209,17 @@ def guard_single_source() -> None:
                      strip_comments(path.read_text(encoding="utf-8")))
     ]
     check("界面不再宣称「图集是一个文件夹/目录」", not stale, f"仍有旧说法：{stale}")
+
+    # 弹窗那格的高度预算只能有一处：井的 max-height 含内距（全局 box-sizing 是
+    # border-box），媒体的 max-height 含它自己全部 —— 两处写同一个裸值时，竖屏片必然
+    # 比井的内容框高出一截，`overflow: auto` 每次都给一条滚动条（2026-10-16 用户报的
+    # 「预览窗口为什么有滚动条」就是这么来的）。守卫钉的是这个形状，不是那 18px 的数。
+    style = strip_comments(PREVIEW_COMPONENT.read_text(encoding="utf-8"))
+    vh = len(re.findall(r"\d+vh", style))
+    media_cap = re.search(r"\.preview-media\s*\{[^}]*max-height:\s*([^;]+);", style)
+    check("预览井的高度预算只写一处，媒体按内容框封顶（不再各抄一个 70vh 出滚动条）",
+          vh == 1 and media_cap is not None and "calc(" in media_cap.group(1),
+          f"vh 字面量 {vh} 处（应为 1），媒体上限「{media_cap.group(1) if media_cap else '没找到'}」")
 
 
 if __name__ == "__main__":
