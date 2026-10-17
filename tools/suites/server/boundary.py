@@ -124,6 +124,32 @@ def _raw_roundtrip(app, *chunks: bytes) -> bytes:
     return bytes(received)
 
 
+def _settle_slots(server, cap: int, times: int = 40) -> int:
+    """抢空名额之前先等一步：等在途连接的收尾线程把名额还回来再抢。
+
+    服务端线程是在客户端读完响应**之后**才走 `finish_request` 还名额的
+    （`app/api/server.py` 的 `finish_request` finally），两边相差几毫秒。
+    不等这一下就抢空，紧挨着的下一个场景只会抓到 63/64，探测路上名额又被
+    回收回去，12 发请求就都收到 200 而不是 503 —— 别把"还没还"读成"漏了"。
+
+    返回时名额处于**已抢占**状态（抢到几格由调用方还几格），与原先闭包
+    `settle()` 的契约一致。
+    """
+    for _ in range(times):
+        taken = 0
+        while server._slots.acquire(blocking=False):
+            taken += 1
+        if taken >= cap:
+            return taken
+        for _ in range(taken):
+            server._slots.release()
+        time.sleep(0.1)
+    taken = 0
+    while server._slots.acquire(blocking=False):
+        taken += 1
+    return taken
+
+
 def scenario_slot_ceiling(client: Client, app, server) -> None:
     """同时在途的请求上限：抢不到名额就地 503，而且名额一格都不许漏。
 
@@ -134,27 +160,11 @@ def scenario_slot_ceiling(client: Client, app, server) -> None:
     section("【并发上限】名额抢光回 503")
     cap = server_module.MAX_INFLIGHT
 
-    def grab() -> int:
-        taken = 0
-        while server._slots.acquire(blocking=False):
-            taken += 1
-        return taken
-
     def back(count: int) -> None:
         for _ in range(count):
             server._slots.release()
 
-    def settle(times: int = 40) -> int:
-        """等到上一条连接的收尾线程把名额还回来，别把"还没还"读成"漏了"。"""
-        for _ in range(times):
-            taken = grab()
-            if taken >= cap:
-                return taken
-            back(taken)
-            time.sleep(0.1)
-        return grab()
-
-    held = settle()
+    held = _settle_slots(server, cap)
     check("名额总数就是 MAX_INFLIGHT", held == cap, f"抢到 {held}/{cap}")
     try:
         status, data = client.request("GET", "/api/health")
@@ -165,7 +175,7 @@ def scenario_slot_ceiling(client: Client, app, server) -> None:
 
     for _ in range(40):
         client.request("GET", "/api/health")
-    settled = settle()
+    settled = _settle_slots(server, cap)
     # 漏一格就永久少一格。`finish_request` 的 finally 没接住的话，漏够 64 次
     # 等于这个服务自己把自己关死，现象是"界面时好时坏的 503"。
     check("跑完一轮流量之后名额一格都没漏", settled == cap, f"{settled}/{cap}")
@@ -186,6 +196,10 @@ def scenario_reject_delivery(server) -> None:
     知道现在挤，而不是连接断了）。
 
     排在 `scenario_slot_ceiling` 之后：那一条会把名额还回去，这里要自己再占一次。
+    但"还回去"不等于服务端收尾线程也已经让出名额 —— 客户端读完响应到
+    `finish_request` 还名额差几毫秒，所以占满之前要先 `_settle_slots` 等这一步，
+    否则抓到 63/64，探测进行中名额被回收，12 发请求全部收到 200（2026-10-17
+    连跑复现：63/64 + 0/12，`git stash` 掉全部改动后在原样代码上同样红）。
     """
     section("【并发上限】503 送达是确定的")
     cap = server_module.MAX_INFLIGHT
@@ -196,9 +210,7 @@ def scenario_reject_delivery(server) -> None:
     delivered = 0
     aborted: List[str] = []
 
-    held = 0
-    while server._slots.acquire(blocking=False):
-        held += 1
+    held = _settle_slots(server, cap)
     try:
         check("先把名额整格占满，才谈得上量拒答的送达", held == cap, f"{held}/{cap}")
         for _ in range(rounds):
