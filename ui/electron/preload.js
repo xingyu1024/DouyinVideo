@@ -10,6 +10,11 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("desktopAPI", {
   /** API 地址与令牌。界面所有 HTTP 请求都基于它。 */
   info: () => ipcRenderer.invoke("app:info"),
+  /**
+   * 进程内存读数（主进程 / 界面 / GPU / 辅助进程的工作集与峰值）。
+   * 只读、按需调用：设置页「数据与诊断」开着时 3 秒拉一次，关掉就停。
+   */
+  metrics: () => ipcRenderer.invoke("app:metrics"),
   /** 当前安装形态、版本与更新状态。 */
   updateInfo: () => ipcRenderer.invoke("app:update-info"),
   /** 手动检查更新；安装版查到新版后由界面弹框，用户点了才下载。 */

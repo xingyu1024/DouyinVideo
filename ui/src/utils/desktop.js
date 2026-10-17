@@ -131,3 +131,23 @@ export async function clearBrowserCookies() {
     return false;
   }
 }
+
+/** 空读数：纯浏览器调试、或老外壳没有这条通道时用它，界面照常渲染（显示「—」）。 */
+export const NO_METRICS = { ok: false, processes: [], total: 0, at: "" };
+
+/**
+ * 读一次进程内存（主进程 / 界面 / GPU / 辅助进程的工作集与峰值）。
+ *
+ * `app.getAppMetrics()` 只在主进程拿得到 —— 内核看不见渲染进程与 GPU 的账，
+ * 所以这条读数只能走外壳桥（T12）。降级口径与其它桌面能力一致：拿不到就给空读数，
+ * 不抛异常（否则会冒进 Vue 的定时器回调里变成未捕获错误）。
+ */
+export async function appMetrics() {
+  const api = window.desktopAPI;
+  if (typeof api?.metrics !== "function") return { ...NO_METRICS };
+  try {
+    return (await api.metrics()) || { ...NO_METRICS };
+  } catch {
+    return { ...NO_METRICS };
+  }
+}

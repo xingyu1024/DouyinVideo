@@ -778,6 +778,36 @@ function registerIpc(win) {
 
   ipcMain.handle("app:update-info", () => updateSnapshot());
 
+  /**
+   * 进程内存读数（T12）。界面只在「数据与诊断」打开时轮询，主进程不推、不常驻。
+   *
+   * 为什么必须走这条桥：`app.getAppMetrics()` 只有主进程拿得到，内核是另一个
+   * 进程 —— 它看不见渲染进程与 GPU 的账（探针那边是按 pid 采的，产品里此前
+   * 一片空白，用户报"内存高"时只能另起探针）。
+   *
+   * 单位：Electron 给的 `workingSetSize` 是 **KB**，这里统一换成字节交给界面，
+   * 与内核侧 bytes 口径一致，界面只负责格式化。
+   */
+  ipcMain.handle("app:metrics", (event) => {
+    if (!isShellFrame(event, win)) return { ok: false, processes: [], total: 0, at: "" };
+    try {
+      const processes = app.getAppMetrics().map((item) => {
+        const memory = item.memory || {};
+        return {
+          type: String(item.type || ""),
+          pid: item.pid,
+          workingSet: (memory.workingSetSize || 0) * 1024,
+          peak: (memory.peakWorkingSetSize || 0) * 1024,
+        };
+      });
+      const total = processes.reduce((sum, item) => sum + item.workingSet, 0);
+      return { ok: true, processes, total, at: new Date().toISOString() };
+    } catch (error) {
+      log("读取进程内存失败：", error?.message || error);
+      return { ok: false, processes: [], total: 0, at: "" };
+    }
+  });
+
   ipcMain.handle("app:update-check", async () => {
     if (!updaterInstance) return updateSnapshot();
     if (manualUpdatePromise) return manualUpdatePromise;

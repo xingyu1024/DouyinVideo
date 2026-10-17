@@ -31,6 +31,7 @@ import {
   confirmAction,
   data,
   dialogOpen,
+  fmt,
   hasNews,
   motionPref,
   notify,
@@ -50,7 +51,7 @@ import {
   setTheme,
   update,
 } from "../api";
-import { pickDirectory, copyText } from "../utils/desktop";
+import { appMetrics, inDesktop, pickDirectory, copyText } from "../utils/desktop";
 
 const active = ref("");
 const logLines = ref([]);
@@ -353,6 +354,73 @@ const DATA_STATS = computed(() => [
   { label: "日志文件", value: `${data.logs.rows.length} 份` },
 ]);
 
+/* ------------------------------------------------------- 进程内存读数（T12）
+ *
+ * 用户报"内存高"时，界面上此前一个数都没有 —— 只能另起探针按 pid 去采。
+ * 这里把外壳的几块（主进程 / 界面 / GPU，外加辅助进程）直接摆出来。
+ *
+ * 三条规矩：
+ *  1. 只在「数据与诊断」这一页开着时采（3 秒一次），切走或卸载立刻停 ——
+ *     常驻动画预算是 0，常驻定时器同理；
+ *  2. 只读、拿不到就显示「—」，不弹错（浏览器调试、老外壳没有这条通道）；
+ *  3. 口径是**工作集**（与运行与排查 §9 的探针同口径），不是 RSS。
+ */
+const MEMORY_POLL_MS = 3000;
+/** Electron 的进程类型 → 界面上的说法。Utility 之类一律归「其它」。 */
+const MEMORY_TYPE_LABEL = { Browser: "主进程", Tab: "界面", GPU: "GPU" };
+const MEMORY_ORDER = ["主进程", "界面", "GPU", "其它"];
+
+const memory = ref(null);
+const memoryAt = ref("");
+let memoryTimer = null;
+
+const MEMORY_ROWS = computed(() => {
+  const groups = new Map();
+  for (const item of memory.value?.processes || []) {
+    const label = MEMORY_TYPE_LABEL[item.type] || "其它";
+    const current = groups.get(label) || { label, workingSet: 0, peak: 0 };
+    current.workingSet += item.workingSet || 0;
+    current.peak += item.peak || 0;
+    groups.set(label, current);
+  }
+  return MEMORY_ORDER.filter((label) => groups.has(label)).map((label) => {
+    const row = groups.get(label);
+    return {
+      label,
+      value: fmt.fmtBytes(row.workingSet),
+      detail: row.peak ? `峰值 ${fmt.fmtBytes(row.peak)}` : "",
+    };
+  });
+});
+
+const MEMORY_TOTAL = computed(() =>
+  memory.value?.ok ? fmt.fmtBytes(memory.value.total || 0) : "—");
+
+async function pullMemory() {
+  const result = await appMetrics();
+  memory.value = result;
+  if (!result?.at) return;
+  const at = new Date(result.at);
+  memoryAt.value = Number.isNaN(at.getTime())
+    ? ""
+    : at.toLocaleTimeString("zh-CN", { hour12: false });
+}
+
+function stopMemory() {
+  if (memoryTimer) {
+    clearInterval(memoryTimer);
+    memoryTimer = null;
+  }
+}
+
+/** 只在诊断页活着时跑（见上面三条规矩第 1 条）。 */
+function startMemory() {
+  stopMemory();
+  if (!inDesktop) return;
+  pullMemory();
+  memoryTimer = setInterval(pullMemory, MEMORY_POLL_MS);
+}
+
 /** 路径行：mono 展示 + 复制；目录类再给「打开」。配置文件不给打开（避免用无关程序打开 .db）。 */
 const PATHS = computed(() => [
   { label: "配置文件", value: info.value.db || "—", open: false },
@@ -543,6 +611,13 @@ watch(active, async (value, prev) => {
     stopUptimeTimer();
   }
 });
+
+/* 诊断内存读数：进分区开、离开关（常驻定时器一个都不留）。 */
+watch(active, (value) => {
+  if (value === "diagnostics") startMemory();
+  else stopMemory();
+}, { immediate: true });
+onUnmounted(stopMemory);
 
 onMounted(async () => {
   await Promise.all([refreshSettings(), refreshNameRule(), refreshSystemInfo()]);
@@ -803,6 +878,26 @@ onUnmounted(() => {
             <span v-for="s in DATA_STATS" :key="s.label" class="kv">
               <i>{{ s.label }}</i><b>{{ s.value }}</b>
             </span>
+          </div>
+
+          <!-- 进程内存读数（T12）：只读、3 秒采一次、只在本页可见时采 -->
+          <div class="mem-box" data-test="mem-readout">
+            <div class="mem-head">
+              <span class="mem-title">进程内存</span>
+              <span class="mem-sub">工作集 · 打开本页时每 3 秒采一次</span>
+            </div>
+            <div v-if="MEMORY_ROWS.length" class="mem-rows">
+              <div v-for="row in MEMORY_ROWS" :key="row.label" class="mem-row">
+                <span class="mem-label">{{ row.label }}</span>
+                <b class="num mem-value">{{ row.value }}</b>
+                <span class="mem-peak num">{{ row.detail }}</span>
+              </div>
+            </div>
+            <div v-else class="mem-empty">读不到进程读数（浏览器调试下没有这条通道）</div>
+            <div class="mem-foot">
+              合计 <b class="num">{{ MEMORY_TOTAL }}</b>
+              <span v-if="memoryAt" class="mem-stamp">· 采样于 {{ memoryAt }}</span>
+            </div>
           </div>
 
           <div class="paths">
@@ -1349,6 +1444,67 @@ onUnmounted(() => {
   border: 1px solid var(--line);
   border-radius: var(--r-md);
   background: var(--bg-hover);
+}
+/* 内存读数：与 update-box 同一档材质（贴底软底 + 发丝边），
+   行用 auto-fill 排 —— 宽度不够就换行，不拉宽格子（D104）。 */
+.mem-box {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-sm);
+  padding: var(--sp-sm) var(--sp-md);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--bg-hover);
+}
+.mem-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-md);
+}
+.mem-title {
+  color: var(--text-1);
+  font-size: var(--fs-body);
+}
+.mem-sub,
+.mem-peak,
+.mem-stamp {
+  color: var(--text-3);
+  font-size: var(--fs-note);
+}
+.mem-rows {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 4px var(--sp-lg);
+}
+.mem-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+.mem-label {
+  flex: none;
+  width: 52px;
+  color: var(--text-3);
+  font-size: var(--fs-aux);
+}
+.mem-value {
+  color: var(--text-1);
+  font-weight: var(--fw-medium);
+}
+.mem-empty {
+  color: var(--text-3);
+  font-size: var(--fs-aux);
+}
+.mem-foot {
+  color: var(--text-3);
+  font-size: var(--fs-aux);
+}
+.mem-foot b {
+  color: var(--text-1);
+  font-weight: var(--fw-medium);
 }
 .update-head {
   display: flex;

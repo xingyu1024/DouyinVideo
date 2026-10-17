@@ -1469,6 +1469,36 @@ def _check_settings_and_tasks(page, home_input, row_count, switch):
     ).lower()
     check("切回深色主题", back == themes["dark"]["bgBase"].lower(), f"实际 {back}")
 
+    # ---- 诊断区的进程内存读数（T12）：走外壳桥 app:metrics（getAppMetrics 只在
+    #      主进程拿得到，内核看不见渲染进程与 GPU 的账）。真起 Electron 才有这条
+    #      通道，所以这里量的是真读数：行数、单位、合计与采样时刻。
+    page.locator('[data-test="nav-diagnostics"]').first.click()
+    page.wait_for_timeout(1400)   # 首次采样 + 一次渲染
+    mem = page.evaluate(
+        "() => { const box = document.querySelector('[data-test=\"mem-readout\"]');"
+        " if (!box) return null;"
+        " const rows = [...box.querySelectorAll('.mem-row')];"
+        " const foot = box.querySelector('.mem-foot');"
+        " return { rows: rows.length,"
+        "          labels: rows.map((r) => r.querySelector('.mem-label').innerText.trim()),"
+        "          values: rows.map((r) => r.querySelector('.mem-value').innerText.trim()),"
+        "          foot: foot ? foot.innerText.trim() : '',"
+        "          empty: box.querySelectorAll('.mem-empty').length }; }")
+    check("诊断区把进程内存读出来（主进程 / 界面 / GPU 至少三行）",
+          bool(mem) and mem["rows"] >= 3 and mem["empty"] == 0, str(mem)[:240])
+    check("读数带单位（不是一串裸数字）",
+          bool(mem) and all(any(u in v for u in ("B", "MB", "GB"))
+                            for v in mem["values"]),
+          str(mem and mem["values"])[:200])
+    check("合计与采样时刻都写在块尾",
+          bool(mem) and "合计" in mem["foot"] and "采样于" in mem["foot"],
+          str(mem and mem["foot"])[:160])
+    # 反向：这块只属于诊断页 —— 切到外观就不该还在（那会变成常驻读数）。
+    page.locator('[data-test="nav-appearance"]').first.click()
+    page.wait_for_timeout(420)
+    check("离开诊断页后读数块整块退场（不常驻）",
+          page.locator('[data-test="mem-readout"]').count() == 0)
+
     # ---- 设置保存：改输入框必须能把「保存」点亮。
     #      曾因草稿判脏用 hasOwnProperty（走 getOwnPropertyDescriptor，
     #      Vue 不拦截），脏标记计算属性永不失效 → 「保存」永久禁用。

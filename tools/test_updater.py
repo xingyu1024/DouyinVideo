@@ -22,6 +22,7 @@ CancellationToken 接线）在【8】里逐条验，界面那头的接线在【9
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -856,6 +857,50 @@ def test_ui_wiring():
           'TokenCtor = require("electron-updater").CancellationToken;' in UPDATER_JS)
 
 
+def test_shell_metrics() -> None:
+    """T12：进程内存读数只能走外壳桥，且必须"只在诊断页活着时采"。
+
+    `app.getAppMetrics()` 只有主进程拿得到 —— 内核是另一个进程，它看不见渲染进程
+    与 GPU 的账（探针那边按 pid 采，产品里此前一片空白）。这条链有四段，任何一段
+    断了界面上就是一个空块或一条常驻定时器：
+
+      main.js（读 + KB→字节 + 只认外壳 frame）→ preload（暴露通道）
+      → desktop.js（浏览器调试下安全降级）→ SettingsView（3 秒一次、离开就停）
+    """
+    section("【10】进程内存读数（T12）：外壳桥 + 只在诊断页轮询")
+
+    block = re.search(r'ipcMain\.handle\("app:metrics"[\s\S]{0,900}?\n  \}\);', MAIN_JS)
+    check("主进程注册了 app:metrics 这条通道", bool(block))
+    check("读的是 app.getAppMetrics()（不从内核绕）",
+          bool(block) and "app.getAppMetrics()" in block.group(0))
+    check("只认外壳 frame（与 app:info 同一条来源校验）",
+          bool(block) and "isShellFrame(event, win)" in block.group(0))
+    check("KB 换成字节再交给界面（两端口径一致，界面只管格式化）",
+          bool(block) and "(memory.workingSetSize || 0) * 1024" in block.group(0))
+    check("工作集与峰值都带上（峰值是「跑完不回落」的唯一证据）",
+          bool(block) and "peakWorkingSetSize" in block.group(0))
+
+    check("preload 暴露 metrics 通道",
+          'metrics: () => ipcRenderer.invoke("app:metrics")' in PRELOAD_JS)
+    check("浏览器调试 / 老外壳下安全降级（不抛、给空读数）",
+          "NO_METRICS" in DESKTOP_JS
+          and "export async function appMetrics()" in DESKTOP_JS
+          and 'if (typeof api?.metrics !== "function") return { ...NO_METRICS };' in DESKTOP_JS)
+
+    check("界面 3 秒采一次（命名常量，不散落 3000）",
+          "const MEMORY_POLL_MS = 3000;" in SETTINGS_VUE
+          and "setInterval(pullMemory, MEMORY_POLL_MS)" in SETTINGS_VUE)
+    check("只在「数据与诊断」这一页采（切走就停）",
+          'if (value === "diagnostics") startMemory();' in SETTINGS_VUE
+          and "else stopMemory();" in SETTINGS_VUE)
+    check("卸载时清掉定时器（常驻定时器一个都不留）",
+          "onUnmounted(stopMemory)" in SETTINGS_VUE
+          and "clearInterval(memoryTimer)" in SETTINGS_VUE)
+    check("读数块有锚点，且没读数时给一句准话而不是空白",
+          'data-test="mem-readout"' in SETTINGS_VUE
+          and "读不到进程读数" in SETTINGS_VUE)
+
+
 def main() -> int:
     print("=" * 60)
     print("自动更新判定测试（M5）")
@@ -880,6 +925,7 @@ def main() -> int:
         test_describe_update_error()
         test_download_flow()
         test_ui_wiring()
+        test_shell_metrics()
     return summary()
 
 
