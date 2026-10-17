@@ -97,11 +97,23 @@ try {
 Step "2/7 构建前端（vite）"
 Push-Location ui
 try {
-    yarn build
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "  yarn 没找到 vite，回退 node 直调（Windows 沙箱偶发 PATH 解析问题）"
-        node node_modules/vite/bin/vite.js build
-        if ($LASTEXITCODE -ne 0) { throw "vite build 失败" }
+    # N76：脚本顶部是 $ErrorActionPreference = "Stop"，而 Windows PowerShell 5.1 会把
+    # 原生命令 stderr 里的每一行都当错误记录 —— yarn 4 起的 node 子进程打一条
+    # [DEP…] 弃用警告（$LASTEXITCODE 仍是 0，不是失败）就会被升成终止错误，
+    # 出包红在半步上（2026-10-11：6/7 与 7/7 静默没跑，外层还报 exit=0）。
+    # 规则：原生命令的成败只看 $LASTEXITCODE，不看 stderr 有没有内容。
+    # 这里局部放宽偏好、把 stderr 并进 stdout 照常可见，finally 里改回去。
+    $prevPreference = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        yarn build 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "  yarn 没找到 vite，回退 node 直调（Windows 沙箱偶发 PATH 解析问题）"
+            node node_modules/vite/bin/vite.js build
+            if ($LASTEXITCODE -ne 0) { throw "vite build 失败" }
+        }
+    } finally {
+        $ErrorActionPreference = $prevPreference
     }
 } finally { Pop-Location }
 
@@ -148,8 +160,16 @@ Push-Location ui
 try {
     # 走 package.json 的 dist 脚本，不直接 npx：命令行只有一个来源，
     # 手工出包和这里出包才是同一件事。
-    yarn dist
-    if ($LASTEXITCODE -ne 0) { throw "electron-builder 失败" }
+    # N76 同上：builder 成功退出之后 stderr 里一句弃用警告不该杀死脚本
+    # （2026-10-11 就这么红过一次）。局部放宽 + 2>&1 合并，成败只按 $LASTEXITCODE 判。
+    $prevPreference = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        yarn dist 2>&1
+        if ($LASTEXITCODE -ne 0) { throw "electron-builder 失败" }
+    } finally {
+        $ErrorActionPreference = $prevPreference
+    }
 } finally { Pop-Location }
 
 # ---------------------------------------------------------------- 5 portable

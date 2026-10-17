@@ -152,6 +152,34 @@ def main() -> int:
           0 < i_keep < i_outer_try < i_restore_call,
           f"{i_keep} / {i_outer_try} / {i_restore_call}")
 
+    # N76：脚本顶部的 $ErrorActionPreference = "Stop" 会把原生命令 stderr 里的弃用警告
+    # 升成终止错误 —— 2026-10-11 出包红在 `yarn dist` 那行，builder 其实成功退出了，
+    # 6/7 与 7/7 静默没跑（外层还报 exit=0）。规则是"原生命令的成败只看 $LASTEXITCODE"，
+    # 所以两处 yarn 调用必须就地放宽偏好、把 stderr 并进 stdout。真出包一遍太慢，
+    # 这里按源码形状钉住，不按行为断言。
+    n_continue = PS1.count('$ErrorActionPreference = "Continue"')
+    n_stop = PS1.count('$ErrorActionPreference = "Stop"')
+    check("两处 yarn 调用都就地放宽了 $ErrorActionPreference（而不是把全局 Stop 删掉了事）",
+          n_continue == 2 and n_stop >= 1,
+          f"Continue x{n_continue}、Stop x{n_stop}")
+    for _site in ("yarn build", "yarn dist"):
+        _call = re.search(rf"^[ \t]*{re.escape(_site)} 2>&1[ \t]*$", PS1, re.M)
+        check(f"「{_site}」调用行带着 2>&1（stderr 并进 stdout，不当错误记录）",
+              _call is not None, "找不到该调用行，或没合并 stderr")
+        _head = PS1[:_call.start()] if _call else ""
+        _tail = PS1[_call.end():_call.end() + 400] if _call else ""
+        _i_cont = _head.rfind('$ErrorActionPreference = "Continue"')
+        _i_restore = _tail.find("$ErrorActionPreference = $prevPreference")
+        _i_code = _tail.find("$LASTEXITCODE")
+        # 没有调用行时三项距离都记 -1：让每一格各自红，而不是崩在 None 上
+        _gap = (_call.start() - _i_cont) if _call else -1
+        check(f"「{_site}」前局部放宽 $ErrorActionPreference（N76：Stop 会把 stderr 升成终止错误）",
+              _call is not None and 0 < _gap < 600, f"距最近的放宽处 {_gap} 字符")
+        check(f"「{_site}」后 finally 里把 $ErrorActionPreference 改回原值（别让放宽泄漏到后面步骤）",
+              _call is not None and 0 < _i_restore < 400, _tail.strip()[:160])
+        check(f"「{_site}」的成败按 $LASTEXITCODE 判，不是 stderr 有没有内容",
+              _call is not None and 0 < _i_code < 200, _tail.strip()[:160])
+
     section("【4】spec 与忽略项")
     ignore = (ROOT / ".gitignore").read_text(encoding="utf-8")
     check("dist/ 被忽略（产物不入库）", re.search(r"^dist/$", ignore, re.M) is not None)
