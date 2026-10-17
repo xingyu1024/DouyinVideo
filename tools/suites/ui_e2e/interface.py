@@ -1815,6 +1815,72 @@ def _check_overlays(page, switch) -> None:
           surfaces["caret"] == surfaces["caretWant"], str(surfaces)[:200])
 
 
+def _check_slot_linger(page, switch) -> None:
+    """下载收尾的那一行必须真的退场（「下载中」不是一张永久清单）。
+
+    2026-10-17 真机抓到的：任务 19:33:19 就 completed 了，19:39 的界面上「下载中」
+    还挂着四条绿条。根因在 `stores/task.js` 的 `scheduleSlotCleanup` —— `task.slots`
+    是 `reactive`，写进去的原对象读回来是 Vue 的 Proxy，`task.slots[slot] === entry`
+    恒假，那个"删掉这一行"的定时器一个都没删成。**源码级守卫（test_stores [5]）当时
+    是绿的**：它断言的是字符串形状，拦不住语义错的判据。所以这里补一条真行为的。
+
+    桩必须**只演一遍**：ui_probe 的 RUN_EVENTS 是"读完即断"的响应，EventSource 重连
+    会把 begin 再演一次（begin 清 slots，finish 再补回来），行就永远退不掉 ——
+    在那个桩上验退场必然白测。所以首包给事件，之后每包给空流。
+    """
+    from tools.ui_probe import EVENTS_API, sse_body
+
+    events = [
+        ("task", {"phase": "begin", "task_id": "probe-linger", "name": "home",
+                  "label": "采集 黑色闪光✨"}),
+        ("download", {"slot": 1, "phase": "start",
+                      "title": "2026-10-06_第3期.mp4", "size": 20971520}),
+        ("download", {"slot": 1, "phase": "finish",
+                      "title": "2026-10-06_第3期.mp4", "size": 20971520, "ok": True}),
+        ("download", {"slot": 2, "phase": "start", "title": "第 8 个文件.mp4",
+                      "size": 9437184}),
+        ("download", {"slot": 2, "phase": "finish", "title": "第 8 个文件.mp4",
+                      "size": 9437184, "ok": False, "error": "连接被重置"}),
+    ]
+    hits: list = []
+
+    def once(route):
+        hits.append(1)
+        route.fulfill(status=200, content_type="text/event-stream; charset=utf-8",
+                      body=sse_body(events) if len(hits) == 1 else "")
+
+    switch(page, "home")
+    page.route(EVENTS_API, once)
+    page.reload(wait_until="domcontentloaded")
+    page.wait_for_selector("[data-page]", timeout=10000)
+    try:
+        page.wait_for_timeout(1200)
+        check("桩把任务推进运行态（事件确实落地，退场不是「压根没来过」的假绿）",
+              page.locator('[data-test="taskbar"]').count() == 1,
+              f"桩命中 {len(hits)} 次")
+        page.locator('[data-test="open-detail"]').first.click()
+        page.wait_for_selector('[data-test="detail-drawer"]', timeout=8000)
+        page.wait_for_timeout(420)
+        early = page.locator('[data-test="detail-drawer"] .slot-row').count()
+        # 收尾的行只多留 SLOT_LINGER_MS（2.5s）。等过这一档再看：
+        # 还在就是没删掉（修复前的表现，六分钟都挂着）。
+        page.wait_for_timeout(3200)
+        late = page.locator('[data-test="detail-drawer"] .slot-row').count()
+        check("下载收尾的行 2.5 秒后自己退场（不会一直挂在下载中）",
+              late == 0, f"滞留窗口前后：{early} → {late} 行")
+    finally:
+        page.unroute(EVENTS_API)
+        try:
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(360)
+        except Exception:  # noqa: BLE001
+            pass
+        # 桩出来的运行态没人收尾，重载把 store 归零再往下验
+        page.reload(wait_until="domcontentloaded")
+        page.wait_for_selector("[data-page]", timeout=10000)
+        page.wait_for_timeout(1600)
+
+
 def check_interface(desktop: "Desktop") -> None:
     section("【5】界面渲染（CDP 探针）")
 
@@ -1832,6 +1898,7 @@ def check_interface(desktop: "Desktop") -> None:
         _check_media(page, switch)
         _check_settings_and_tasks(page, home_input, row_count, switch)
         _check_overlays(page, switch)
+        _check_slot_linger(page, switch)
 
         switch(page, "home")
         check("界面没有控制台报错", not errors, "; ".join(errors[:3])[:300])

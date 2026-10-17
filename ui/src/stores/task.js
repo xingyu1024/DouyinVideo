@@ -8,7 +8,7 @@
  *     用完可收起（见 docs/界面.md §2 与 §5）。
  */
 
-import { computed, markRaw, reactive } from "vue";
+import { computed, markRaw, reactive, toRaw } from "vue";
 import { conn, get, post } from "./http";
 import { notify } from "./ui";
 import {
@@ -204,12 +204,22 @@ export function bindSession(target) {
  * 不认下标：定时器照着下标删，就会把刚接上活的那一行整个抹掉（表现是"下载中"
  * 面板里这一条忽然不见了，进度还在跑，等它自己收尾才又冒出来）。同理，同一槽位
  * 开新下载时要把上一轮的定时器撤掉，不然它会悬在那里等一个已经不存在的行。
+ *
+ * **认对象必须穿过代理**：`task.slots` 是 `reactive`，写进去的原对象读回来是
+ * Vue 的 Proxy，而 `Proxy !== 原对象`。之前是直接拿读回来的那一格跟 entry 比，
+ * 判据恒假 → 收尾的那一行永远删不掉（真机表现：任务早跑完了，"下载中"里四条
+ * 绿条一直挂着，日志与库都是 completed）。所以比的是 `toRaw` 脱过代理的那一层。
  */
+function sameSlotEntry(slot, entry) {
+  const current = task.slots[slot];
+  return current !== undefined && toRaw(current) === toRaw(entry);
+}
+
 function scheduleSlotCleanup(slot, entry) {
   clearSlotTimer(slot);
   slotTimers.set(slot, setTimeout(() => {
     slotTimers.delete(slot);
-    if (task.slots[slot] === entry) delete task.slots[slot];
+    if (sameSlotEntry(slot, entry)) delete task.slots[slot];
   }, SLOT_LINGER_MS));
 }
 

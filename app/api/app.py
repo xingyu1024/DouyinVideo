@@ -975,10 +975,20 @@ class ApiApp:
                              "不能整条继续；重新点对应的批量按钮即可"}
         # target_url 就是参数（favorite / my_like 存的是 SELF_URL，映射回
         # mode 后行为等价，见 C10）；target_label 原样带回去当任务名。
-        return self.start_task(
+        outcome = self.start_task(
             mode, str(row.get("target_url") or ""),
             str(row.get("target_label") or ""), resume_of=target,
         )
+        if outcome.get("ok"):
+            # 续跑必须在日志里留一句：否则翻日志只看到一串「已在下载记录中，跳过」，
+            # 分不清这是用户重新点的采集还是「继续」（2026-10-17 真机核对时就卡在这）。
+            # 行号是这条路唯一的凭证 —— 新行记在 task_run.resumed_from 里。
+            self._log_sync(
+                f"继续任务 #{target}（{row.get('target_label') or MODE_LABELS.get(mode, mode)}）："
+                "已下载的作品跳过，失败的下次自动重试",
+                "info",
+            )
+        return outcome
 
     @staticmethod
     def _resolve_run_id(raw: Any) -> Optional[int]:

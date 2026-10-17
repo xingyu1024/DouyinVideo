@@ -119,12 +119,23 @@ def scenario_slot_cleanup_identity() -> None:
     `setTimeout(() => delete task.slots[slot], 2500)`：上一轮的定时器会把正在下载的
     新一轮整行抹掉，界面表现是"下载中"里这一条忽然不见了、进度还在跑，等它自己收尾
     才回来。这类错在真实下载里几乎必现，但看不见日志，只能靠源码钉住。
+
+    **判据必须穿过 Vue 代理**（2026-10-17 真机发现）：`task.slots` 是 `reactive`，
+    写进去的原对象读回来是 Proxy，`Proxy !== 原对象`。当初这里写的是
+    `task.slots[slot] === entry`，看着像"认对象"，实际恒假 —— 收尾那一行永远删不掉
+    （任务跑完六分钟，"下载中"还挂着四条绿条）。**这条守卫当时是绿的，说明源码级
+    字符串断言拦不住语义错的判据**：真行为由 ui_e2e 的"滞留 2.5 秒后退场"那条盯。
     """
     section("[5] 下载槽位：延时清理按条目身份删")
     check("收尾时把这一轮的条目存下来", re.search(
         r"const entry = \{[\s\S]{0,200}?\};\s*task\.slots\[slot\] = entry;", TASK_JS))
+    check("比较前先脱掉 Vue 代理（裸 === 恒假，收尾的行永远删不掉）",
+          "toRaw(current) === toRaw(entry)" in TASK_JS)
+    check("不再直接拿读回来的槽位与原对象比（Proxy !== raw）",
+          "task.slots[slot] === entry" not in TASK_JS)
     check("删除前先确认还是同一个条目（照下标删会抹掉正在下载的新一轮）",
-          "if (task.slots[slot] === entry) delete task.slots[slot];" in TASK_JS)
+          bool(re.search(r"if \(sameSlotEntry\(slot, entry\)\) delete task\.slots\[slot\];",
+                         TASK_JS)))
     check("不再有照下标直接删的裸定时器",
           "setTimeout(() => { delete task.slots[slot]; }" not in TASK_JS)
     check("同一槽位开新一轮时撤掉上一轮的定时器",

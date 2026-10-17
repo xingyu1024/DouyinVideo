@@ -334,6 +334,13 @@ def scenario_resume_and_end_fields(client: Client, app: ApiApp) -> None:
                   str(fake.calls)[:200])
             check("闭包把 resume_of 注入进了服务（_begin_task_run 消费的那枚）",
                   fake.resume_seen == old_run, str(fake.resume_seen))
+            # 续跑要在日志里留一句：不然翻日志只看到一串「已在下载记录中，跳过」，
+            # 分不清这一趟是用户重新点的采集还是「继续」（真机核对时卡在这）
+            resume_logs = [e for e in app.bus.recent()
+                           if e.get("kind") == "log"
+                           and f"继续任务 #{old_run}" in str(e.get("message") or "")]
+            check("续跑在日志里留一句（翻日志能分清「继续」与重新采集）",
+                  len(resume_logs) == 1, str(resume_logs)[:200])
             # 干净收尾也要钉：假服务内部抛异常会被 TaskRunner 吞成 ok=false，
             # 只查 calls / 落库行会漏掉那种"跑了一半就炸"的形状
             chain_ends = [e for e in app.bus.recent()
