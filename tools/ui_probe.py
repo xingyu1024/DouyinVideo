@@ -352,6 +352,31 @@ def extra_scenes(page: Any, out_dir: Path) -> List[str]:
     except Exception as exc:  # noqa: BLE001
         print(f"  [注意] 没清掉失败原因那一步的桩：{exc}")
 
+    # 档案详情抽屉（T8）：行尾第五枚圆钮「详情」→ 右侧 620px 抽屉。
+    # 内容走真内核的 GET /api/authors/{id}（目录 / 时间 / 改名履历 / 备注），
+    # 不桩 —— 这张图要看的正是"真数据落进抽屉"的排版与履历空态。
+    def author_detail() -> None:
+        go("authors")
+        page.wait_for_selector('[data-test="authors-table"] tbody tr', timeout=6000)
+        page.locator('[data-test="author-detail"]').first.click()
+        page.wait_for_selector('[data-test="author-detail-drawer"]', timeout=8000)
+        # 履历落出来才算数据到位：有改名是清单、没改名是那句"无改名记录"，
+        # 两种都算齐（只等抽屉外壳会截到一片"正在读取档案…"）。
+        page.wait_for_selector(
+            '[data-test="author-detail-drawer"] [data-test="detail-history"],'
+            ' [data-test="author-detail-drawer"] [data-test="detail-history-empty"]',
+            timeout=8000)
+        page.wait_for_timeout(420)
+
+    if scene(page, out_dir, "author-detail", "主播详情", author_detail):
+        try:
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(420)
+        except Exception:  # noqa: BLE001
+            pass
+    else:
+        missed.append("author-detail")
+
     # 修改对话框：只允许三个字段，且必须盖住原生浏览器视图（靠遮罩计数而不是 z-index）
     def edit_dialog() -> None:
         page.locator('[data-test="row-edit"]').first.click()

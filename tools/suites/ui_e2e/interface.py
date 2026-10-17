@@ -494,6 +494,82 @@ def _check_authors(page, switch):
               f"{row_count} 行 / {page.locator('[data-test=\"row-check\"]').count()} 个按钮")
     else:
         skip("行内采集按钮的检查", "清单里没有数据")
+
+    # ---- 档案详情抽屉（T8）：行尾「详情」钮 → 右侧抽屉。
+    #      反向先行：抽屉**不在 DOM 里**，不是"隐藏着"—— 否则"出现了"这句话
+    #      没有对照（e2e 按可见性做增量必须同时验反向）。
+    #      数据不拦桩：GET /api/authors/{id} 打本地内核，沙箱种子库里就有主播
+    #      （folder_name = 昵称、没有改名履历），与既有 get 类断言同手法。
+    if row_count:
+        check("详情抽屉初始不存在（不是隐藏着，是没有）",
+              page.locator('[data-test="author-detail-drawer"]').count() == 0)
+        check("每一行都有「详情」钮（抽屉入口）",
+              page.locator('[data-test="author-detail"]').count() == row_count,
+              f"{row_count} 行 / {page.locator('[data-test=\"author-detail\"]').count()} 个按钮")
+
+        def read_detail() -> dict:
+            """抽屉里的名字、目录、时间行数、履历形态，一次读全。"""
+            return page.evaluate(
+                "() => {"
+                "  const d = document.querySelector('[data-test=\"author-detail-drawer\"]');"
+                "  if (!d) return { open: false };"
+                "  const q = (sel) => d.querySelector(sel);"
+                "  const name = q('[data-test=\"detail-name\"]');"
+                "  const folder = q('[data-test=\"detail-folder\"]');"
+                "  return {"
+                "    open: true,"
+                "    name: name ? name.innerText.trim() : '',"
+                "    folder: folder ? folder.innerText.trim() : '',"
+                "    times: d.querySelectorAll('[data-test=\"detail-times\"] .detail-row').length,"
+                "    hist: q('[data-test=\"detail-history\"]') ? 'list'"
+                "          : q('[data-test=\"detail-history-empty\"]') ? 'empty' : 'none',"
+                "  };"
+                "}")
+
+        # 表格第一行的昵称（列序由上面的表头检查钉住：头像/编号/昵称/…）
+        first_nick = page.evaluate(
+            "() => {"
+            "  const tr = document.querySelector('[data-test=\"authors-table\"] tbody tr');"
+            "  const td = tr ? tr.querySelectorAll('td')[2] : null;"
+            "  return td ? td.innerText.trim() : '';"
+            "}")
+        page.locator('[data-test="author-detail"]').first.click()
+        page.wait_for_selector('[data-test="author-detail-drawer"]', timeout=8000)
+        # 等档案数据落进抽屉再读：只等外壳会读到"正在读取档案…"那个占位
+        page.wait_for_selector(
+            '[data-test="author-detail-drawer"] [data-test="detail-folder"]', timeout=8000)
+        page.wait_for_timeout(300)
+        detail = read_detail()
+        check("点「详情」抽屉打开，且档案昵称就是这一行",
+              detail.get("open") is True and detail.get("name") == first_nick
+              and bool(first_nick), str(detail))
+        # 种子里 folder_name 与昵称同值，所以目录格应该也是这个名字
+        check("抽屉带着磁盘目录（folder_name）",
+              detail.get("folder") == first_nick and bool(first_nick), str(detail))
+        check("抽屉带着三个时间字段（上次采集 / 建档 / 更新）",
+              detail.get("times") == 3, str(detail))
+        check("没有改名履历时明说空态（不留一片空白）",
+              detail.get("hist") == "empty", str(detail))
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(500)
+        check("抽屉关得掉（Esc 之后不在 DOM 里）",
+              page.locator('[data-test="author-detail-drawer"]').count() == 0)
+        # 切行要重新拉：另一位主播的抽屉内容不能还是上一位的
+        if row_count > 1:
+            page.locator('[data-test="author-detail"]').nth(1).click()
+            page.wait_for_selector('[data-test="author-detail-drawer"]', timeout=8000)
+            page.wait_for_selector(
+                '[data-test="author-detail-drawer"] [data-test="detail-folder"]', timeout=8000)
+            page.wait_for_timeout(300)
+            moved = read_detail()
+            check("点另一行的详情，抽屉换成那一位（数据不跨行缓存）",
+                  moved.get("open") is True and moved.get("name")
+                  and moved.get("name") != detail.get("name"), str(moved))
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(500)
+    else:
+        skip("详情抽屉的检查", "清单里没有数据")
+
     # 表格必须被卡片包住：滚动只发生在卡片内，窗口收窄时不顶破页面边界
     fit = page.evaluate(TABLE_CARD_FIT, '[data-test="authors-table"]') or {}
     check("清单表格包在卡片里、内容不越出卡片", fit.get("fits") is True, str(fit))

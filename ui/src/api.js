@@ -27,6 +27,7 @@ export {
   MEDIA_KINDS,
   MEDIA_PAGE_SIZE,
   refreshAuthors,
+  getAuthorDetail,
   refreshRecords,
   refreshRecordFilters,
   refreshMedia,

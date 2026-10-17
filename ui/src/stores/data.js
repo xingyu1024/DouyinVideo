@@ -143,6 +143,19 @@ export async function refreshAuthors(patch = {}) {
 }
 
 /**
+ * 一位主播的档案详情：`{ record, history }`。
+ *
+ * 不进 `data` 这个共享 reactive：详情抽屉一次只看一位、关掉就不要再持有，
+ * 而 `data.authors` 是清单页那张表的服务端分页结果 —— 把单条档案塞进去，
+ * 翻页或搜索会把它冲掉，抽屉开着的时候表也可能被它污染。
+ * 连点两行的竞态由抽屉自己按请求序号挡（它才知道"现在看的是哪一行"）。
+ */
+export async function getAuthorDetail(id) {
+  const result = await get(`/api/authors/${id}`);
+  return result;
+}
+
+/**
  * 下载记录：服务端分页。
  * patch 里传 page/page_size/run_id/author_uid/author_name/media_type，不传就沿用当前值
  * （翻页时不用每次都带全参数）。

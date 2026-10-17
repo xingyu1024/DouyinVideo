@@ -6,7 +6,7 @@
  * author 表上），所以合并成一页，不再有第二个"看起来也是主页列表"的页面。
  *
  * 三处刻意的取舍：
- *  - **链接列窄、操作列宽**：链接靠 tooltip 补全，操作要放五个按钮；
+ *  - **链接列窄、操作列宽**：链接靠 tooltip 补全，操作要放六个按钮；
  *  - **不放次级信息**：行高统一，作品数、采集数、已下载数各自一列，不再拆小字；
  *  - **状态不占列**：每行左侧一道 2px 状态脊（红=上次采集报错、灰=已停用、
  *    绿=已下满），失败原因仍挂在编号前那颗小红点上，悬停看全文。
@@ -18,7 +18,7 @@
  *
  * 行高不写死：naive 的小号表用 `density` 的 gap 当上下内距（紧凑 8+8、舒适 12+12），
  * 密度档一换整张表跟着变，这里不再声明高度。行里最高的一格不是字（行高 20）而是
- * 行尾那四枚 tiny 圆钮 —— 主题把 `heightTiny` 定在 26px，所以紧凑档的真实行高是
+ * 行尾那六枚 tiny 圆钮 —— 主题把 `heightTiny` 定在 26px，所以紧凑档的真实行高是
  * 26+8+8+1 ≈ 43，纯文字行的 36 只是没有按钮的表才能拿到。头像章因此收到 22px：
  * 它再撑高也撑不过那颗钮，不如比它小一档、不跟操作列抢注意力。
  * （上一版这里用 small 圆钮 = 28px 且头像 26px，行高 45，紧凑与舒适两档几乎没差别。）
@@ -42,6 +42,7 @@ import {
 } from "naive-ui";
 import AppIcon from "../components/AppIcon.vue";
 import AuthorAddDialog from "../components/AuthorAddDialog.vue";
+import AuthorDetailDrawer from "../components/AuthorDetailDrawer.vue";
 import AuthorEditDialog from "../components/AuthorEditDialog.vue";
 import GlowingInput from "../components/inspira/GlowingInput.vue";
 import GlowBorder from "../components/inspira/GlowBorder.vue";
@@ -66,6 +67,8 @@ import { avatarChar, isEmojiChar } from "../utils/format";
 const editing = ref(null);
 const showEdit = ref(false);
 const showAdd = ref(false);
+const showDetail = ref(false);
+const detailId = ref(null);
 const keyword = ref(data.authors.keyword);
 let searchTimer = null;
 
@@ -133,6 +136,18 @@ async function copy(url) {
 function openEdit(row) {
   editing.value = row;
   showEdit.value = true;
+}
+
+/**
+ * 档案详情：行内一枚「详情」钮 → 右侧抽屉。
+ *
+ * 为什么不做成常驻列：用户明确「不要次级信息」—— 目录、时间、改名履历、备注
+ * 是"盯着某一位时才问"的事实，清单行保持单行，要看才拉开抽屉（T8）。
+ * 抽屉里自己拉 `/api/authors/{id}`，这里只负责把行递过去。
+ */
+function openDetail(row) {
+  detailId.value = row.id;
+  showDetail.value = true;
 }
 
 async function askDelete(row) {
@@ -415,7 +430,7 @@ const columns = [
     render: renderDownloaded,
   },
   {
-    title: "操作", key: "actions", width: 154, align: "right",
+    title: "操作", key: "actions", width: 186, align: "right",
     render: (row) =>
       h("div", { class: "flex items-center justify-end gap-1" }, [
         iconAction(
@@ -429,6 +444,9 @@ const columns = [
           () => checkOne(row), false, "row-check"
         ),
         iconAction("openFolder", "打开存储位置", () => openPath(row.dir), false, "row-dir"),
+        // 详情是枚"看一眼"的只读钮，排在改数据的修改/删除之前：
+        // 看目录、看履历常发生在改它之前， destructive 的删除仍收尾。
+        iconAction("info", "详情", () => openDetail(row), false, "author-detail"),
         iconAction("edit", "修改", () => openEdit(row), false, "row-edit"),
         iconAction("delete", "删除（只删记录）", () => askDelete(row), true, "row-delete"),
       ]),
@@ -653,6 +671,7 @@ const tableScrollX = columns.reduce(
 
     <AuthorEditDialog v-model:show="showEdit" :record="editing" />
     <AuthorAddDialog v-model:show="showAdd" />
+    <AuthorDetailDrawer v-model:show="showDetail" :author-id="detailId" />
   </div>
 </template>
 
