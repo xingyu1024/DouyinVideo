@@ -93,6 +93,8 @@ class FakeBrowser(BrowserPort):
         self.visited: List[str] = []
         self.scrolls = 0
         self.listened: List[str] = []
+        # 响应订阅开关的调用顺序：只读 SSR 的那两趟要摘掉，采集一条都不许动
+        self.capture: List[str] = []
         self.ready = False
         self.cookie_calls = 0
         self.self_profile: Optional[Dict[str, str]] = None
@@ -159,6 +161,12 @@ class FakeBrowser(BrowserPort):
 
     def scroll(self, wait_seconds: int = 5) -> None:
         self.scrolls += 1
+
+    def suspend_response_capture(self) -> None:
+        self.capture.append("off")
+
+    def resume_response_capture(self) -> None:
+        self.capture.append("on")
 
     def is_alive(self) -> bool:
         return not self.died
@@ -1365,6 +1373,61 @@ def test_check_authors_disconnect_stops() -> None:
         service.db.close()
 
 
+def test_check_authors_capture_scope() -> None:
+    section("[17h] 只读 SSR 的两趟把响应订阅摘掉；采集那条路一条都不许动")
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+        url = "https://www.douyin.com/user/MS4wLjABAAAA_new"
+        ghost = "https://www.douyin.com/user/MS4wLjABAAAA_ghost"
+        browser = FakeBrowser(front_data=new_author_front())
+        service = make_service(tmp, browser, FakeFetcher())
+
+        service.register_author(url)
+        check("加入清单这一趟先摘后挂", browser.capture == ["off", "on"], str(browser.capture))
+        check("这一趟本来就不取响应", browser.listened == [], str(browser.listened))
+
+        browser.capture.clear()
+        service.check_authors()
+        check("整批检测只开关一次（不是每位主播来回切）",
+              browser.capture == ["off", "on"], str(browser.capture))
+        check("检测更新不取响应", browser.listened == [], str(browser.listened))
+
+        browser.capture.clear()
+        browser.died = True           # 一开页面就炸，且接不回来：整批提前收手
+        browser.reconnect_ok = False
+        service.check_authors()
+        browser.died = False
+        browser.reconnect_ok = True
+        check("半路断连收手时订阅照样挂回", browser.capture == ["off", "on"],
+              str(browser.capture))
+
+        browser.capture.clear()
+        service.check_authors(ghost)  # 查无此人：提前 return，不该留下暂停态
+        check("提前结束的分支不碰订阅", browser.capture == [], str(browser.capture))
+        service.close()
+        service.db.close()
+
+    # 采集这条路**必须**挂着订阅：它的作品数据全靠响应流送来，摘了就静默什么都下不到
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+        url_a = "https://www.douyin.com/user/MS4wLjABAAAA_a"
+        collect = UrlFrontBrowser(
+            {url_a: author_front("MS4wLjABAAAA_a", "主播甲")},
+            payloads=[payload([video_aweme("7001", "甲的作品", "主播甲")])])
+        fetcher = FakeFetcher()
+        service = make_service(tmp, collect, fetcher)
+        service.db.upsert_author("MS4wLjABAAAA_a", "主播甲", folder_name="主播甲",
+                                 homepage_url=url_a, canonical_url=url_a)
+
+        service.download_authors()
+
+        check("采集整趟不碰订阅开关", collect.capture == [], str(collect.capture))
+        check("采集照旧从响应流里取数", bool(collect.listened), str(collect.listened))
+        check("采集确实下了东西", service.stats.success == 1, str(service.stats.as_dict()))
+        service.close()
+        service.db.close()
+
+
 def test_wait_front_page() -> None:
     section("[17e] 等首屏 SSR：数据当场就位就不等，晚到才轮询")
     with tempfile.TemporaryDirectory() as raw:
@@ -1681,6 +1744,7 @@ def main() -> int:
     test_check_authors_empty()
     test_check_authors_reconnect()
     test_check_authors_disconnect_stops()
+    test_check_authors_capture_scope()
     test_wait_front_page()
     test_short_link_entry()
     test_bulk_write_fallback()

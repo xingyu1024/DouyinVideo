@@ -117,7 +117,13 @@ class AuthorTasksMixin:
         target = self._resolve_url(url, "请输入主页链接（可直接粘贴整段分享文案）：")
         self.ctx.state("starting", f"加入主页清单：{target}")
         self.last_error = None
-        record, known = self._read_author_page(target)
+        # 与「检测更新」同一笔账：认身份只读页面 SSR，不取接口响应，
+        # 但订阅一开着，这一趟主页的几百条子资源就全得搬进内核（整趟只开关一次）
+        self.browser.suspend_response_capture()
+        try:
+            record, known = self._read_author_page(target)
+        finally:
+            self.browser.resume_response_capture()
         if not record:
             self._finish(False, "加入主页清单")
             return self.stats
@@ -206,55 +212,66 @@ class AuthorTasksMixin:
         missed = 0
         lost = False                # 整批是不是断在半路上
         reconnected = False         # 重接成功只说一次，别每位主播都复读一遍
-        for index, (row, url) in enumerate(targets, start=1):
-            if self.token.is_cancelled():
-                self.ctx.log("已停止，剩余主播未继续检查", "warn")
-                break
-            if not self._recover_browser():
-                self.ctx.log(
-                    f"{self._BROWSER_LOST}，从这一位起共 {total - index + 1} 位没检查成",
-                    "warn")
-                missed += total - index + 1
-                lost = True
-                break
-            # 任务条上那一根读的是这里：message 显示成"检查 3 / 6"
-            self.ctx.progress(index, total, "检查")
-            name = row["nickname"] or url
-            self.ctx.log(f"[{index}/{total}] 检查 {name}", "info")
-            try:
-                record, _ = self._read_author_page(url)
-            except Exception as exc:  # noqa: BLE001 - 单个主播失败不影响整批
+        # 这一趟一次 `take_responses` 都不调用，却要付订阅的钱：页面上挂着
+        # response 监听器，驱动才**逐条**把网络请求建成对象搬进内核，且页面活着
+        # 就一直登记着（实测 14 位主播一批约 4,962 条，内核活对象 +131MB；
+        # 摘掉订阅同一批只 +3.5MB）。整批只开关一次——每位来回切反而会在下一位
+        # goto 之前又把订阅挂回去。
+        self.browser.suspend_response_capture()
+        try:
+            for index, (row, url) in enumerate(targets, start=1):
+                if self.token.is_cancelled():
+                    self.ctx.log("已停止，剩余主播未继续检查", "warn")
+                    break
                 if not self._recover_browser():
-                    # 断连不是这一位的错：整句只报一次，剩余几位一起记数，
-                    # 也不往这些主播的档案上写 last_error（红点留给真出了问题的）
                     self.ctx.log(
-                        f"检查「{name}」时{self._BROWSER_LOST}"
-                        f"，含这一位共 {total - index + 1} 位没检查成", "warn")
+                        f"{self._BROWSER_LOST}，从这一位起共 {total - index + 1} 位没检查成",
+                        "warn")
                     missed += total - index + 1
                     lost = True
                     break
-                missed += 1
-                if not reconnected:
-                    # 只在这一句里说清"接回来了"，后面每位不必复读
-                    self.ctx.log("浏览器连接已重接，继续检查后面的主播", "warn")
-                    reconnected = True
-                self.ctx.log(f"检查「{name}」出错：{exc}", "error")
-                continue
-            if not record:
-                missed += 1
-                continue
-            before = int(row["total_works"] or 0)
-            after = int(record.get("total_works") or 0)
-            display = record.get("nickname") or name
-            if after > before:
-                grown.append((display, before, after))
-                self.ctx.log(
-                    f"  作品数 {before} → {after}，新增 {after - before} 条", "info")
-            else:
-                self.ctx.log(f"  作品数仍是 {after} 条，没有新增", "info")
-            gap = max(0, after - int(record.get("downloaded_count") or 0))
-            if gap:
-                behind.append((display, gap))
+                # 任务条上那一根读的是这里：message 显示成"检查 3 / 6"
+                self.ctx.progress(index, total, "检查")
+                name = row["nickname"] or url
+                self.ctx.log(f"[{index}/{total}] 检查 {name}", "info")
+                try:
+                    record, _ = self._read_author_page(url)
+                except Exception as exc:  # noqa: BLE001 - 单个主播失败不影响整批
+                    if not self._recover_browser():
+                        # 断连不是这一位的错：整句只报一次，剩余几位一起记数，
+                        # 也不往这些主播的档案上写 last_error（红点留给真出了问题的）
+                        self.ctx.log(
+                            f"检查「{name}」时{self._BROWSER_LOST}"
+                            f"，含这一位共 {total - index + 1} 位没检查成", "warn")
+                        missed += total - index + 1
+                        lost = True
+                        break
+                    missed += 1
+                    if not reconnected:
+                        # 只在这一句里说清"接回来了"，后面每位不必复读
+                        self.ctx.log("浏览器连接已重接，继续检查后面的主播", "warn")
+                        reconnected = True
+                    self.ctx.log(f"检查「{name}」出错：{exc}", "error")
+                    continue
+                if not record:
+                    missed += 1
+                    continue
+                before = int(row["total_works"] or 0)
+                after = int(record.get("total_works") or 0)
+                display = record.get("nickname") or name
+                if after > before:
+                    grown.append((display, before, after))
+                    self.ctx.log(
+                        f"  作品数 {before} → {after}，新增 {after - before} 条", "info")
+                else:
+                    self.ctx.log(f"  作品数仍是 {after} 条，没有新增", "info")
+                gap = max(0, after - int(record.get("downloaded_count") or 0))
+                if gap:
+                    behind.append((display, gap))
+        finally:
+            # 必须挂回来：采集与单条作品靠 `take_responses` 取数，订阅没恢复就是
+            # 静默什么都下不到。异常、取消、断连提前收手都走这一条。
+            self.browser.resume_response_capture()
 
         self._finish(True, "检测更新")
         self._report_check(grown, behind, missed, total, one, lost)

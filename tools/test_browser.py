@@ -568,8 +568,8 @@ for _fake in (
 
 _kept = [r.url for r in _resp_browser._responses]
 check("JSON 接口响应被留下", any("aweme/post" in u for u in _kept), str(_kept))
-# 图片/JS/CSS 是页面上数量最多的响应，留它们等于让 Playwright 把 body
-# 一直缓存在 driver 里（长会话内存增长的主因）
+# 图片/JS/CSS 是页面上数量最多的响应，留它们只是把我们自己的列表撑大几千项
+# （长会话内存的账在订阅上，不在这里 —— 见【16】与 `_set_response_capture`）
 check("图片/JS/CSS 不再留存", not any(
     u.endswith((".jpeg", ".js", ".css")) for u in _kept), str(_kept))
 check("拿不到 content-type 时照旧留存（宁可多留不改行为）",
@@ -818,6 +818,101 @@ finally:
         os.environ.pop(browser_mod.BOOTSTRAP_MODE_ENV, None)
     else:
         os.environ[browser_mod.BOOTSTRAP_MODE_ENV] = _saved_bootstrap_env
+
+# ============================================================ 【16】
+section("【16】响应订阅按任务开关：不取数的一趟，一条网络对象都不该搬进内核")
+
+
+class _SubPage:
+    """只记订阅账的假页面。
+
+    Playwright 是**订阅制**的：页面上有了第一个 response 监听器，驱动侧才发
+    `updateSubscription`，从此每条网络请求都建一对 Request/Response 搬进内核，
+    且只有驱动发 `__dispose__` 才摘牌（页面活着就不发）。所以"有没有监听器"
+    不是效率问题，而是这条搬运线开不开着 —— 检测更新那种只读 SSR 的一趟
+    压根不调用 `take_responses`，却为每位主播几百条子资源付了对象钱。
+    """
+
+    def __init__(self) -> None:
+        self.handlers: List[Any] = []
+        self.subscribes = 0
+        self.unsubscribes = 0
+
+    def on(self, event: str, handler: Any) -> None:
+        self.handlers.append(handler)
+        self.subscribes += 1
+
+    def remove_listener(self, event: str, handler: Any) -> None:
+        if handler in self.handlers:
+            self.handlers.remove(handler)
+            self.unsubscribes += 1
+
+
+_pages: List[_SubPage] = []
+_saved_attach16 = browser_mod.PlaywrightBrowser._attach_remote
+_saved_bootstrap16 = browser_mod.PlaywrightBrowser._bootstrap
+
+
+def _fake_attach16(self) -> None:
+    """每次建连都给一张全新的空白页（重接换的就是整个 page）。"""
+    page = _SubPage()
+    _pages.append(page)
+    self.page = page
+    self._attached = True
+
+
+browser_mod.PlaywrightBrowser._attach_remote = _fake_attach16
+browser_mod.PlaywrightBrowser._bootstrap = lambda self: None
+try:
+    _cap = browser_mod.PlaywrightBrowser(cdp_endpoint="http://127.0.0.1:9600")
+    _cap.ensure_ready()
+    _p0 = _pages[-1]
+    check("没暂停时一建连就挂着监听器（老行为）", _p0.subscribes == 1 and bool(_p0.handlers),
+          str(_p0.subscribes))
+    _cap._responses = ["建连期间攒下的占位响应"]
+    _cap.suspend_response_capture()
+    check("摘订阅：监听器从页面上取下", _p0.unsubscribes == 1 and not _p0.handlers,
+          str((_p0.subscribes, _p0.unsubscribes, _p0.handlers)))
+    check("摘订阅：顺手丢掉已攒的缓冲（没人会在这趟里取它）", _cap._responses == [],
+          str(_cap._responses))
+    _cap.suspend_response_capture()
+    check("再摘一次不多发（幂等）", _p0.unsubscribes == 1, str(_p0.unsubscribes))
+    _cap.resume_response_capture()
+    check("挂回订阅：监听器重新在页面上", _p0.subscribes == 2 and bool(_p0.handlers),
+          str((_p0.subscribes, len(_p0.handlers))))
+    _cap.resume_response_capture()
+    check("再挂一次不多挂（幂等）", _p0.subscribes == 2, str(_p0.subscribes))
+
+    _no_page = browser_mod.PlaywrightBrowser()
+    _no_page.suspend_response_capture()      # 还没建连就摘：只能记标志，不能碰页面
+    _no_page.resume_response_capture()
+    check("没有页面时开关也不炸", _no_page.page is None and not _no_page._responses)
+
+    # ② 断连重接会重新走一遍 `ensure_ready`，而暂停态必须跟着新页面继续：
+    #    半批偷偷开始发货，就又涨回每批一百多 MB
+    _paused = browser_mod.PlaywrightBrowser(cdp_endpoint="http://127.0.0.1:9601")
+    _paused.suspend_response_capture()
+    _paused.ensure_ready()
+    _p1 = _pages[-1]
+    check("暂停中建起来的连接不挂监听器", _p1.subscribes == 0 and not _p1.handlers,
+          str(_p1.subscribes))
+    _paused.resume_response_capture()
+    check("恢复时在当下这张页面上补挂", _p1.subscribes == 1 and bool(_p1.handlers),
+          str(_p1.subscribes))
+
+    # ③ 换掉的是一张空白页：留着"上次已经挂过了"的印象，重接回来的页面就没人挂
+    #    监听器，而采集那条路的症状是静默取不到数
+    _live = browser_mod.PlaywrightBrowser(cdp_endpoint="http://127.0.0.1:9602")
+    _live.ensure_ready()
+    _live._abort_init()                    # 断连复位：页面没了、_ready 也清了
+    _live.resume_response_capture()        # 此刻没连接，只该把暂停标志解掉
+    _live.ensure_ready()                   # 重接
+    _p2 = _pages[-1]
+    check("重接回来的新页面按当下状态挂回监听器",
+          _p2.subscribes == 1 and bool(_p2.handlers), str(_p2.subscribes))
+finally:
+    browser_mod.PlaywrightBrowser._attach_remote = _saved_attach16
+    browser_mod.PlaywrightBrowser._bootstrap = _saved_bootstrap16
 
 # ============================================================ 汇总
 

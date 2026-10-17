@@ -330,6 +330,23 @@ class BrowserPort(abc.ABC):
         """
         return False
 
+    def suspend_response_capture(self) -> None:
+        """这一趟不打算取接口响应：把响应订阅摘掉。
+
+        **不是抽象方法**：订阅是 Playwright 那种实现的细节，桩没有"订阅"可言，
+        默认什么都不做。真实现里这条很重要 —— 页面上有了第一个 `response`
+        监听器，驱动才开始**逐条**把网络请求建成对象搬进内核，而且页面活着
+        就一直挂在登记表上；只读 SSR 的那些任务（检测更新、加入清单）一次
+        `take_responses` 都不调用，却要为每位主播的几百条子资源付这份钱。
+        """
+
+    def resume_response_capture(self) -> None:
+        """恢复响应订阅（默认不做，理由与 `suspend_response_capture` 相同）。
+
+        调用方要用 `try/finally` 包住暂停区间：采集、单条作品这些路靠
+        `take_responses` 取数，订阅没挂回来就是**静默下不到东西**。
+        """
+
     @abc.abstractmethod
     def home(self) -> None:
         """回到空白页，一次任务结束后调用。"""

@@ -168,6 +168,11 @@ class PlaywrightBrowser(BrowserPort):
         self.context = None
         self.page = None
         self._responses: List[Any] = []
+        # 响应订阅的两枚状态：`_capturing` 是"页面上现在挂着监听器吗"，
+        # `_capture_paused` 是"这一趟任务要不要订阅"。断线重接会换掉整个 page，
+        # 建连时得照着后者决定挂不挂，否则半批偷偷开始发货。
+        self._capturing = False
+        self._capture_paused = False
         # 只有走完 _bootstrap 才算真就绪。不能用 `browser is not None` 当判据：
         # 连接/启动半途失败时 browser 已经有值，那样会看着"就绪"其实什么都不能用。
         self._ready = False
@@ -215,9 +220,56 @@ class PlaywrightBrowser(BrowserPort):
                 self._abort_init()
                 raise
 
-            self.page.on("response", self._on_response)
+            # 新建/重接回来的是一张**全新页面**，上面还没有任何监听器：
+            # 先把状态归零再按暂停标志决定挂不挂，否则上次连接留下的 True
+            # 会让这里以为"已经挂过了"，采集那条路静默取不到数。
+            self._capturing = False
+            self._set_response_capture(not self._capture_paused)
             self._bootstrap()
             self._ready = True
+
+    def _set_response_capture(self, enabled: bool) -> None:
+        """挂上/摘掉 `response` 监听器 —— 这条订阅就是驱动发不发货的开关。
+
+        Playwright 是按需搬运的：第一个监听器让驱动侧发 `updateSubscription`，
+        从此**每一条**网络请求都在内核里建成一对 Request/Response 对象、把整段
+        协议消息存进它们的初值，并登记在 `Connection._objects` 上；那份登记只有
+        驱动发 `__dispose__` 才解除，而页面活着它就不发。实测「检测更新」14 位
+        主播一批约 4,962 条，内核活对象 +131MB、驱动 +140MB；把监听器摘掉之后
+        同一批只 +3.5MB。取不取数据是 `_responses` 那张列表的事，而**订阅本身就值
+        这么多钱**，所以我们这边的过滤与排空都动不到它。
+
+        失败只说明这条连接已经不行了：订阅状态按"没挂上"记，任务该由断连那条路
+        去处理，不该让一次内存洁癖盖掉原始异常。
+        """
+        if self.page is None or enabled == self._capturing:
+            return
+        try:
+            if enabled:
+                self.page.on("response", self._on_response)
+            else:
+                self.page.remove_listener("response", self._on_response)
+        except Exception as exc:  # noqa: BLE001
+            self.ctx.log(f"响应订阅{'挂上' if enabled else '摘掉'}失败：{exc}", "warn")
+            return
+        self._capturing = enabled
+
+    def suspend_response_capture(self) -> None:
+        """这一趟不取接口响应：连订阅一起摘掉，别让整页子资源搬进内核。
+
+        给「检测更新」与「加入主页清单」用——它们只读页面 SSR，一次
+        `take_responses` 都不调用。暂停态要记在标志上而不是只动页面：
+        区间里若断了线重接，`ensure_ready` 会照标志决定新页面挂不挂。
+        """
+        self._capture_paused = True
+        self._set_response_capture(False)
+        self._responses = []
+
+    def resume_response_capture(self) -> None:
+        """恢复订阅。调用方必须 `try/finally` 包住暂停区间（见 `BrowserPort`）。"""
+        self._capture_paused = False
+        if self._ready:
+            self._set_response_capture(True)
 
     def _abort_init(self) -> None:
         """初始化中途失败的回滚：停掉 Playwright 驱动、把字段复位。
@@ -636,10 +688,14 @@ class PlaywrightBrowser(BrowserPort):
         """只留下"可能是要解析的接口数据"的响应。
 
         这里过去是「status == 200 就 append」，于是页面上每一张图、每一个 JS/CSS
-        分片都被留了下来。**代价不只是 Python 这边的列表长度**：Playwright 的
-        Response 会把 body 缓存在 driver 进程里，直到这个对象被回收 —— 抖音主页
-        是无限滚动 + 懒加载图片，采一轮下来留下的量相当可观，而真正会被
-        `take_responses` 取走解析的只有那几个 JSON 接口。
+        分片都进了我们这张列表。抖音主页是无限滚动 + 懒加载图片，采一轮下来列表
+        能塞几千项，而真正会被 `take_responses` 取走解析的只有那几个 JSON 接口。
+
+        **但这条过滤不是内存的账**：原先这里写着"Response 会把 body 缓存在 driver
+        进程里"，实测不成立 —— 对留存下来的响应逐条试 `.body()`，报的全是
+        `No resource with given identifier`，驱动侧早就不认这些正文了。每条响应
+        值多少钱由**订阅**决定（见 `_set_response_capture`），不在这张列表上；
+        列表只决定我们这边多攥着几个对象、多试几次注定失败的解析。
 
         过滤条件刻意保守：只在 content-type **明确不是 JSON** 时丢弃。
         拿不到 content-type（个别接口不给）时照旧留存，宁可多留也不改变行为。
