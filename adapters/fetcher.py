@@ -36,6 +36,18 @@ DEFAULT_HEADERS = {
     "referer": DEFAULT_REFERER,
 }
 
+# 视频文件的"能不能播"由容器里的 sample entry 决定，与扩展名无关。
+# 这四个是 Electron/Chromium 认识的：hvc1/hev1 = HEVC，avc1 = H.264，av01 = AV1。
+PLAYABLE_VIDEO_CODECS = ("hvc1", "hev1", "avc1", "av01")
+# 抖音会发、但 Chromium 没有解码器的：bvc2 = ByteVC2（2026-10-17 真机遇到）。
+# 这类流**不报错**：容器读得完、尺寸也对，只是解不出画面 —— 用户看到的是
+# "只有声音没有视频"。存下来还会被 skip_existing 永久保活，所以必须在落盘时判掉。
+UNPLAYABLE_VIDEO_CODECS = ("bvc2",)
+
+
+class UnplayableCodecError(RuntimeError):
+    """视频流本身能下完，但编码解不了（如 ByteVC2）：不值得重试。"""
+
 
 class RequestsFetcher(FetcherPort):
     """requests 实现的下载器。"""
@@ -107,6 +119,24 @@ class RequestsFetcher(FetcherPort):
         if skip_existing is not None:
             self.skip_existing = bool(skip_existing)
 
+    @staticmethod
+    def sniff_video_codec(path: str) -> str:
+        """读文件头认视频编码（fourcc）。认不出返回空串。
+
+        只读前 64KB：抖音的 mp4 都是 moov 在前（实测），`stsd` 里的 sample entry
+        四个字母就在开头这段。认不出时**当没事**——判"能不能播"只在拿到确定证据
+        时才下结论，不能因为布局不同就把正常文件拒了。
+        """
+        try:
+            with open(path, "rb") as handle:
+                head = handle.read(65536)
+        except OSError:
+            return ""
+        for codec in UNPLAYABLE_VIDEO_CODECS + PLAYABLE_VIDEO_CODECS:
+            if codec.encode("ascii") in head:
+                return codec
+        return ""
+
     def download(
         self,
         job: DownloadJob,
@@ -147,8 +177,24 @@ class RequestsFetcher(FetcherPort):
                     last_error = f"文件异常，仅 {size} 字节"
                     raise ValueError(last_error)
                 os.replace(part, dest)
+                if job.kind == "video":
+                    codec = self.sniff_video_codec(dest)
+                    if codec in UNPLAYABLE_VIDEO_CODECS:
+                        # 下完了也播不了：删掉并直接失败，别让它长成"下好了"的记录。
+                        # 不重试 —— 字节已经完整，重试只会拿到同一种流。
+                        self._remove(dest)
+                        raise UnplayableCodecError(
+                            f"这段视频是 {codec} 编码（ByteVC2），内置播放器解不了，"
+                            "已丢弃；换一条作品或稍后重试"
+                        )
                 observer.on_finish(slot, DownloadResult(job=job, ok=True, size=size))
                 return DownloadResult(job=job, ok=True, size=size)
+            except UnplayableCodecError as exc:
+                last_error = str(exc)
+                self._remove(part)
+                result = DownloadResult(job=job, ok=False, error=last_error)
+                observer.on_finish(slot, result)
+                return result
             except CancelledError:
                 # 用户点了停止：立刻收工，别把它当成一次可重试的失败
                 self._remove(part)

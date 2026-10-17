@@ -155,6 +155,12 @@ def main() -> int:
         (source / f"file_{i:03d}.bin").write_bytes(data)
         (source / "slow" / f"file_{i:03d}.bin").write_bytes(data)
 
+    # 假 mp4：只在文件头放一个 sample entry 的 fourcc，够 sniff_video_codec 认。
+    (source / "bvc2_sample.mp4").write_bytes(
+        b"\x00\x00\x00\x20ftypisom" + b"\x00" * 48 + b"bvc2" + b"\x00" * 5000)
+    (source / "hvc1_sample.mp4").write_bytes(
+        b"\x00\x00\x00\x20ftypisom" + b"\x00" * 48 + b"hvc1" + b"\x00" * 5000)
+
     httpd, base_url = start_server(source)
     print(f"本地测试服务：{base_url}\n")
 
@@ -273,6 +279,33 @@ def main() -> int:
               "HTML" in (results4b[0].error or ""), results4b[0].error)
         check("风控页没有被写成媒体文件", not risk_dest.exists())
         pool4b.shutdown()
+
+        # 4c. ByteVC2：抖音会给部分作品只发这种流，Chromium 没有解码器 ——
+        #     容器读得完、尺寸也对、不报错，用户只听到声音。存下来还会被
+        #     skip_existing 永久保活，所以必须在落盘那一刻判掉。
+        section("[4c] ByteVC2 流下完了也必须判失败")
+        pool4c = DownloadPool(RequestsFetcher(timeout=10, retries=0), NullContext(),
+                              PoolConfig(workers=1, retries=0), PeakObserver())
+        bv_dest = dest / "bvc2.mp4"
+        bv = [DownloadJob(url=f"{base_url}/bvc2_sample.mp4", dest=str(bv_dest),
+                          title="bvc2.mp4", kind="video", min_size=1024)]
+        results4c = pool4c.run(bv)
+        check("bvc2 判失败（不是「下好了」）",
+              bool(results4c) and not results4c[0].ok, str(results4c[:1]))
+        check("失败原因点明编码解不了",
+              "bvc2" in (results4c[0].error or "")
+              and "解不了" in (results4c[0].error or ""), results4c[0].error)
+        check("不留下解不了的文件（否则会被 skip_existing 保活）",
+              not bv_dest.exists())
+        # 反向：正常编码照常成功 —— 否则"一律失败"也能让上面三条全绿
+        ok_dest = dest / "hvc1.mp4"
+        results4d = pool4c.run([DownloadJob(url=f"{base_url}/hvc1_sample.mp4",
+                                            dest=str(ok_dest), title="hvc1.mp4",
+                                            kind="video", min_size=1024)])
+        check("HEVC 文件照常下完（反向）",
+              bool(results4d) and results4d[0].ok and ok_dest.exists(),
+              str(results4d[:1]))
+        pool4c.shutdown()
 
         # 5. 过小文件视为异常
         section("[5] 小于阈值视为异常文件")

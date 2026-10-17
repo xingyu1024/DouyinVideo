@@ -34,6 +34,9 @@ LOG_STREAM_VUE = (ROOT / "ui" / "src" / "components" / "LogStream.vue").read_tex
     encoding="utf-8"
 )
 MAIN_JS = (ROOT / "ui" / "electron" / "main.js").read_text(encoding="utf-8")
+PREVIEW_VUE = (ROOT / "ui" / "src" / "components" / "MediaPreview.vue").read_text(
+    encoding="utf-8"
+)
 
 
 def scenario_reconnect_guard() -> None:
@@ -198,6 +201,27 @@ def scenario_cookie_push_lands_after_success() -> None:
           bool(re.search(r'cookieSignature = "";\s*await pushCookies\("cleared"\);', MAIN_JS)))
 
 
+def scenario_preview_undecodable() -> None:
+    """预览必须能识别「有音无画」：容器读得完、尺寸也有，但一帧都解不出来。
+
+    ByteVC2（`bvc2`）就是这样：不报错、`error` 不触发、`videoWidth` 正常，
+    用户听到声音看到黑屏。老判据只看 `videoWidth == 0` 与 `error.code == 4`，
+    对这类流一枪不放 —— 必须靠"播放后一帧都没来"来兜。
+    """
+    section("[8] 预览兜底：有音无画也要说清")
+    check("用 requestVideoFrameCallback 判真实出帧",
+          "requestVideoFrameCallback" in PREVIEW_VUE)
+    check("判定窗口是命名常量（不散落 1500）",
+          "const FRAME_PROBE_MS = 1500;" in PREVIEW_VUE)
+    check("playing 时才开始探（挂载即探会把还没解码的正常视频误判）",
+          '@playing="onVideoPlaying"' in PREVIEW_VUE)
+    check("换条记录与关窗都要撤探针（不留悬空定时器）",
+          PREVIEW_VUE.count("clearFrameProbe()") >= 3
+          and "clearFrameProbe();" in PREVIEW_VUE)
+    check("提示文案说清是编码问题、且不只提 HEVC",
+          "内置播放器解不了" in PREVIEW_VUE and "ByteVC2" in PREVIEW_VUE)
+
+
 if __name__ == "__main__":
     print("=" * 60)
     print("前端 store 源码守卫（不依赖 node 与 Electron）")
@@ -209,4 +233,5 @@ if __name__ == "__main__":
     scenario_cookie_push_lands_after_success()
     scenario_author_collect_queue()
     scenario_home_queue_reuses_batch_progress()
+    scenario_preview_undecodable()
     finish()

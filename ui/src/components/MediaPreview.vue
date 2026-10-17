@@ -31,6 +31,17 @@ const emit = defineEmits(["update:show"]);
 const failed = ref(false);
 const undecodable = ref(false);
 
+/** 「一帧都没解出来」的判定窗口（毫秒）。见 onVideoPlaying。 */
+const FRAME_PROBE_MS = 1500;
+let frameTimer = null;
+
+function clearFrameProbe() {
+  if (frameTimer) {
+    clearTimeout(frameTimer);
+    frameTimer = null;
+  }
+}
+
 const tag = computed(() => previewTag(props.row));
 const url = computed(() => mediaSrc(props.row));
 const canRender = computed(
@@ -40,7 +51,8 @@ const canRender = computed(
 const hint = computed(() => {
   if (failed.value) return "文件读不出来，可能已被移动或删除";
   if (undecodable.value) {
-    return "这个视频是 HEVC 编码，内置播放器解不了 —— 点「用系统播放器打开」直接播放，或到所在文件夹用本地播放器看";
+    return "这个视频的编码（HEVC / ByteVC2 这类）内置播放器解不了 —— "
+      + "点「用系统播放器打开」直接播放，或到所在文件夹用本地播放器看";
   }
   return "暂不支持预览此类型";
 });
@@ -51,6 +63,7 @@ watch(
   () => {
     failed.value = false;
     undecodable.value = false;
+    clearFrameProbe();
   }
 );
 
@@ -63,6 +76,31 @@ watch(
  */
 function onVideoMeta(event) {
   if (!event.target.videoWidth) undecodable.value = true;
+}
+
+/**
+ * 有音无画：容器读得完、`videoWidth` 也有，但一帧画面都解不出来。
+ *
+ * 这是 ByteVC2（`bvc2`）那一类"容器认识、解码器没有"的编码在 Chromium 上的表现 ——
+ * 抖音现在会给部分作品只发这种流。它**不报错**：`error` 不触发、`loadedmetadata`
+ * 正常、尺寸也对，用户听到声音、看到黑屏，只能以为"预览又坏了"。
+ *
+ * 判据用 `requestVideoFrameCallback`：真解出画面就会回调；1.5 秒一帧都没有，
+ * 就按"解不了"处理（这个时长要盖住首帧解码，又不能让人对着黑屏干等）。
+ */
+function onVideoPlaying(event) {
+  const el = event.target;
+  if (!el || typeof el.requestVideoFrameCallback !== "function" || frameTimer) return;
+  el.requestVideoFrameCallback(() => {
+    if (frameTimer) {
+      clearTimeout(frameTimer);
+      frameTimer = null;
+    }
+  });
+  frameTimer = setTimeout(() => {
+    frameTimer = null;
+    if (el && !el.paused) undecodable.value = true;
+  }, FRAME_PROBE_MS);
 }
 
 /**
@@ -103,6 +141,7 @@ function trackMedia(el) {
 }
 
 function releaseMedia() {
+  clearFrameProbe();
   const el = liveMedia;
   liveMedia = null;
   if (!el) return;
@@ -157,6 +196,7 @@ onBeforeUnmount(() => {
           :ref="trackMedia"
           :src="url" controls autoplay
           class="preview-media" @loadedmetadata="onVideoMeta" @error="onVideoError"
+          @playing="onVideoPlaying"
         />
         <img
           v-else-if="tag === 'img'"
