@@ -869,101 +869,106 @@ onUnmounted(() => {
 
         <!-- 数据与诊断 -->
         <div v-else class="diag" data-test="diag-panel">
-          <div class="strip">
-            <span v-for="s in RUN_STATS" :key="s.label" class="kv">
-              <i>{{ s.label }}</i><b>{{ s.value }}</b>
-            </span>
-          </div>
-          <div class="strip">
-            <span v-for="s in DATA_STATS" :key="s.label" class="kv">
-              <i>{{ s.label }}</i><b>{{ s.value }}</b>
-            </span>
-          </div>
-
-          <!-- 进程内存读数（T12）：只读、3 秒采一次、只在本页可见时采 -->
-          <div class="mem-box" data-test="mem-readout">
-            <div class="mem-head">
-              <span class="mem-title">进程内存</span>
-              <span class="mem-sub">工作集 · 打开本页时每 3 秒采一次</span>
+          <!-- 左信息栏：六块事实（摘要 ×2 / 内存 / 路径 / 更新 / 操作）。
+               它们比一屏高时自己滚，绝不挤占右边日志 —— 用户 2026-10-17：
+               「日志查看窗口太小了」，量下来日志只分到 154px（面板 749px）。 -->
+          <div class="diag-side">
+            <div class="strip">
+              <span v-for="s in RUN_STATS" :key="s.label" class="kv">
+                <i>{{ s.label }}</i><b>{{ s.value }}</b>
+              </span>
             </div>
-            <div v-if="MEMORY_ROWS.length" class="mem-rows">
-              <div v-for="row in MEMORY_ROWS" :key="row.label" class="mem-row">
-                <span class="mem-label">{{ row.label }}</span>
-                <b class="num mem-value">{{ row.value }}</b>
-                <span class="mem-peak num">{{ row.detail }}</span>
+            <div class="strip">
+              <span v-for="s in DATA_STATS" :key="s.label" class="kv">
+                <i>{{ s.label }}</i><b>{{ s.value }}</b>
+              </span>
+            </div>
+
+            <!-- 进程内存读数（T12）：只读、3 秒采一次、只在本页可见时采 -->
+            <div class="mem-box" data-test="mem-readout">
+              <div class="mem-head">
+                <span class="mem-title">进程内存</span>
+                <span class="mem-sub">工作集 · 打开本页时每 3 秒采一次</span>
+              </div>
+              <div v-if="MEMORY_ROWS.length" class="mem-rows">
+                <div v-for="row in MEMORY_ROWS" :key="row.label" class="mem-row">
+                  <span class="mem-label">{{ row.label }}</span>
+                  <b class="num mem-value">{{ row.value }}</b>
+                  <span class="mem-peak num">{{ row.detail }}</span>
+                </div>
+              </div>
+              <div v-else class="mem-empty">读不到进程读数（浏览器调试下没有这条通道）</div>
+              <div class="mem-foot">
+                合计 <b class="num">{{ MEMORY_TOTAL }}</b>
+                <span v-if="memoryAt" class="mem-stamp">· 采样于 {{ memoryAt }}</span>
               </div>
             </div>
-            <div v-else class="mem-empty">读不到进程读数（浏览器调试下没有这条通道）</div>
-            <div class="mem-foot">
-              合计 <b class="num">{{ MEMORY_TOTAL }}</b>
-              <span v-if="memoryAt" class="mem-stamp">· 采样于 {{ memoryAt }}</span>
-            </div>
-          </div>
 
-          <div class="paths">
-            <div v-for="p in PATHS" :key="p.label" class="path-row">
-              <span class="path-label">{{ p.label }}</span>
-              <span class="path-value mono" :title="p.value">{{ p.value }}</span>
-              <n-button quaternary size="tiny" @click="copyPath(p.value)">
-                <template #icon><AppIcon name="copy" :size="13" /></template>
-                复制
-              </n-button>
-              <n-button v-if="p.open" quaternary size="tiny" @click="openPath(p.value)">
-                <template #icon><AppIcon name="openFolder" :size="13" /></template>
-                打开
-              </n-button>
-            </div>
-          </div>
-
-          <div class="update-box" data-test="update-section">
-            <div class="update-head">
-              <div>
-                <div class="update-title">软件更新</div>
-                <div class="update-sub">安装版可就地下载并重启安装，便携版下载整份新包替换</div>
-              </div>
-              <div class="flex items-center gap-2">
-                <n-button
-                  v-if="hasNews" size="small" type="primary"
-                  data-test="update-open" @click="openUpdateDialog"
-                >
-                  查看详情
+            <div class="paths">
+              <div v-for="p in PATHS" :key="p.label" class="path-row">
+                <span class="path-label">{{ p.label }}</span>
+                <span class="path-value mono" :title="p.value">{{ p.value }}</span>
+                <n-button quaternary size="tiny" @click="copyPath(p.value)">
+                  <template #icon><AppIcon name="copy" :size="13" /></template>
+                  复制
                 </n-button>
-                <n-button
-                  size="small" type="primary" secondary
-                  :loading="checking" :disabled="!canCheck"
-                  data-test="update-check" @click="runUpdateCheck"
-                >
-                  <template #icon><AppIcon name="refresh" :size="14" /></template>
-                  检查更新
+                <n-button v-if="p.open" quaternary size="tiny" @click="openPath(p.value)">
+                  <template #icon><AppIcon name="openFolder" :size="13" /></template>
+                  打开
                 </n-button>
               </div>
             </div>
-            <div class="update-meta">
-              <span class="kv"><i>当前版本</i><b>{{ update.version || "—" }}</b></span>
-              <span class="kv"><i>安装形态</i><b>{{ updateModeLabel }}</b></span>
-              <span class="kv"><i>数据位置</i><b>{{ dataSourceLabel }}</b></span>
-              <span class="kv"><i>更新状态</i><b data-test="update-status" :data-state="update.state">{{ updateStateLabel }}</b></span>
-            </div>
-            <div class="update-message" :class="{ error: update.state === 'error' }">
-              {{ updateDetail }}
-            </div>
-            <div v-if="update.hint" class="update-hint">{{ update.hint }}</div>
-          </div>
 
-          <div class="ops">
-            <n-button size="small" type="primary" secondary @click="doBackup">
-              <template #icon><AppIcon name="save" :size="14" /></template>
-              备份配置库
-            </n-button>
-            <span class="flex-1" />
-            <n-button size="small" quaternary type="error" @click="askClearCookies">
-              <template #icon><AppIcon name="key" :size="14" /></template>
-              清空 Cookie
-            </n-button>
-            <n-button size="small" quaternary type="error" @click="askClearRecords">
-              <template #icon><AppIcon name="delete" :size="14" /></template>
-              清空下载记录
-            </n-button>
+            <div class="update-box" data-test="update-section">
+              <div class="update-head">
+                <div>
+                  <div class="update-title">软件更新</div>
+                  <div class="update-sub">安装版可就地下载并重启安装，便携版下载整份新包替换</div>
+                </div>
+                <div class="flex items-center gap-2">
+                  <n-button
+                    v-if="hasNews" size="small" type="primary"
+                    data-test="update-open" @click="openUpdateDialog"
+                  >
+                    查看详情
+                  </n-button>
+                  <n-button
+                    size="small" type="primary" secondary
+                    :loading="checking" :disabled="!canCheck"
+                    data-test="update-check" @click="runUpdateCheck"
+                  >
+                    <template #icon><AppIcon name="refresh" :size="14" /></template>
+                    检查更新
+                  </n-button>
+                </div>
+              </div>
+              <div class="update-meta">
+                <span class="kv"><i>当前版本</i><b>{{ update.version || "—" }}</b></span>
+                <span class="kv"><i>安装形态</i><b>{{ updateModeLabel }}</b></span>
+                <span class="kv"><i>数据位置</i><b>{{ dataSourceLabel }}</b></span>
+                <span class="kv"><i>更新状态</i><b data-test="update-status" :data-state="update.state">{{ updateStateLabel }}</b></span>
+              </div>
+              <div class="update-message" :class="{ error: update.state === 'error' }">
+                {{ updateDetail }}
+              </div>
+              <div v-if="update.hint" class="update-hint">{{ update.hint }}</div>
+            </div>
+
+            <div class="ops">
+              <n-button size="small" type="primary" secondary @click="doBackup">
+                <template #icon><AppIcon name="save" :size="14" /></template>
+                备份配置库
+              </n-button>
+              <span class="flex-1" />
+              <n-button size="small" quaternary type="error" @click="askClearCookies">
+                <template #icon><AppIcon name="key" :size="14" /></template>
+                清空 Cookie
+              </n-button>
+              <n-button size="small" quaternary type="error" @click="askClearRecords">
+                <template #icon><AppIcon name="delete" :size="14" /></template>
+                清空下载记录
+              </n-button>
+            </div>
           </div>
 
           <div class="logs">
@@ -1402,9 +1407,22 @@ onUnmounted(() => {
 .diag {
   flex: 1;
   min-height: 0;
+  display: grid;
+  /* 左信息栏固定 340px（六块事实的阅读宽度够），右边日志吃掉剩下的全部 ——
+     改前是单列纵向堆叠，六块固定高度一路挤下来，1440 下面板 749px 里日志只剩
+     154px（用户 2026-10-17：「日志查看窗口太小了」）。 */
+  grid-template-columns: 340px minmax(0, 1fr);
+  gap: var(--sp-md);
+}
+/* 左栏自己滚：六块比一屏高时不许去挤日志（日志区的高度只由窗口决定）。 */
+.diag-side {
+  min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: var(--sp-md);
+  overflow-y: auto;
+  padding-right: 2px;
 }
 .strip {
   flex: none;
@@ -1567,7 +1585,6 @@ onUnmounted(() => {
   gap: var(--sp-sm);
 }
 .logs {
-  flex: 1;
   min-height: 150px;
   display: flex;
   align-items: stretch;
@@ -1635,6 +1652,25 @@ onUnmounted(() => {
 }
 
 /* -------------------------------------------------- 响应式：窄窗堆叠 */
+/* 中宽（820~1280）：两栏还留得住，但右栏只剩 400 出头 —— 这时候日志的
+   「文件列 + 正文」再左右并排，正文就窄到每行只能放二十来个字符。改成文件列
+   在上（横向铺满、限高可滚），正文吃满整宽。 */
+@media (max-width: 1280px) {
+  .diag {
+    grid-template-columns: 300px minmax(0, 1fr);
+  }
+  .logs {
+    flex-direction: column;
+  }
+  .log-side {
+    width: 100%;
+    flex: none;
+  }
+  .log-files {
+    max-height: 150px;
+  }
+}
+
 @media (max-width: 820px) {
   .body {
     flex-direction: column;
@@ -1666,8 +1702,18 @@ onUnmounted(() => {
   .panel {
     flex: 1;
   }
+  /* 两栏在窄窗没有"另一半"可以并排：退回上下堆叠，日志保底 320px，
+     整块（左栏 + 日志）自己滚 —— 不许靠压日志换高度。 */
+  .diag {
+    grid-template-columns: minmax(0, 1fr);
+    overflow-y: auto;
+  }
+  .diag-side {
+    overflow: visible;
+  }
   .logs {
     flex-direction: column;
+    min-height: 320px;
   }
   .log-side {
     width: 100%;

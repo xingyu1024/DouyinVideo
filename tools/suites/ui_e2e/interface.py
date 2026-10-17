@@ -1493,6 +1493,30 @@ def _check_settings_and_tasks(page, home_input, row_count, switch):
     check("合计与采样时刻都写在块尾",
           bool(mem) and "合计" in mem["foot"] and "采样于" in mem["foot"],
           str(mem and mem["foot"])[:160])
+    # ---- 诊断区版式：日志必须吃掉面板的绝大部分高度（用户 2026-10-17：
+    #      「日志查看窗口太小了」—— 改前 1440 下面板 749px、日志只有 154px，
+    #      因为六块事实单列纵向堆叠、日志只能吃剩下的渣）。现在是两栏：
+    #      左信息栏（自己滚）+ 右侧日志通高。
+    geom = page.evaluate(
+        "() => { const d = document.querySelector('[data-test=\"diag-panel\"]');"
+        " if (!d) return null;"
+        " const side = d.querySelector('.diag-side');"
+        " const logs = d.querySelector('.logs');"
+        " if (!logs) return null;"
+        " return { diag: Math.round(d.getBoundingClientRect().height),"
+        "          logs: Math.round(logs.getBoundingClientRect().height),"
+        "          diagW: Math.round(d.getBoundingClientRect().width),"
+        "          side: side ? Math.round(side.getBoundingClientRect().width) : 0,"
+        "          logsW: Math.round(logs.getBoundingClientRect().width) }; }")
+    # 宽度也要钉住"并排"：只查 side >= 260 是白过的 —— 单列堆叠时它照样是满宽。
+    check("诊断区左侧是固定宽度的独立信息栏，与日志并排（不是上下堆叠）",
+          bool(geom) and 260 <= geom["side"] <= 420
+          and geom["logsW"] + geom["side"] + 8 <= geom["diagW"],
+          str(geom)[:200])
+    check("日志区吃掉诊断面板的绝大部分高度（两栏铺满）",
+          bool(geom) and geom["logs"] >= geom["diag"] * 0.85,
+          str(geom)[:200])
+
     # 反向：这块只属于诊断页 —— 切到外观就不该还在（那会变成常驻读数）。
     page.locator('[data-test="nav-appearance"]').first.click()
     page.wait_for_timeout(420)
