@@ -145,13 +145,23 @@ function decodeAuthor(value) {
     : { author_uid: "", author_name: body };
 }
 
-const authorOptions = computed(() => [
-  { label: "全部主播", value: "" },
-  ...data.recordAuthors.map((item) => ({
+/** 截断提示那一项的哨兵值：不是真主播，disabled 选不中，
+ * 也不会被 `u:` / `n:` 前缀的选中态回显误认。 */
+const AUTHOR_MORE = "__more__";
+
+const authorOptions = computed(() => {
+  const list = data.recordAuthors.map((item) => ({
     label: `${item.name}（${item.count}）`,
     value: encodeAuthor(item),
-  })),
-]);
+  }));
+  /* 下拉有上限（内核 RECORD_AUTHOR_LIMIT = 200，T13）：截断时补一行说明，
+     否则看着像"库里就这些人"。 */
+  const rest = data.recordAuthorTotal - data.recordAuthors.length;
+  if (rest > 0) {
+    list.push({ label: `还有 ${rest} 位未列出`, value: AUTHOR_MORE, disabled: true });
+  }
+  return [{ label: "全部主播", value: "" }, ...list];
+});
 
 /* 选中态从 slice 回显的那两个字段推回来 —— refreshMedia 是整份替换 slice 的，
    本地另存一份选中值会在下一次取数后被冲掉。 */

@@ -561,8 +561,13 @@ class ApiApp:
         `types` 是每种媒体类型的条数（媒体库页头那句「共 409 个 · 视频 336…」）。
         与下拉选项同理，它是**全库**计数、不跟着当前筛选走；界面负责把六种类型
         并成「视频 / 图片 / 音频 / 其他」四档再显示。
+
+        `author_total` 是下拉**该有**多少项（T13）：`authors` 有上限
+        （`RECORD_AUTHOR_LIMIT`），界面拿两者一比就知道有没有被截断，
+        有差额就补一句「还有 N 位未列出」。老内核没这个键 → 界面按"没截断"处理。
         """
         return {"authors": self.db.list_record_authors(),
+                "author_total": self.db.record_author_total(),
                 "types": self.db.record_type_counts()}
 
     def runs_payload(self, limit: int = 50, page: int = 1,

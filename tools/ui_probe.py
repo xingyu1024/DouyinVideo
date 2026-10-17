@@ -100,6 +100,22 @@ AUTHORS_ERR_BODY = json.dumps({
 # 一张图。桩一段流就能把它们演出来 —— 不碰库、不联网、也不真的下载。
 EVENTS_API = re.compile(r"/api/events")
 
+# T15：媒体库格子的实际尺寸（CSS）与 dpr。缩略图缓存按 MAX_EDGE=480 封顶，
+# 480 到底咬不咬得住只有量了才知道 —— 探针顺手打印一行，改 CSS / 改封顶前后
+# 各跑一次就能对照（2026-10-17 实测：dpr=1 下物理长边 305~329，封顶从未触发；D135）。
+TILE_METRICS_JS = """
+() => {
+  const wall = document.querySelector('[data-test="tile-wall"]');
+  if (!wall) return { error: '没有 tile-wall' };
+  const box = wall.querySelector('.tile-stage') || wall.querySelector('.tile');
+  if (!box) return { error: '没有格子' };
+  const r = box.getBoundingClientRect();
+  const cs = getComputedStyle(wall);
+  return { w: Math.round(r.width), h: Math.round(r.height),
+           dpr: window.devicePixelRatio || 1,
+           cols: cs.gridTemplateColumns.split(' ').filter(Boolean).length };
+}"""
+
 # 作品预览那张图的两条桩：/api/records（把一行的 file_exists 抹真、标成图片）
 # 与 /api/media（回一张画得出来的 SVG）。见 media_preview 的说明。
 # 用 `/api/records?` 精确匹配，别把 /api/records/filters、/api/records/clear 也吃进来。
@@ -888,6 +904,16 @@ def main() -> int:
         print("\n关键交互态：")
         missed = extra_scenes(page, out_dir)
         failed.extend(missed)
+
+        # T15：格子尺寸（只打印，不截图），与缩略图缓存的 MAX_EDGE 封顶对照着看。
+        if switch(page, "media"):
+            page.wait_for_timeout(900)
+            tile = page.evaluate(TILE_METRICS_JS) or {}
+            if tile and not tile.get("error"):
+                edge = max(tile["w"], tile["h"]) * tile["dpr"]
+                print(f"\n格子尺寸：{tile['w']}×{tile['h']} CSS @dpr{tile['dpr']}，"
+                      f"{tile.get('cols')} 列 —— 物理长边 {edge:.0f}px，"
+                      f"MAX_EDGE 480 {'已封顶' if edge > 480 else '未触发'}")
 
         if errors:
             print("\n控制台报错：")

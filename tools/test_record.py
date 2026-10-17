@@ -546,6 +546,16 @@ def scenario_record_filters() -> None:
             check("没有昵称的记录不进选项",
                   all(o["name"] for o in options), str(options))
             check("条数多的排前面", options[0]["name"] == "甲", str(options))
+            # —— 下拉上限与「该有多少项」（T13）——
+            head = db.list_record_authors(limit=2)
+            check("下拉限量生效，且顺序与不限量时一致（截断的总是尾部）",
+                  len(head) == 2 and head == options[:2],
+                  f"{[o['name'] for o in head]} vs {[o['name'] for o in options[:2]]}")
+            check("record_author_total 报的是该有的项数，不受 limit 影响",
+                  db.record_author_total() == len(options) == 4,
+                  f"{db.record_author_total()} / {len(options)}")
+            check("limit<=0 表示不限（内部调用与测试用）",
+                  len(db.list_record_authors(limit=0)) == 4)
         finally:
             db.close()
 

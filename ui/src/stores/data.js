@@ -24,9 +24,14 @@ export const data = reactive({
     // 筛选与排序档位。后端会原样回显，翻页后选中态不会丢
     author_uid: "", author_name: "", media_type: "", order: "published", dir: "desc",
   },
-  /** 「按主播筛选」下拉的选项（含每人条数）+ 每种媒体类型的全库条数。
-   * 单独取数，不跟着翻页重算。 */
+  /**
+   * 「按主播筛选」下拉的选项（含每人条数）+ 每种媒体类型的全库条数。
+   * 单独取数，不跟着翻页重算。
+   */
   recordAuthors: [],
+  /** 下拉**该有**多少项（T13）：`recordAuthors` 有 200 上限，两者一比就知道
+   * 有没有被截断。老内核不带这个键 → 停在 0 → 两个页面都不补提示。 */
+  recordAuthorTotal: 0,
   /** 每种媒体类型各有多少条（媒体库页头那句「共 409 个 · 视频 336…」）。
    * 键是后端的六种 media_type，界面再并成四档显示。 */
   recordTypes: {},
@@ -220,6 +225,9 @@ export async function refreshRecordFilters() {
   const result = await get("/api/records/filters");
   if (isStale("recordFilters", seq)) return result;
   if (Array.isArray(result.authors)) data.recordAuthors = result.authors;
+  if (Number.isFinite(Number(result.author_total))) {
+    data.recordAuthorTotal = Number(result.author_total);
+  }
   if (result.types && typeof result.types === "object") data.recordTypes = result.types;
   return result;
 }

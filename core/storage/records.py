@@ -13,6 +13,13 @@ from .constants import (
     _now,
 )
 
+# 「按主播筛选」下拉一次最多列多少位（T13）。
+#
+# 这是每次进记录页 / 媒体库都要拉的一次 GROUP BY，选项本身也是 DOM 节点。
+# 200 位已经盖住真实用量的两个数量级；超出的部分由界面用 `record_author_total()`
+# 算出差额报一句「还有 N 位未列出」，而不是把几百个 option 全铺出来。
+RECORD_AUTHOR_LIMIT = 200
+
 
 class RecordsMixin:
     """ConfigDB 的 download_record / task_run 读写能力。"""
@@ -321,7 +328,7 @@ class RecordsMixin:
         ).fetchall()
         return {str(r["media_type"] or ""): int(r["n"]) for r in rows}
 
-    def list_record_authors(self) -> List[Dict[str, Any]]:
+    def list_record_authors(self, limit: int = RECORD_AUTHOR_LIMIT) -> List[Dict[str, Any]]:
         """作品记录里出现过的主播，给界面「按主播筛选」下拉当选项。
 
         按 (sec_uid, 昵称) 一起归并，**不**只按 sec_uid：同一个人改过名会分成两行，
@@ -331,16 +338,38 @@ class RecordsMixin:
 
         条数多的排前面，同条数按昵称排，免得每次打开顺序都在跳。
         没有昵称的记录（单条作品下载没带作者信息）不进选项：空白项没法选。
+
+        **有条数上限**（T13）：这是每次进页面都要拉的一次 GROUP BY，全量铺进下拉
+        在几百位之后就是白白拖着走。`limit <= 0` 表示不限（内部调用与测试用）；
+        界面拿 `record_author_total()` 比一下就知道有没有被截断。
         """
-        rows = self.conn.execute(
+        sql = (
             "SELECT author_sec_uid, author_name, COUNT(*) AS n FROM download_record "
             "WHERE author_name <> '' "
             "GROUP BY author_sec_uid, author_name "
             "ORDER BY n DESC, author_name COLLATE NOCASE"
-        ).fetchall()
+        )
+        args: tuple = ()
+        if limit and limit > 0:
+            sql += " LIMIT ?"
+            args = (int(limit),)
+        rows = self.conn.execute(sql, args).fetchall()
         return [{"sec_uid": r["author_sec_uid"] or "",
                  "name": r["author_name"] or "",
                  "count": int(r["n"])} for r in rows]
+
+    def record_author_total(self) -> int:
+        """下拉该有多少项（不受 limit 影响），给界面判断"还有 N 位没列出来"。
+
+        口径必须与 `list_record_authors()` 的 GROUP BY 完全一致，否则截断提示
+        会算出一个不存在的差额。
+        """
+        return int(self.conn.execute(
+            "SELECT COUNT(*) FROM ("
+            "  SELECT 1 FROM download_record WHERE author_name <> '' "
+            "  GROUP BY author_sec_uid, author_name"
+            ")"
+        ).fetchone()[0])
 
     def delete_download_record(self, record_id: int) -> bool:
         """删一条下载记录。只删记录，磁盘文件一律不动（界面提示也是这么写的）。"""

@@ -417,6 +417,11 @@ def scenario_records_runs(client: Client, app: ApiApp) -> None:
     check("选项接口给出主播与条数", options.get("分页测试甲") == named_total,
           str(options)[:160])
     check("选项里没有空昵称项", bool(options) and all(options), str(options)[:160])
+    # T13：下拉有 200 上限，界面靠 author_total 与 len(authors) 的差额决定
+    # 要不要补「还有 N 位未列出」。这一档数据远不到上限，两者必须相等。
+    check("选项接口同时回「该有多少项」（截断差额的唯一来源）",
+          filters.get("author_total") == len(filters.get("authors", [])),
+          f"{filters.get('author_total')} vs {len(filters.get('authors', []))}")
 
     # ---- 服务端分页：runs
     _, runs_page = client.request("GET", "/api/runs?page=1&page_size=2")

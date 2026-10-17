@@ -1815,6 +1815,73 @@ def _check_overlays(page, switch) -> None:
           surfaces["caret"] == surfaces["caretWant"], str(surfaces)[:200])
 
 
+AUTHOR_FILTERS_STUB = json.dumps({
+    "authors": [{"sec_uid": "UID_A", "name": "沙箱甲作者", "count": 12},
+                {"sec_uid": "UID_B", "name": "沙箱乙作者", "count": 3}],
+    "author_total": 250,
+    "types": {"video": 10, "image_album": 2},
+}, ensure_ascii=False)
+
+AUTHOR_OPTIONS_JS = """
+() => [...document.querySelectorAll('.n-base-select-option')].map((e) => ({
+  text: e.innerText.trim(),
+  off: e.classList.contains('n-base-select-option--disabled')
+       || e.getAttribute('aria-disabled') === 'true',
+}))
+"""
+
+
+def _check_author_limit(page, switch) -> None:
+    """主播下拉的 200 上限与「还有 N 位未列出」（T13）。
+
+    真数据凑不出 250 位主播，所以靠桩：内核回 2 个选项 + author_total=250，
+    界面必须补一行**不可选**的第 4 项。反向那半条用真实数据验 —— 没截断时
+    一个 disabled 项都不许有，否则"永远补一行"这种错也会绿。
+    """
+    filters_api = re.compile(r"/api/records/filters")
+
+    def stub(route):
+        route.fulfill(status=200, content_type="application/json",
+                      body=AUTHOR_FILTERS_STUB)
+
+    page.route(filters_api, stub)
+    page.reload(wait_until="domcontentloaded")
+    page.wait_for_selector("[data-page]", timeout=10000)
+    try:
+        switch(page, "media")
+        page.wait_for_timeout(800)
+        page.locator('[data-test="media-author"]').click()
+        page.wait_for_timeout(460)
+        rows = page.evaluate(AUTHOR_OPTIONS_JS) or []
+        check("截断时下拉补一行「还有 N 位未列出」且不可选",
+              len(rows) == 4 and rows[-1]["off"] is True
+              and "248" in rows[-1]["text"], str(rows)[:240])
+    finally:
+        page.unroute(filters_api)
+        try:
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(300)
+        except Exception:  # noqa: BLE001
+            pass
+        page.reload(wait_until="domcontentloaded")
+        page.wait_for_selector("[data-page]", timeout=10000)
+        page.wait_for_timeout(1600)
+
+    # 反向：真实数据远不到上限，不许冒出不可选项
+    switch(page, "media")
+    page.wait_for_timeout(1000)
+    page.locator('[data-test="media-author"]').click()
+    page.wait_for_timeout(460)
+    rows = page.evaluate(AUTHOR_OPTIONS_JS) or []
+    check("没截断时一个不可选项都没有（防「永远补一行」的假绿）",
+          bool(rows) and all(not r["off"] for r in rows), str(rows)[:240])
+    try:
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(300)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _check_slot_linger(page, switch) -> None:
     """下载收尾的那一行必须真的退场（「下载中」不是一张永久清单）。
 
@@ -1899,6 +1966,7 @@ def check_interface(desktop: "Desktop") -> None:
         _check_settings_and_tasks(page, home_input, row_count, switch)
         _check_overlays(page, switch)
         _check_slot_linger(page, switch)
+        _check_author_limit(page, switch)
 
         switch(page, "home")
         check("界面没有控制台报错", not errors, "; ".join(errors[:3])[:300])
