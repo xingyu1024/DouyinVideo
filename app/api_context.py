@@ -249,6 +249,7 @@ class TaskRunner:
         bus: EventBroadcaster,
         cancel_token: Any = None,
         executor: Optional[Any] = None,
+        run_status: Optional[Callable[[], Dict[str, Any]]] = None,
     ) -> None:
         self.bus = bus
         self.token = cancel_token
@@ -266,6 +267,10 @@ class TaskRunner:
         self._home_done = 0
         # 待跑队列。只在 _lock 里动，元素是 (task_id, name, label, func, dedupe_key)。
         self._pending: Deque[Tuple[str, str, str, Callable[[], Any], str]] = deque()
+        # 落库状态的回调（由 ApiApp._current_run_info() 提供，读
+        # service.last_run）。**TaskRunner 自己不碰数据库**；没有回调时
+        # （CLI / 测试桩）end 事件一个增量字段都不加，行为与从前一致。
+        self._run_status = run_status
 
     @property
     def busy(self) -> bool:
@@ -404,6 +409,32 @@ class TaskRunner:
             task_id, name, label, func, dedupe_key = self._pending.popleft()
             self._start_locked(task_id, name, label, func, dedupe_key)
 
+    def _outcome_extra(self) -> Dict[str, Any]:
+        """end 事件附带的落库状态（断点续传的增量字段，2026-10-17）。
+
+        - `status`：该 run 落库后的状态（`completed` / `cancelled` / `failed`）；
+        - `resume`：`{"run_id": N}`，**仅 `cancelled` 时带**，界面据此出
+          「继续」入口（记录页按钮与走带条 stopped 态都认它）。
+
+        经 `run_status` 回调读（ApiApp._current_run_info → service.last_run），
+        取不到时（没有回调 / 服务不在场 / 这一场没有落库身份）返回空字典 ——
+        这两个键是**增量字段**，老消费者没有它们，行为与从前一致。
+        """
+        if self._run_status is None:
+            return {}
+        try:
+            info = self._run_status() or {}
+        except Exception:  # noqa: BLE001 - 读不到状态不该把任务收尾拖倒
+            return {}
+        status = str(info.get("status") or "")
+        if not status:
+            return {}
+        extra: Dict[str, Any] = {"status": status}
+        run_id = info.get("id")
+        if status == "cancelled" and run_id:
+            extra["resume"] = {"run_id": int(run_id)}
+        return extra
+
     def _run(
         self,
         task_id: str,
@@ -423,12 +454,22 @@ class TaskRunner:
             outcome = func()
             error = getattr(outcome, "failed", None)
             self.bus.publish("task", phase="end", task_id=task_id,
-                             name=name, label=label, ok=True, error=error or "")
+                             name=name, label=label, ok=True, error=error or "",
+                             **self._outcome_extra())
         except BaseException as exc:  # noqa: BLE001 - 必须兜住，否则 UI 永远停在"运行中"
             self.bus.publish("task", phase="end", task_id=task_id,
-                             name=name, label=label, ok=False, error=str(exc))
+                             name=name, label=label, ok=False, error=str(exc),
+                             **self._outcome_extra())
         finally:
-            self.bus.publish("state", state="idle", detail="空闲")
+            # 用户按了停止：令牌已取消 → 发 stopped（detail 说清可以继续），
+            # 取代这个场景下的 idle；其余收尾照旧 idle。
+            # 必须写 `is not None`：CancellationToken.__bool__ 是"**没**取消
+            # 才为真"，`if self.token:` 会在刚取消过时判为假（见 _start_locked）。
+            if self.token is not None and self.token.is_cancelled():
+                self.bus.publish("state", state="stopped",
+                                 detail="进度已保留，可以继续")
+            else:
+                self.bus.publish("state", state="idle", detail="空闲")
             self._drain(name, dedupe_key)
 
     def cancel(self) -> Dict[str, Any]:

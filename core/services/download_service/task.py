@@ -19,22 +19,35 @@ class TaskHistoryMixin:
     def _begin_task_run(self, mode: str, url: str, label: str) -> None:
         """开一条任务历史。写不进去也不影响下载，只是少一条记录。"""
         self._current_run_id = None
+        # 续跑身份在这里一次性定型：本次 run 续自谁（None = 原生任务）。
+        # 消费完立刻把入口注入的那枚复位 —— 与 app 层闭包的 finally 清除
+        # 合成两道保险，防"把上一场的续跑身份带给下一场"（批量任务里每位
+        # 主播各开一条 run，只有第一条会带上这个来源）。
+        resumed_from = self.resume_of
+        self.resume_of = None
+        self._resumed_from = resumed_from
         # pool.stats 是跨任务累计的（重建下载池时还会 merge），
         # 所以这里先拍一张基线，收尾时用差值算出「本次」的量。
         self._stats_baseline = self.stats.as_dict()
         # 在途推送那一路用同一时刻的基线，界面「本次统计」才跟库里的数一个口径
         if self.pool:
             self.pool.mark_baseline()
+        # 这一场的落库身份从"清零"开始记：桩 / 无库 / 写失败时 last_run 是
+        # 空字典，TaskRunner 的 end 事件因此一个增量字段都不加（老消费者
+        # 行为不变）。拿到行 id 后再写成 {"id", "status": "running"}。
+        self.last_run = {}
         db = self.db
         if db is None or not hasattr(db, "start_task_run"):
             return       # 极简替身（测试桩）没有这套接口，静默跳过
         try:
             self._current_run_id = db.start_task_run(
                 mode, target_url=url or "", target_label=label or "",
-                trigger=self.trigger,
+                trigger=self.trigger, resumed_from=resumed_from,
             )
         except Exception as exc:  # noqa: BLE001
             self.ctx.log(f"写入任务历史失败：{exc}", "warn")
+        if self._current_run_id is not None:
+            self.last_run = {"id": self._current_run_id, "status": "running"}
 
     def _run_stats_delta(self) -> Dict[str, int]:
         """本次这一段的量。`pool.stats` 是跨任务累计的，只能跟基线做差。"""
@@ -61,13 +74,20 @@ class TaskHistoryMixin:
 
         `status` 显式给出（异常中止时用）就不再按计数猜；取消令牌优先级最高，
         中途按下停止的仍记 cancelled。
+
+        同时维护 `last_run`（{"id", "status"}）：TaskRunner 的 end 事件经
+        run_status 回调读它，把落库状态带给界面（断点续传的增量字段）。
+        早退路径（没有开过行的桩 / 批量任务最后那次统一收尾）记空字典；
+        写库失败也记空字典 —— 没写进去就没有可信的落库状态可带。
         """
         run_id = self._current_run_id
         if run_id is None:
+            self.last_run = {}
             return
         self._current_run_id = None
         db = self.db
         if db is None or not hasattr(db, "finish_task_run"):
+            self.last_run = {}
             return
         stats = self._run_stats_delta()
         # 作品级去重跳过不进 pool.stats（它只数文件），这里跟写库口径一起补上
@@ -95,6 +115,9 @@ class TaskHistoryMixin:
             )
         except Exception as exc:  # noqa: BLE001
             self.ctx.log(f"写入任务历史失败：{exc}", "warn")
+            self.last_run = {}
+            return
+        self.last_run = {"id": run_id, "status": status}
 
     def _abort_task_run(self, message: str) -> None:
         """异常路径的收尾：把当前 task_run 落成 failed，别让它永远停在 running。

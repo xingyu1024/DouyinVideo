@@ -242,6 +242,14 @@ EXTRA_COLUMNS: Dict[str, Dict[str, str]] = {
         # 所以不能借用文件名那套可配置的 datetime_format。空串 = 还不知道。
         "published_at": "TEXT DEFAULT ''",
     },
+    "task_run": {
+        # 断点续传（2026-10-17）：这条 run 是继续哪一条 run 的。
+        # NULL = 原生任务；非空 = 续跑，界面详情列据此显示「续自 #N」。
+        # **不设外键**：ALTER ADD COLUMN 带 REFERENCES 受 SQLite 限制，
+        # 且删父行时的处理走代码更直白（见 RecordsMixin.delete_task_run，
+        # 与 download_record.task_run_id 置空同一口径，docs/数据层.md §3.6）。
+        "resumed_from": "INTEGER",
+    },
 }
 
 SCHEMA_SQL = f"""

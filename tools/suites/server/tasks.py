@@ -16,7 +16,7 @@ from app.api_context import ApiObserver, EventBroadcaster, TaskRunner
 from app.server import ApiApp
 from core.cancel import CancellationToken
 from core.domain import DownloadJob, DownloadResult
-from tools.suites.server.harness import Client, FakeService
+from tools.suites.server.harness import Client, FakeResult, FakeService
 from tools.testkit import check, section, skip
 
 
@@ -236,6 +236,254 @@ def scenario_task_and_events(client: Client, app: ApiApp) -> None:
               if e.get("kind") == "task" and e.get("phase") == "begin"
               and e.get("name") == "author"]
     check("建档趟的 begin 事件带着 name=author", bool(begins), str(begins[-1:])[:200])
+
+
+class _ResumeFakeService(FakeService):
+    """把 `resume_of` 原样落进库的假服务。
+
+    真内核是 `_begin_task_run` 消费 `resume_of` 并写进新 `task_run` 行；
+    这里照那个形状演一遍，从而能在不起真浏览器的情况下验整条链：
+    路由 → 四道校验 → start_task(resume_of) → 闭包注入 → 服务手里拿到 →
+    新行 `resumed_from` 指向旧行。
+    """
+
+    def __init__(self, ctx, db) -> None:
+        super().__init__(ctx)
+        self.db = db
+        self.resume_of = None
+        self.resume_seen: object = "没跑"
+        self.last_run: dict = {}
+
+    def download_home(self, url=None, summarize=True):
+        self.calls.append(("home", url))
+        self.resume_seen = self.resume_of
+        run_id = self.db.start_task_run("home", url or "", "续跑落库",
+                                        resumed_from=self.resume_of)
+        self.db.finish_task_run(run_id, status="completed")
+        self.last_run = {"id": run_id, "status": "completed"}
+        return FakeResult()
+
+
+class _StatusFakeService(FakeService):
+    """按取消令牌把 `last_run` 落成 cancelled / completed 的假服务。
+
+    end 事件的 `status` / `resume` 增量字段读的就是 `service.last_run`
+    （经 ApiApp._current_run_info）。这一场用一枚闸门把任务停在半途，
+    好让用例按下停止之后再放行 —— 正是真机上"用户中途点停止"的形状。
+    """
+
+    def __init__(self, ctx, token) -> None:
+        super().__init__(ctx)
+        self.token = token
+        self.last_run: dict = {}
+        self.entered = threading.Event()
+        self.gate = threading.Event()
+        self.run_id = 4242
+
+    def download_home(self, url=None, summarize=True):
+        self.calls.append(("home", url))
+        self.entered.set()
+        self.gate.wait(6)
+        if self.token is not None and self.token.is_cancelled():
+            self.last_run = {"id": self.run_id, "status": "cancelled"}
+        else:
+            self.last_run = {"id": self.run_id, "status": "completed"}
+        return FakeResult()
+
+
+def _wait_idle(app: ApiApp, limit: float = 6.0) -> None:
+    deadline = time.time() + limit
+    while time.time() < deadline and (app.runner.busy or app.runner.status()["queued"]):
+        time.sleep(0.05)
+
+
+def scenario_resume_and_end_fields(client: Client, app: ApiApp) -> None:
+    """【5e】断点续传：resume 路由四道校验 / end 事件增量字段 / state stopped / /api/runs 回显。
+
+    五组各带反向：
+
+    1. resume 全链：cancelled 的 home 行 → ok；FakeService 收到对的 mode/url；
+       新行 `resumed_from` 指向旧行；
+    2. 四分支校验：run_id 不存在 / 行是 completed / 行是批量模式 / run_id 非正整数
+       → 全部 `ok:false` 且 error 说清原因，且**不提交任何任务**；
+    3. end 事件字段：cancel 后 `status='cancelled'` + `resume.run_id`、最后一条
+       state 是 `stopped`；自然结束 `status='completed'` 且**无** resume 键、
+       最后一条 state 是 `idle`（反向）；
+    4. 老桩兼容：没有 `last_run` 的 FakeService → end 事件一个字段都不加；
+    5. `/api/runs` 回显：cancelled 的 home 行 `resumable=true`，completed 行
+       与批量行 `false`（反向）。
+    """
+    section("【5e】断点续传：resume 校验 / end 事件 status·resume / state stopped / runs 回显")
+    previous = app.runtime.service
+    try:
+        # —— ① resume 全链 ——
+        old_run = app.db.start_task_run("home", "https://x/resume-1", "续跑主播")
+        app.db.finish_task_run(old_run, status="cancelled", total_count=3,
+                               success_count=2, failed_count=1, skipped_count=0,
+                               total_bytes=4096)
+        fake = _ResumeFakeService(app.api_context, app.db)
+        app.runtime.service = fake
+        try:
+            status, data = client.request("POST", "/api/tasks/resume",
+                                          {"run_id": old_run})
+            check("resume 被受理", status == 200 and data.get("ok") is True,
+                  str(data)[:200])
+            _wait_idle(app)
+            check("FakeService 收到对的 mode/url",
+                  ("home", "https://x/resume-1") in fake.calls,
+                  str(fake.calls)[:200])
+            check("闭包把 resume_of 注入进了服务（_begin_task_run 消费的那枚）",
+                  fake.resume_seen == old_run, str(fake.resume_seen))
+            # 干净收尾也要钉：假服务内部抛异常会被 TaskRunner 吞成 ok=false，
+            # 只查 calls / 落库行会漏掉那种"跑了一半就炸"的形状
+            chain_ends = [e for e in app.bus.recent()
+                          if e.get("kind") == "task" and e.get("phase") == "end"
+                          and e.get("task_id") == data.get("task_id")]
+            check("续跑任务干净收尾（end 事件 ok=true）",
+                  bool(chain_ends) and chain_ends[-1].get("ok") is True,
+                  str(chain_ends[-1:])[:200])
+            new_rows = [r for r in app.db.get_task_runs(limit=10)
+                        if r.get("resumed_from") == old_run]
+            check("新行 resumed_from 指向旧行", len(new_rows) == 1,
+                  str(new_rows)[:300])
+            check("resume 提交后 finally 把 resume_of 清除（不带给下一场）",
+                  fake.resume_of is None, str(fake.resume_of))
+        finally:
+            _wait_idle(app)
+
+        # —— ② 四分支校验（全部 ok:false 且不提交任务）——
+        calls_before = len(fake.calls)
+        status, data = client.request("POST", "/api/tasks/resume",
+                                      {"run_id": 10 ** 9})
+        check("run_id 不存在 → 拒绝且说清原因",
+              status == 200 and data.get("ok") is False
+              and "不存在" in str(data.get("error")), str(data)[:200])
+
+        done_run = app.db.start_task_run("home", "https://x/done", "跑完的")
+        app.db.finish_task_run(done_run, status="completed")
+        status, data = client.request("POST", "/api/tasks/resume",
+                                      {"run_id": done_run})
+        check("completed 行不给继续且说清状态",
+              status == 200 and data.get("ok") is False
+              and "completed" in str(data.get("error")), str(data)[:200])
+
+        authors_run = app.db.start_task_run("authors", "", "主页批量")
+        app.db.finish_task_run(authors_run, status="cancelled")
+        status, data = client.request("POST", "/api/tasks/resume",
+                                      {"run_id": authors_run})
+        check("批量模式不给整条继续且说清原因",
+              status == 200 and data.get("ok") is False
+              and "批量" in str(data.get("error")), str(data)[:200])
+
+        for bad in ("abc", 0, -1, None, 1.5, True):
+            status, data = client.request("POST", "/api/tasks/resume",
+                                          {"run_id": bad})
+            check(f"run_id={bad!r} → 拒绝且要正整数",
+                  status == 200 and data.get("ok") is False
+                  and "正整数" in str(data.get("error")), str(data)[:200])
+        check("四道校验一个都没提交任务", len(fake.calls) == calls_before,
+              str(fake.calls[-3:]))
+
+        # —— ③ end 事件字段：cancel 后 / 自然结束（正反两侧）——
+        seen: list = []
+        original_publish = app.bus.publish
+
+        def spy(kind, **payload):
+            seen.append((kind, payload))
+            return original_publish(kind, **payload)
+
+        app.bus.publish = spy  # TaskRunner 与 ApiContext 拿的是同一个对象
+        status_fake = _StatusFakeService(app.api_context, app.runner.token)
+        app.runtime.service = status_fake
+        try:
+            status, data = client.request(
+                "POST", "/api/tasks", {"mode": "home", "url": "https://x/stop"})
+            check("停止用例的任务启动", status == 200 and data.get("ok") is True,
+                  str(data)[:160])
+            check("假任务已开跑", status_fake.entered.wait(2), "没有进入任务")
+            _, cancelled = client.request("POST", "/api/tasks/cancel", {})
+            check("停止被受理（令牌进入取消态）",
+                  cancelled.get("cancel_requested") is True, str(cancelled)[:160])
+            status_fake.gate.set()
+            _wait_idle(app)
+            ends = [p for k, p in seen if k == "task" and p.get("phase") == "end"]
+            check("收到了 end 事件", bool(ends), str(len(ends)))
+            end = ends[-1] if ends else {}
+            check("end 事件 ok=true（假服务干净返回）", end.get("ok") is True,
+                  str(end)[:200])
+            check("cancel 后 end 事件带 status=cancelled",
+                  end.get("status") == "cancelled", str(end)[:200])
+            check("cancel 后 end 事件带 resume.run_id（界面据此出「继续」）",
+                  end.get("resume", {}).get("run_id") == status_fake.run_id,
+                  str(end)[:200])
+            states = [p.get("state") for k, p in seen if k == "state"]
+            check("最后一条 state 是 stopped（用户停止后）",
+                  bool(states) and states[-1] == "stopped", str(states[-3:]))
+            stopped = [p for k, p in seen
+                       if k == "state" and p.get("state") == "stopped"]
+            check("stopped 的 detail 说清可以继续",
+                  bool(stopped) and "可以继续" in str(stopped[-1].get("detail")),
+                  str(stopped[-1:])[:200])
+
+            # —— 反向：自然结束 ——
+            seen.clear()
+            status_fake.gate.clear()
+            status_fake.entered.clear()
+            status, data = client.request(
+                "POST", "/api/tasks", {"mode": "home", "url": "https://x/done2"})
+            check("自然结束用例的任务启动（令牌已复位）",
+                  status == 200 and data.get("ok") is True, str(data)[:160])
+            status_fake.entered.wait(2)
+            status_fake.gate.set()
+            _wait_idle(app)
+            ends = [p for k, p in seen if k == "task" and p.get("phase") == "end"]
+            end = ends[-1] if ends else {}
+            check("自然结束的 end 事件 ok=true", end.get("ok") is True, str(end)[:200])
+            check("自然结束 end 事件带 status=completed",
+                  end.get("status") == "completed", str(end)[:200])
+            check("自然结束 end 事件不带 resume 键（反向）",
+                  "resume" not in end, str(end)[:200])
+            states = [p.get("state") for k, p in seen if k == "state"]
+            check("自然结束最后一条 state 是 idle（反向）",
+                  bool(states) and states[-1] == "idle", str(states[-3:]))
+
+            # —— ④ 老桩兼容：没有 last_run 的服务，end 事件一个字段都不加 ——
+            # 与 ③ 共用同一个 spy：老桩这一场的 end 事件也要能看见
+            seen.clear()
+            plain = FakeService(app.api_context)
+            app.runtime.service = plain
+            status, data = client.request(
+                "POST", "/api/tasks", {"mode": "home", "url": "https://x/legacy-stub"})
+            check("老桩任务启动", status == 200 and data.get("ok") is True,
+                  str(data)[:160])
+            _wait_idle(app)
+            ends = [p for k, p in seen if k == "task" and p.get("phase") == "end"]
+            check("老桩收到了 end 事件", bool(ends), str(ends[-1:])[:200])
+            check("老桩的 end 事件 ok=true", bool(ends) and ends[-1].get("ok") is True,
+                  str(ends[-1:])[:200])
+            check("老桩的 end 事件不带 status（老消费者行为不变）",
+                  bool(ends) and "status" not in ends[-1], str(ends[-1:])[:200])
+            check("老桩的 end 事件不带 resume",
+                  bool(ends) and "resume" not in ends[-1], str(ends[-1:])[:200])
+        finally:
+            status_fake.gate.set()
+            app.bus.publish = original_publish
+            _wait_idle(app)
+
+        # —— ⑤ /api/runs 回显 resumable（正反两侧）——
+        status, data = client.request("GET", "/api/runs?limit=200")
+        rows = {r.get("id"): r for r in data.get("rows", [])}
+        check("cancelled 的 home 行 resumable=true",
+              rows.get(old_run, {}).get("resumable") is True,
+              str(rows.get(old_run))[:200])
+        check("completed 的行 resumable=false（反向）",
+              rows.get(done_run, {}).get("resumable") is False,
+              str(rows.get(done_run))[:200])
+        check("批量模式的 cancelled 行也不可续（反向）",
+              rows.get(authors_run, {}).get("resumable") is False,
+              str(rows.get(authors_run))[:200])
+    finally:
+        app.runtime.service = previous
 
 
 def scenario_task_queue() -> None:

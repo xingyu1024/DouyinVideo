@@ -10,6 +10,9 @@
 - 合集分页的游标推进保护（不推进就当场停）
 - 主页批量（按 author 表逐位采集）：跳过停用与无链接、单人失败不打断整批、停止信号生效
  - 单条作品：详情接口（`aweme_detail`）解析、作者只用于目录/记录、不写主页清单
+- 断点续传（2026-10-17）：停止落 cancelled + 差值计数 + `last_run`；续跑去重跳过
+  已下载作品、失败作品自动重试、`resumed_from` 落库；`quick_download` 早停在续跑时
+  被抑制（正反两态）；桩 db 没有落库身份时 `last_run` 是空字典
 
 运行：.venv/Scripts/python.exe tools/test_service.py
 """
@@ -350,7 +353,8 @@ def make_service(tmp: Path, browser: FakeBrowser, fetcher: FakeFetcher,
                  ask_text: str = "", progress: Optional[List] = None,
                  steps: Optional[List] = None,
                  states: Optional[List] = None,
-                 notices: Optional[List] = None) -> DownloadService:
+                 notices: Optional[List] = None,
+                 token: Optional[CancellationToken] = None) -> DownloadService:
     db = ConfigDB(tmp / "test.db")
     db.init_schema()
     db.save_download_settings(save_dir=str(tmp / "video"), thread_count=3)
@@ -363,7 +367,9 @@ def make_service(tmp: Path, browser: FakeBrowser, fetcher: FakeFetcher,
         on_step=(lambda c, t, m: steps.append((c, t, m))) if steps is not None else None,
         on_notice=(lambda t, b: notices.append((t, b))) if notices is not None else None,
     )
-    service = DownloadService(browser=browser, fetcher=fetcher, db=db, context=ctx)
+    # token 显式传入：停止用例要让"假下载器"与"下载池"取消的是同一枚令牌
+    service = DownloadService(browser=browser, fetcher=fetcher, db=db, context=ctx,
+                              token=token)
     service._logs = logs  # type: ignore[attr-defined]
     return service
 
@@ -1716,6 +1722,226 @@ def test_single_ssr_legacy() -> None:
         service.db.close()
 
 
+class FailKeyFetcher(FakeFetcher):
+    """命中 fail_key 的下载直接失败，其余照常下载。"""
+
+    def __init__(self, fail_key: str = "") -> None:
+        super().__init__()
+        self.fail_key = fail_key
+
+    def download(self, job, observer=None, slot: int = 0, token=None):  # type: ignore[override]
+        if self.fail_key and self.fail_key in job.dest:
+            self.jobs.append(job)
+            return DownloadResult(job=job, ok=False, error="模拟下载失败")
+        return super().download(job, observer, slot, token)
+
+
+class StopOnFailFetcher(FakeFetcher):
+    """命中 fail_key 的下载失败**并顺手按下停止**。
+
+    用来造"用户中途停止"的那个确定时刻：第一批正常下完，第二件作品失败的
+    同时令牌取消 —— 采集循环下一轮见到令牌就收工，这一场于是带着
+    success 与 failed 两种计数落成 cancelled。
+    """
+
+    def __init__(self, token: CancellationToken, fail_key: str = "") -> None:
+        super().__init__()
+        self.token = token
+        self.fail_key = fail_key
+
+    def download(self, job, observer=None, slot: int = 0, token=None):  # type: ignore[override]
+        if self.fail_key and self.fail_key in job.dest:
+            self.jobs.append(job)
+            self.token.cancel("测试停止")
+            return DownloadResult(job=job, ok=False, error="模拟下载失败")
+        return super().download(job, observer, slot, token)
+
+
+class _NoRunDB:
+    """包住真库、只藏起任务历史两个方法的桩（老测试桩的形状）。
+
+    `_begin_task_run` / `_end_task_run` 认的是 `hasattr(db, ...)`：藏起来
+    之后这一场就没有落库身份，`last_run` 应是空字典 —— end 事件因此一个
+    增量字段都不带（老消费者行为不变）。
+    """
+
+    def __init__(self, db: ConfigDB) -> None:
+        self._db = db
+
+    def __getattr__(self, name: str):
+        if name in ("start_task_run", "finish_task_run"):
+            raise AttributeError(name)
+        return getattr(self._db, name)
+
+
+def test_stop_lands_cancelled() -> None:
+    section("[23] 停止落库：cancelled + 差值计数 + last_run")
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+        url = "https://www.douyin.com/user/MS4wLjABAAAA"
+        token = CancellationToken()
+        fetcher = StopOnFailFetcher(token, fail_key="作品B")
+        # 第一批要说"还有更多"，循环才会走到第二批（payload() 默认
+        # has_more=False，一轮就收工）
+        browser = FakeBrowser(payloads=[payload([video_aweme("1001", "作品A")],
+                                                has_more=True),
+                                        payload([video_aweme("1002", "作品B")])])
+        service = make_service(tmp, browser, fetcher, token=token)
+        try:
+            service.download_home(url)
+            runs = service.db.get_task_runs()
+            check("只留下一条任务历史", len(runs) == 1, str(len(runs)))
+            run = runs[0] if runs else {}
+            check("用户停止后落库 cancelled",
+                  run.get("status") == "cancelled", str(run))
+            check("成功计数是本次差值（A 下成了）",
+                  run.get("success_count") == 1, str(run))
+            check("失败计数是本次差值（B 失败了）",
+                  run.get("failed_count") == 1, str(run))
+            check("last_run 带着 id 与 cancelled（end 事件的增量字段读它）",
+                  service.last_run == {"id": run.get("id"), "status": "cancelled"},
+                  str(service.last_run))
+        finally:
+            service.close()
+            service.db.close()
+
+
+def test_resume_dedupe_and_retry() -> None:
+    section("[24] 续跑：作品级去重跳过 + 失败作品自动重试")
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+        url = "https://www.douyin.com/user/MS4wLjABAAAA"
+        items = [video_aweme("1001", "作品A"), video_aweme("1002", "作品B")]
+
+        # 第一场：A 成功、B 失败（失败记录不进"已下载"集合）
+        s1 = make_service(tmp, FakeBrowser(payloads=[payload(items)]),
+                          FailKeyFetcher(fail_key="作品B"))
+        try:
+            s1.download_home(url)
+            # 读数要在关库之前：close() 之后 conn 会重新开一条连接
+            first = s1.db.get_task_runs()[0]
+        finally:
+            s1.close()
+            s1.db.close()
+        check("第一场 A 下成、B 失败",
+              first["success_count"] == 1 and first["failed_count"] == 1,
+              str(first))
+
+        # 第二场 = 续跑：同一批作品重新采集，resume_of 指向第一场
+        second = FakeFetcher()
+        s2 = make_service(tmp, FakeBrowser(payloads=[payload(items)]), second)
+        try:
+            s2.resume_of = first["id"]
+            s2.download_home(url)
+            run = s2.db.get_task_runs()[0]
+            check("新行的 resumed_from 指向旧行", run["resumed_from"] == first["id"],
+                  str(run))
+            check("fetcher 只收到 B（A 被作品级闸门跳过——反向：已下载不重下）",
+                  len(second.jobs) == 1 and "作品B" in second.jobs[0].dest,
+                  str([j.dest for j in second.jobs]))
+            check("B 第二次成功（失败作品自动重试，不需要专门入口）",
+                  run["success_count"] == 1 and run["failed_count"] == 0, str(run))
+            check("跳过的 A 计入新行的 skipped_count", run["skipped_count"] == 1,
+                  str(run))
+            check("续跑身份被消费：resume_of 复位、_resumed_from 定型",
+                  s2.resume_of is None and s2._resumed_from == first["id"],
+                  f"{s2.resume_of} / {s2._resumed_from}")
+        finally:
+            s2.close()
+            s2.db.close()
+
+
+def test_quick_download_suppressed_on_resume() -> None:
+    section("[25] quick_download 早停：续跑时整趟不生效（正反两态）")
+    url = "https://www.douyin.com/user/MS4wLjABAAAA"
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+        # 先种一条"A 已下载"的成功记录（不真下，直接塞）
+        seed = make_service(tmp, FakeBrowser(payloads=[]), FakeFetcher())
+        try:
+            seed.db.add_download_record(
+                aweme_id="1001", media_type="video", status="success",
+                file_path="video/主页/测试作者/seed_1001.mp4")
+        finally:
+            seed.close()
+            seed.db.close()
+
+        items_a = [video_aweme("1001", "作品A")]
+        items_b = [video_aweme("1002", "作品B")]
+
+        # ① 不带 resume_of：第一批全是已下载 → 循环即返回（既有行为不变）
+        plain = FakeFetcher()
+        s1 = make_service(tmp, FakeBrowser(payloads=[payload(items_a, has_more=True),
+                                                     payload(items_b)]), plain)
+        try:
+            s1.db.save_download_settings(quick_download=1)
+            s1.apply_settings()
+            s1.download_home(url)
+            check("不带 resume_of：碰到已下载就停（既有行为）",
+                  not plain.jobs, str([j.dest for j in plain.jobs]))
+            check("早停日志照旧发",
+                  any("已下载完最近更新的作品" in m for m in s1._logs),
+                  str(s1._logs[-3:]))
+        finally:
+            s1.close()
+            s1.db.close()
+
+        # ② 带 resume_of：早停被抑制，第二批的新作品照下
+        resumed = FakeFetcher()
+        s2 = make_service(tmp, FakeBrowser(payloads=[payload(items_a, has_more=True),
+                                                     payload(items_b)]), resumed)
+        try:
+            s2.db.save_download_settings(quick_download=1)
+            s2.apply_settings()
+            s2.resume_of = 1
+            s2.download_home(url)
+            check("带 resume_of：不早停，第二批的新作品照下",
+                  len(resumed.jobs) == 1 and "作品B" in resumed.jobs[0].dest,
+                  str([j.dest for j in resumed.jobs]))
+            check("带 resume_of：没有早停日志（反向）",
+                  not any("已下载完最近更新的作品" in m for m in s2._logs),
+                  str([m for m in s2._logs if "停止" in m]))
+        finally:
+            s2.close()
+            s2.db.close()
+
+
+def test_last_run_lifecycle() -> None:
+    section("[26] last_run 生命周期：正常完成记状态，桩 db 没有落库身份")
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+        url = "https://www.douyin.com/user/MS4wLjABAAAA"
+
+        # ① 正常完成 → {"id", "status": "completed"}
+        service = make_service(tmp, FakeBrowser(payloads=[payload([video_aweme()])]),
+                               FakeFetcher())
+        try:
+            service.download_home(url)
+            run_id = service.db.get_task_runs()[0]["id"]
+            check("正常完成 → last_run 是 {id, completed}",
+                  service.last_run == {"id": run_id, "status": "completed"},
+                  str(service.last_run))
+        finally:
+            service.close()
+            service.db.close()
+
+        # ② 桩 db（没有 start_task_run）→ {}：end 事件不带 status 的兼容路径
+        service = make_service(tmp, FakeBrowser(payloads=[payload([video_aweme()])]),
+                               FakeFetcher())
+        try:
+            service.db = _NoRunDB(service.db)  # type: ignore[assignment]
+            before = service.db._db.task_run_count()
+            service.download_home(url)
+            check("桩 db → last_run 是空字典（一个增量字段都不带）",
+                  service.last_run == {}, str(service.last_run))
+            check("桩 db 这一场没写进任务历史",
+                  service.db._db.task_run_count() == before,
+                  f"{before} → {service.db._db.task_run_count()}")
+        finally:
+            service.close()
+            service.db.close()
+
+
 def main() -> int:
     test_home()
     test_share_text()
@@ -1752,6 +1978,10 @@ def main() -> int:
     test_single_failure_closes_run()
     test_single_no_data()
     test_single_ssr_legacy()
+    test_stop_lands_cancelled()
+    test_resume_dedupe_and_retry()
+    test_quick_download_suppressed_on_resume()
+    test_last_run_lifecycle()
     return summary()
 
 

@@ -661,6 +661,10 @@ class ApiHandler(BaseHTTPRequestHandler):
                 payload.get("url", ""),
                 payload.get("label", ""),
             )
+        # 断点续传：继续一条被停止的任务。四道校验与提交路径都在
+        # resume_task 里（走与 /api/tasks 相同的 start_task）。
+        if path == "/api/tasks/resume":
+            return app.resume_task(payload.get("run_id"))
         if path == "/api/resolve":
             return self._resolve_url(str(payload.get("url", "")))
         if path == "/api/tasks/cancel":

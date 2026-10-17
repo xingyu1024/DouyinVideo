@@ -19,6 +19,9 @@
 5. **筛选与排序**。作品记录页要能按主播筛、按「发布时间/下载时间 × 正序/倒序」
    四档排。两个维度都得走白名单（界面传来的键绝不进 SQL 拼接），且主播筛选
    要能与任务维度叠加（见 [10]）。
+6. **断点续传原语**（2026-10-17）。`task_run.resumed_from` 记录"这条 run 续自谁"；
+   启动时 `finish_orphan_task_runs()` 把崩溃留下的 `running` 结算成 `cancelled`（可续）；
+   删父行时子的 `resumed_from` 置空；老库没有这一列时 `_ensure_columns` 原地补齐（见 [12]）。
 
 写操作都在临时库与临时目录里，不碰真实数据。
 """
@@ -27,6 +30,7 @@ from __future__ import annotations
 
 import os
 import re
+import sqlite3
 import sys
 import tempfile
 import time
@@ -682,6 +686,124 @@ def scenario_quality_upgrade() -> None:
             g.db.close()
 
 
+def scenario_resume_primitives() -> None:
+    """[12] 断点续传的数据层原语（T01）。
+
+    四件事各自带反向：
+
+    1. `resumed_from` 读写：续跑落库可读回，不传是 NULL；
+    2. 孤儿结算：只把 `running` 收成 `cancelled`（已收尾两行的
+       `finished_at` **不被改写** —— 反向），且幂等（二次返回 `[]`）；
+    3. 删父行：子的 `resumed_from` 置空、子行与它的作品记录都还在；
+    4. 老库升级：没有这一列时 `_ensure_columns` 原地补齐，既有行可读、默认 NULL。
+    """
+    section("[12] 断点续传原语：resumed_from / 孤儿结算 / 删父置空 / 老库升级")
+    with tempfile.TemporaryDirectory() as raw:
+        db = ConfigDB(Path(raw) / "c.db")
+        db.init_schema()
+        try:
+            # —— ① resumed_from 读写 ——
+            plain = db.start_task_run("home", "https://x/1", "原生任务")
+            row = db.get_task_run(plain)
+            check("不传 resumed_from 时是 NULL",
+                  bool(row) and row["resumed_from"] is None, str(row))
+            child = db.start_task_run("home", "https://x/1", "续跑任务",
+                                      resumed_from=plain)
+            row = db.get_task_run(child)
+            check("resumed_from 落库后可读回",
+                  bool(row) and row["resumed_from"] == plain, str(row))
+            check("get_task_run 查不到时返回 None", db.get_task_run(99999) is None)
+
+            # —— ② 孤儿结算（含反向与幂等）——
+            # ① 里那两行先收尾：孤儿结算收的是**全部** running 行，
+            # 不先把它们结束掉，判据就分不清"只收该收的那条"没有
+            db.finish_task_run(plain, status="completed")
+            db.finish_task_run(child, status="completed")
+            running = db.start_task_run("home", "https://x/running", "跑着就崩了")
+            done = db.start_task_run("home", "https://x/done", "跑完的")
+            db.finish_task_run(done, status="completed")
+            stopped = db.start_task_run("home", "https://x/stopped", "停过的")
+            db.finish_task_run(stopped, status="cancelled")
+            done_at = db.get_task_run(done)["finished_at"]
+            stopped_at = db.get_task_run(stopped)["finished_at"]
+
+            settled = db.finish_orphan_task_runs()
+            check("孤儿结算只收 running 那条", settled == [running], str(settled))
+            row = db.get_task_run(running)
+            check("running 被结算成 cancelled（可续）",
+                  bool(row) and row["status"] == "cancelled", str(row))
+            check("结算时补上 finished_at", bool(row) and bool(row["finished_at"]),
+                  str(row))
+            check("completed 行的 finished_at 不被改写（反向）",
+                  db.get_task_run(done)["finished_at"] == done_at,
+                  str(db.get_task_run(done)))
+            check("cancelled 行的 finished_at 不被改写（反向）",
+                  db.get_task_run(stopped)["finished_at"] == stopped_at,
+                  str(db.get_task_run(stopped)))
+            check("completed 行状态不变（反向）",
+                  db.get_task_run(done)["status"] == "completed")
+            check("二次调用返回空列表（幂等）", db.finish_orphan_task_runs() == [])
+        finally:
+            db.close()
+
+    # —— ③ 删父行：子的 resumed_from 置空、子行本身还在 ——
+    with tempfile.TemporaryDirectory() as raw:
+        db = ConfigDB(Path(raw) / "c.db")
+        db.init_schema()
+        try:
+            parent = db.start_task_run("home", "https://x/p", "父")
+            child = db.start_task_run("home", "https://x/p", "子", resumed_from=parent)
+            db.add_download_record(aweme_id="R-1", task_run_id=child,
+                                   file_path="video/x/R-1.mp4")
+            check("删父行返回 True", db.delete_task_run(parent) is True)
+            row = db.get_task_run(child)
+            check("子行本身还在", row is not None, str(row))
+            check("子的 resumed_from 被置空",
+                  bool(row) and row["resumed_from"] is None, str(row))
+            rec = db.get_download_records(aweme_id="R-1")[0]
+            check("子的作品记录关联不动", rec["task_run_id"] == child, str(rec))
+            check("删不存在的行返回 False", db.delete_task_run(99999) is False)
+        finally:
+            db.close()
+
+    # —— ④ 老库没有 resumed_from 列：打开后补齐、既有行可读 ——
+    with tempfile.TemporaryDirectory() as raw:
+        path = Path(raw) / "old.db"
+        db = ConfigDB(path)
+        db.init_schema()
+        legacy = db.start_task_run("home", "https://x/legacy", "老库里的行")
+        db.close()
+
+        # 手工造出"老版本"的样子：把新加的列拿掉（与 test_storage 的
+        # author.save_dir 同一手法——DROP COLUMN 只动结构，不动数据）
+        bare = sqlite3.connect(path)
+        bare.execute("ALTER TABLE task_run DROP COLUMN resumed_from")
+        bare.commit()
+        stripped = [r[1] for r in bare.execute("PRAGMA table_info(task_run)")]
+        bare.close()
+        check("造出缺 resumed_from 的老库", "resumed_from" not in stripped,
+              str(stripped))
+
+        again = ConfigDB(path)
+        again.init_schema()
+        try:
+            columns = [r[1] for r in again.conn.execute("PRAGMA table_info(task_run)")]
+            check("resumed_from 列被自动补回（不重建表）",
+                  "resumed_from" in columns, str(columns))
+            row = again.get_task_run(legacy)
+            check("老行补列后可读，且默认 NULL",
+                  row is not None and row["resumed_from"] is None, str(row))
+            fresh = again.start_task_run("home", "https://x/fresh", "补列后新开")
+            check("补列后新开的行照旧是 NULL",
+                  again.get_task_run(fresh)["resumed_from"] is None)
+            linked = again.start_task_run("home", "https://x/fresh", "补列后续跑",
+                                          resumed_from=legacy)
+            check("补列后续跑关系可写可读",
+                  again.get_task_run(linked)["resumed_from"] == legacy)
+        finally:
+            again.close()
+
+
 if __name__ == "__main__":
     print("=" * 62)
     print("下载记录与任务历史测试（P2 数据层，写操作都在临时库）")
@@ -698,5 +820,6 @@ if __name__ == "__main__":
     scenario_kind_whitelist()
     scenario_record_filters()
     scenario_media_types()
+    scenario_resume_primitives()
 
     finish()

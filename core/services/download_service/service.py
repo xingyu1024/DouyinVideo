@@ -95,6 +95,17 @@ class DownloadService(
         self._task_summary: Optional[Dict[str, int]] = None
         # 任务来源：manual（界面/终端）/ cli，写进 task_run.trigger
         self.trigger: str = "manual"
+        # ---- 断点续传（2026-10-17）----
+        # resume_of：入口一次性注入的"这次要续哪条 run"（app 层闭包设置、
+        #   finally 清除）；_begin_task_run 消费它并定型成 _resumed_from。
+        # last_run：当前 run 的 {"id", "status"}，由 _begin/_end_task_run
+        #   维护，供 TaskRunner 的 run_status 回调读 —— TaskRunner 自己
+        #   不碰数据库。空字典 = 这一场没有落库身份（桩 / 无库 / 写失败）。
+        # _resumed_from：本次 run"我是续谁的"（None = 原生任务），采集循环
+        #   据此抑制 quick_download 的早停（否则续跑第一轮就收工，C6）。
+        self.resume_of: Optional[int] = None
+        self.last_run: Dict[str, Any] = {}
+        self._resumed_from: Optional[int] = None
         self.apply_settings()
 
     # ---------- 配置 ----------

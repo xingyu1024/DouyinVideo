@@ -161,16 +161,27 @@ def test_inplace_upgrade():
         columns = [row[1] for row in raw.execute("PRAGMA table_info(author)")]
         if "save_dir" in columns:
             raw.execute("ALTER TABLE author DROP COLUMN save_dir")
+        # task_run.resumed_from（断点续传，2026-10-17）同走这条路：
+        # 老库没有这一列时也必须能原地补回来
+        run_columns = [row[1] for row in raw.execute("PRAGMA table_info(task_run)")]
+        if "resumed_from" in run_columns:
+            raw.execute("ALTER TABLE task_run DROP COLUMN resumed_from")
         raw.commit()
         stripped = [row[1] for row in raw.execute("PRAGMA table_info(author)")]
+        stripped_runs = [row[1] for row in raw.execute("PRAGMA table_info(task_run)")]
         raw.close()
         check("造出缺 save_dir 的老库", "save_dir" not in stripped, str(stripped))
+        check("造出缺 resumed_from 的老库", "resumed_from" not in stripped_runs,
+              str(stripped_runs))
 
         # 再打开：这一步应当原地补列
         again = ConfigDB(path)
         again.init_schema()
         now_columns = [r[1] for r in again.conn.execute("PRAGMA table_info(author)")]
+        now_run_columns = [r[1] for r in again.conn.execute("PRAGMA table_info(task_run)")]
         check("save_dir 列被自动补回", "save_dir" in now_columns, str(now_columns))
+        check("resumed_from 列被自动补回", "resumed_from" in now_run_columns,
+              str(now_run_columns))
         check("cookie 没丢", again.cookie_count() == 1, again.cookie_count())
         check("设置没丢",
               again.get_download_settings()["init_url"] == "https://keep/",

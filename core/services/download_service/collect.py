@@ -89,6 +89,16 @@ class CollectMixin:
         if page:
             self.ctx.log(f"页面实际停在：{page}", "warn")
 
+    def _quick_stop_ok(self) -> bool:
+        """quick_download 的「碰到已存在就停」这一趟生不生效。
+
+        续跑时**整趟不生效**（C6）：续跑的第一批大概率全是已下载作品，
+        照旧早停等于当场收工，跳过一个文件都不下。`_resumed_from` 非空
+        即续跑（由 `_begin_task_run` 从 `resume_of` 定型）。原生任务照旧
+        早停——追更场景的本意不变，设置页也不为此加注（R7）。
+        """
+        return bool(self.settings.get("quick_download")) and not self._resumed_from
+
     def _collect_loop(self, listen_path: str) -> None:
         """滚动采集 → 解析 → 并发下载，直到没有更多数据或被停止。"""
         empty_rounds = 0
@@ -132,7 +142,7 @@ class CollectMixin:
                     self.ctx.log("已配置只下载主页首屏作品，停止", "info")
                     stop = True
                     break
-                if self.settings.get("quick_download") and outcome.any_skipped:
+                if self._quick_stop_ok() and outcome.any_skipped:
                     self.ctx.log("已下载完最近更新的作品，停止", "info")
                     stop = True
                     break
@@ -166,7 +176,7 @@ class CollectMixin:
                 return
             aweme_list = payload.get("aweme_list") or []
             outcome = self._download_items(aweme_list, directory)
-            if self.settings.get("quick_download") and outcome.any_skipped:
+            if self._quick_stop_ok() and outcome.any_skipped:
                 self.ctx.log("已下载完最近更新的作品，停止", "info")
                 return
             if not payload.get("has_more"):

@@ -359,12 +359,21 @@ class RecordsMixin:
     # ---------- 任务历史（task_run）----------
 
     def start_task_run(self, task_type: str, target_url: str = "",
-                       target_label: str = "", trigger: str = "manual") -> int:
+                       target_label: str = "", trigger: str = "manual",
+                       resumed_from: Optional[int] = None) -> int:
+        """开一条任务历史。`resumed_from` 非空表示这是续跑（续自哪条 run）。
+
+        断点续传的落点：`resume_task()` 校验通过后走与 `/api/tasks` 相同的
+        提交路径，由 `_begin_task_run` 把入口注入的 `resume_of` 在这里写进
+        新行（见 docs/数据层.md §3.3）。不传即 NULL（原生任务）。
+        """
         with self.tx() as conn:
             cursor = conn.execute(
                 "INSERT INTO task_run (task_type, target_url, target_label, status, "
-                "started_at, trigger) VALUES (?, ?, ?, 'running', ?, ?)",
-                (task_type, target_url, target_label, _now(), trigger),
+                "started_at, trigger, resumed_from) "
+                "VALUES (?, ?, ?, 'running', ?, ?, ?)",
+                (task_type, target_url, target_label, _now(), trigger,
+                 int(resumed_from) if resumed_from else None),
             )
             return int(cursor.lastrowid)
 
@@ -384,6 +393,37 @@ class RecordsMixin:
                  int(skipped_count), int(total_bytes), _now(), int(run_id)),
             )
 
+    def get_task_run(self, run_id: int) -> Optional[Dict[str, Any]]:
+        """读一条任务历史（resume 校验用）；不存在返回 None。"""
+        row = self.conn.execute(
+            "SELECT * FROM task_run WHERE id = ?", (int(run_id),)
+        ).fetchone()
+        return dict(row) if row else None
+
+    def finish_orphan_task_runs(self) -> List[int]:
+        """把停留 `running` 的 task_run 结算成 `cancelled`，返回结算的 id。
+
+        内核被杀 / 崩溃留下的行没人收尾：不开工结算，记录页会永远显示
+        "还在跑"（G4）。结算成 cancelled 而不是 failed —— 内核死了任务就是
+        停了，与用户主动停止同权，可以「继续」（C9）。
+
+        幂等：第二次调用没有 running 行可结算，返回空列表。已收尾的行
+        （completed / cancelled / failed）`finished_at` 不被改写。
+        """
+        with self.tx() as conn:
+            rows = conn.execute(
+                "SELECT id FROM task_run WHERE status = 'running' ORDER BY id"
+            ).fetchall()
+            ids = [int(r["id"]) for r in rows]
+            if not ids:
+                return []
+            conn.execute(
+                "UPDATE task_run SET status = 'cancelled', finished_at = ? "
+                "WHERE status = 'running'",
+                (_now(),),
+            )
+            return ids
+
     def get_task_runs(self, limit: int = 50, offset: int = 0) -> List[Dict[str, Any]]:
         if offset:
             rows = self.conn.execute(
@@ -399,10 +439,20 @@ class RecordsMixin:
         return self.conn.execute("SELECT COUNT(*) FROM task_run").fetchone()[0]
 
     def delete_task_run(self, run_id: int) -> bool:
-        """删一条任务历史。download_record 的 task_run_id 会置空，作品记录本身保留。"""
+        """删一条任务历史。download_record 的 task_run_id 与子的 resumed_from
+        会置空，作品记录本身保留。
+
+        子的 resumed_from 置空与 task_run_id 置空同一口径（docs/数据层.md
+        §3.6）：父行没了，"续自谁"这个指向就悬空了，而本列刻意不设外键
+        （ALTER ADD COLUMN 带 REFERENCES 受 SQLite 限制），只能走代码。
+        """
         with self.tx() as conn:
             conn.execute(
                 "UPDATE download_record SET task_run_id = NULL WHERE task_run_id = ?",
+                (int(run_id),)
+            )
+            conn.execute(
+                "UPDATE task_run SET resumed_from = NULL WHERE resumed_from = ?",
                 (int(run_id),)
             )
             cursor = conn.execute("DELETE FROM task_run WHERE id = ?", (int(run_id),))

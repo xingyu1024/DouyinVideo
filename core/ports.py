@@ -38,7 +38,9 @@ class TaskContext(abc.ABC):
     @abc.abstractmethod
     def state(self, state: str, detail: str = "") -> None:
         """state: idle / starting / waiting_login / collecting / downloading /
-        paused / finished / failed"""
+        paused / finished / failed / stopped（stopped 是用户停止后的收尾态：
+        由 app/api_context.TaskRunner 在取消令牌已取消时发，detail
+        「进度已保留，可以继续」，取代该场景下的 idle；任务内核不发它）"""
 
     # ---- 整体进度（第 N 个 / 共 M 个，非字节级）----
     @abc.abstractmethod

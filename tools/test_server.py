@@ -37,6 +37,7 @@ from tools.suites.server import (  # noqa: E402
     scenario_records_runs,
     scenario_reject_delivery,
     scenario_request_limits,
+    scenario_resume_and_end_fields,
     scenario_save_root_cache,
     scenario_settings,
     scenario_shutdown,
@@ -84,6 +85,8 @@ def main() -> int:
         scenario_name_rule(client)
         scenario_list(client)
         scenario_task_and_events(client, app)
+        # 断点续传要紧跟任务场景：它复用同一个 app 与假 service 的替换手法
+        scenario_resume_and_end_fields(client, app)
         scenario_task_queue()
         scenario_home_queue_batch_and_dedupe()
         scenario_drain_window()

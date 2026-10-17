@@ -112,6 +112,23 @@ MODE_LABELS: Dict[str, str] = {
 # authors / batch 这类整批任务仍忙则拒绝，避免一次点下去叠出一长串大活。
 QUEUEABLE_MODES = frozenset({"author", "refresh", "home"})
 
+# 可以「继续」的任务模式（断点续传，2026-10-17）：用户停止过的**单件**任务。
+# 批量任务（authors / batch）不产生整流行，历史里每一行本来就是可续的单件
+# ——「继续」一个批量 = 重新点对应的批量按钮（R3）。failed 不给继续（R9）：
+# 可续状态只有 cancelled 一种，它与"用户主动停止"同权（崩溃结算也落它，C9）。
+RESUMABLE_MODES = frozenset({"home", "like", "favorite", "single", "collection"})
+
+
+def run_resumable(row: Dict[str, Any]) -> bool:
+    """这条任务历史能不能「继续」（内核与界面共用的同一判据）。
+
+    `resume_task()` 的校验是权威；`/api/runs` 每行回显的 `resumable` 布尔
+    只是它的回声 —— 界面只读，不自带词表。老内核没有这个键 → 前端拿不到
+    → 按钮不渲染，向前向后都兼容。
+    """
+    return (str(row.get("status") or "") == "cancelled"
+            and str(row.get("task_type") or "") in RESUMABLE_MODES)
+
 
 def free_port() -> int:
     """向操作系统要一个空闲端口（port=0 时用）。"""
@@ -244,7 +261,10 @@ class ApiApp:
         self.bus = EventBroadcaster()
         self.ask_channel = AskChannel(self.bus.publish)
         self.api_context = ApiContext(self.bus, self.ask_channel)
-        self.runner = TaskRunner(self.bus, executor=self.executor)
+        # run_status 回调：TaskRunner 的 end 事件经它带出落库状态（status /
+        # resume），TaskRunner 自己不碰数据库（见 _current_run_info）。
+        self.runner = TaskRunner(self.bus, executor=self.executor,
+                                 run_status=self._current_run_info)
         self.runtime: Optional[Runtime] = None
         self._lock = threading.Lock()
         # 保存根名单的缓存，见 _save_roots。时间是单调钟，改系统时间不会把它提前失效。
@@ -290,6 +310,14 @@ class ApiApp:
         self.api_context._token = runtime.token
         self.runner.token = runtime.token
         self.runtime = runtime
+        # 上次崩溃 / 被杀进程留下的 running 行没人收尾：不开工结算，记录页
+        # 会永远显示"还在跑"（G4）。结算成 cancelled（可续），与用户主动
+        # 停止同权（C9）。幂等：没有遗留行就不出声。
+        orphans = self.db.finish_orphan_task_runs()
+        if orphans:
+            self.api_context.log(
+                f"上次 {len(orphans)} 个任务没跑完，已标记为可继续"
+                f"（#{'、#'.join(str(i) for i in orphans)}）", "warn")
         self.bus.publish("hello", version=self.version, port=self.port)
         self.api_context.log("内核就绪", "success")
 
@@ -539,9 +567,16 @@ class ApiApp:
 
     def runs_payload(self, limit: int = 50, page: int = 1,
                      page_size: int = 0) -> Dict[str, Any]:
-        """任务历史：每次任务的状态与计数。分页约定同 records_payload。"""
+        """任务历史：每次任务的状态与计数。分页约定同 records_payload。
+
+        每行回显 `resumable`（断点续传）：记录页只读这一个布尔决定「继续」
+        按钮渲不渲染，词表（哪些模式、哪些状态可续）只在内核这一处
+        （`run_resumable`）。老内核没有这个键 → 界面拿不到 → 按钮不渲染。
+        """
         if not page_size:
             rows = [_as_row(r) for r in self.db.get_task_runs(limit=limit)]
+            for row in rows:
+                row["resumable"] = run_resumable(row)
             return {"rows": rows, "count": self.db.task_run_count()}
 
         page = max(1, int(page or 1))
@@ -551,6 +586,8 @@ class ApiApp:
         page = min(page, pages)
         rows = [_as_row(r) for r in self.db.get_task_runs(
             limit=page_size, offset=(page - 1) * page_size)]
+        for row in rows:
+            row["resumable"] = run_resumable(row)
         return {
             "rows": rows, "count": total, "total": total,
             "page": page, "pages": pages, "page_size": page_size,
@@ -846,7 +883,8 @@ class ApiApp:
             return canonical_url(expanded)
         return target
 
-    def start_task(self, mode: str, url: str = "", label: str = "") -> Dict[str, Any]:
+    def start_task(self, mode: str, url: str = "", label: str = "",
+                   resume_of: Optional[int] = None) -> Dict[str, Any]:
         if not self.ready:
             return {"ok": False, "error": "内核尚未就绪"}
         mode = (mode or "").strip()
@@ -867,28 +905,36 @@ class ApiApp:
         target = self._expand_author_short_url(url) if (author_mode or one_author) else url
 
         def runner() -> Any:
-            if mode == "home":
-                return service.download_home(target or None)
-            if mode == "like":
-                return service.download_like(url or None)
-            if mode == "my_like":
-                return service.download_my_like()
-            if mode == "collection":
-                return service.download_collection(url or None)
-            if mode == "favorite":
-                return service.download_favorite()
-            if mode == "single":
-                return service.download_single(url or None)
-            if mode == "authors":
-                # 主页批量没有"当前链接"的概念，整批自己从 author 表取地址
-                return service.download_authors()
-            if mode == "author":
-                return service.register_author(target or None)
-            if mode == "refresh":
-                # 没有地址就是整批：对着清单里的每一位各开一次主页；
-                # 带了地址就只查那一位（清单行内的「检查这一位」）。
-                return service.check_authors(target or None)
-            return service.download_batch()
+            # 续跑身份一次性注入：_begin_task_run 消费它（定型成 _resumed_from
+            # 并写进新 task_run 行的 resumed_from），finally 再清除一道。
+            # 与 _begin_task_run 里的消费合成两道保险，防"把上一场的续跑
+            # 身份带给下一场"。非续跑时注入的是 None，行为与从前一致。
+            service.resume_of = resume_of
+            try:
+                if mode == "home":
+                    return service.download_home(target or None)
+                if mode == "like":
+                    return service.download_like(url or None)
+                if mode == "my_like":
+                    return service.download_my_like()
+                if mode == "collection":
+                    return service.download_collection(url or None)
+                if mode == "favorite":
+                    return service.download_favorite()
+                if mode == "single":
+                    return service.download_single(url or None)
+                if mode == "authors":
+                    # 主页批量没有"当前链接"的概念，整批自己从 author 表取地址
+                    return service.download_authors()
+                if mode == "author":
+                    return service.register_author(target or None)
+                if mode == "refresh":
+                    # 没有地址就是整批：对着清单里的每一位各开一次主页；
+                    # 带了地址就只查那一位（清单行内的「检查这一位」）。
+                    return service.check_authors(target or None)
+                return service.download_batch()
+            finally:
+                service.resume_of = None
 
         queue_key = self._author_queue_key(target, mode) if (author_mode or one_author) else ""
         return self.runner.submit(
@@ -896,6 +942,79 @@ class ApiApp:
             queue=mode in QUEUEABLE_MODES,
             dedupe_key=queue_key,
         )
+
+    def resume_task(self, run_id: Any) -> Dict[str, Any]:
+        """继续一条被停止的任务（POST /api/tasks/resume，断点续传入口）。
+
+        四道校验：`run_id` 是正整数 → 行存在 → `status == 'cancelled'` →
+        `task_type ∈ RESUMABLE_MODES`。通过后走与 `start_task` **完全相同**
+        的提交路径（`resume_of=run_id`），新 run 的 `resumed_from` 指向旧行
+        （R5：续跑产生新行，历史可读）。忙时按模式既有规则：`home` 可排队，
+        其余返回"已有任务在运行"。
+
+        续跑的诚实定义 = 重新采集 + 作品级去重跳过 + 失败作品自动重试
+        （R2）：采集成本重付、下载成本不重付，不做采集游标落库。
+        """
+        if not self.ready:
+            return {"ok": False, "error": "内核尚未就绪"}
+        target = self._resolve_run_id(run_id)
+        if target is None:
+            return {"ok": False, "error": "run_id 要是一个正整数"}
+        db = self.db
+        row = db.get_task_run(target) if db is not None else None
+        if not row:
+            return {"ok": False, "error": f"任务 #{target} 不存在，可能已被删除"}
+        if str(row.get("status") or "") != "cancelled":
+            return {"ok": False,
+                    "error": f"任务 #{target} 的状态是「{row.get('status')}」，"
+                             "只有已停止的任务可以继续"}
+        mode = str(row.get("task_type") or "")
+        if mode not in RESUMABLE_MODES:
+            return {"ok": False,
+                    "error": f"「{MODE_LABELS.get(mode, mode)}」是批量任务，"
+                             "不能整条继续；重新点对应的批量按钮即可"}
+        # target_url 就是参数（favorite / my_like 存的是 SELF_URL，映射回
+        # mode 后行为等价，见 C10）；target_label 原样带回去当任务名。
+        return self.start_task(
+            mode, str(row.get("target_url") or ""),
+            str(row.get("target_label") or ""), resume_of=target,
+        )
+
+    @staticmethod
+    def _resolve_run_id(raw: Any) -> Optional[int]:
+        """把请求里的 run_id 收敛成正整数；不像的一律 None。
+
+        浮点只认整数值（`1.0` → 1）：`int(1.5)` 会静默截成 1，而"继续哪条"
+        必须是一个**准确**的 id —— 截断比拒绝更坏。布尔是 int 的子类，
+        `True` 会变成 1，先挡掉。
+        """
+        if isinstance(raw, bool):
+            return None
+        if isinstance(raw, int):
+            return raw if raw > 0 else None
+        if isinstance(raw, float):
+            return int(raw) if raw.is_integer() and raw > 0 else None
+        if isinstance(raw, str):
+            text = raw.strip()
+            if text.isdigit():
+                value = int(text)
+                return value if value > 0 else None
+        return None
+
+    def _current_run_info(self) -> Dict[str, Any]:
+        """当前（或最近一次）run 的落库身份：`{"id", "status"}`。
+
+        TaskRunner 的 end 事件经 `run_status` 回调读它，把落库状态带给界面
+        （断点续传的 `status` / `resume` 增量字段），而 TaskRunner 自己不碰
+        数据库。读的是 `service.last_run`（`_begin/_end_task_run` 维护）；
+        服务不在场（CLI / 测试桩）或这一场没有落库身份时是空字典 —— end
+        事件因此一个字段都不加，老消费者行为不变。
+        """
+        service = self.service
+        if service is None:
+            return {}
+        info = getattr(service, "last_run", None)
+        return dict(info) if isinstance(info, dict) else {}
 
     def note(self, message: str, level: str = "info") -> Dict[str, Any]:
         """接收外壳（Electron）侧的消息，落到内核日志。
