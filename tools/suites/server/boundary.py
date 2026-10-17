@@ -124,7 +124,7 @@ def _raw_roundtrip(app, *chunks: bytes) -> bytes:
     return bytes(received)
 
 
-def _settle_slots(server, cap: int, times: int = 40) -> int:
+def _settle_slots(server, cap: int, times: int = 120) -> int:
     """抢空名额之前先等一步：等在途连接的收尾线程把名额还回来再抢。
 
     服务端线程是在客户端读完响应**之后**才走 `finish_request` 还名额的
@@ -134,6 +134,12 @@ def _settle_slots(server, cap: int, times: int = 40) -> int:
 
     返回时名额处于**已抢占**状态（抢到几格由调用方还几格），与原先闭包
     `settle()` 的契约一致。
+
+    预算从 4 秒（40×0.1s）放大到 12 秒：electron 套件跑完留下的 CPU 负载
+    会让收尾线程慢过 4 秒，2026-10-17 连跑全量 5 轮复现 2 轮 63/64
+    （git stash 原样树同样红，与业务改动无关）。 settle 是"等一个已知
+    几毫秒的动作"，不是探测逻辑——放大预算不漂白任何判据：抢满 64 格
+    的断言一个字没动，慢的环境只是多等，不会少等。
     """
     for _ in range(times):
         taken = 0
