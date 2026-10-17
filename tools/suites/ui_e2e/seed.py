@@ -84,5 +84,18 @@ def seed() -> str:
             })
     db.add_download_records(rows)
     db.finish_task_run(run_id, total_count=len(rows), success_count=len(rows))
+
+    # 断点续传：再种一条**被停止**的 home run（cancelled + 可续类型）。
+    # 记录页选中它时详情列才出「继续下载」——界面 e2e 的正反两组断言
+    # （选中它：按钮在；选中上面那条 completed 的 download run：按钮不在）
+    # 都要这份数据。它不带作品记录：续跑入口只认 run 行本身。
+    stop_id = db.start_task_run(
+        "home",
+        target_url=f"https://www.douyin.com/user/{SEC_UIDS[0]}",
+        target_label=f"{NAMES[0]}（已停止）",
+    )
+    db.finish_task_run(stop_id, status="cancelled",
+                       total_count=PER_AUTHOR, success_count=PER_AUTHOR // 2)
     db.close()
-    return f"{len(SEC_UIDS)} 位主播 / {len(rows)} 条视频记录 / task_run={run_id}"
+    return (f"{len(SEC_UIDS)} 位主播 / {len(rows)} 条视频记录 / "
+            f"task_run={run_id} / stopped_run={stop_id}")

@@ -97,6 +97,9 @@ const STATUS = {
   checking: { text: "检测中", tone: "alt" },
   downloading: { text: "下载中", tone: "alt" },
   paused: { text: "已暂停", tone: "warn" },
+  // 断点续传：用户按了停止 —— 进度还在，走带条与记录页都给「继续」入口。
+  // 说明位（detail）由 state 事件的原文接管："进度已保留，可以继续"。
+  stopped: { text: "已停止", tone: "warn" },
   finished: { text: "已完成", tone: "ok" },
   failed: { text: "失败", tone: "err" },
 };
@@ -168,13 +171,15 @@ function openAccount() {
  * 只会命中遮罩变成"收起浏览器"，连窗口的最小化/关闭都点不动。
  *
  * 顶边现在恒等于标题栏：任务条搬到了窗口下沿，不再从上面压它。
- * 底边跟着走带条的高度走，判据必须和 TaskBar 的 :class="{ tall }" 读**同一个**
- * computed（见 stores/task.js 的 taskbarTall）——两处各判一次就会差一截，
- * 而原生视图盖住条子是 z-index 救不回来的。
+ * 底边跟着走带条的高度走，判据必须和 TaskBar 的挂载条件读**同一个**
+ * （见 stores/task.js 的 taskbarTall）——两处各判一次就会差一截，
+ * 而原生视图盖住条子是 z-index 救不回来的。stopped 态条子也在（断点
+ * 续传的「继续」入口），底边照常让开；此时高度恒为单根（taskbarTall
+ * 认 task.running，停了不成立）。
  */
 const dockTop = "var(--titlebar-h)";
 const dockBottom = computed(() => {
-  if (!task.running || taskbarHidden.value) return "0px";
+  if (taskbarHidden.value || (!task.running && !task.stoppedRun)) return "0px";
   return `var(${taskbarTall.value ? "--transport-h-tall" : "--transport-h"})`;
 });
 
@@ -388,7 +393,9 @@ onMounted(() => {
     </div>
 
     <!-- ---------------------------------------------------- 底部走带条 -->
-    <TaskBar v-if="task.running && !taskbarHidden" @detail="detailOpen = true" />
+    <!-- 断点续传：停止后条子不消失，转 stopped 态给「继续」入口（task.stoppedRun），
+         挂载判据与 dockBottom 同一个（见上），「加入主页清单」仍旧整条收起 -->
+    <TaskBar v-if="(task.running || task.stoppedRun) && !taskbarHidden" @detail="detailOpen = true" />
 
     <!-- 内核提问：需要用户当场输入的情境（例如等待超时后重新索取链接）。
          走 Naive 的模态而不是自己搭浮层 —— 遮罩、焦点陷阱、Esc 都由组件负责。 -->

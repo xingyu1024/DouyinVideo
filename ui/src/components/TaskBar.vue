@@ -20,13 +20,20 @@
  *
  * 停靠面板让开的是这条的**高度**：AppShell 把它注入成 --dock-bottom，
  * 判据与这里的 :class="{ tall }" 必须读同一个 computed（见 stores/task.js）。
+ *
+ * stopped 态（断点续传）：用户按停止后条子**不消失**，转成「已停止」——
+ * 进度轨、仪表、排队角标、BorderBeam 全不画（常驻动画预算：非运行 0 个），
+ * 走带头的 live 点换成中性点（辅助青只表"正在运行"），动作区换成
+ * 「继续 / 知道了」两枚。判据是 task.stoppedRun（end 事件 status=cancelled
+ * 时置上），不是本地自己记的"我刚点了停止"。
  */
 import { computed } from "vue";
 import { NButton, NProgress } from "naive-ui";
 import AppIcon from "./AppIcon.vue";
 import BorderBeam from "./inspira/BorderBeam.vue";
 import {
-  batchRow, cancelTask, fmt, progressOnly, task, taskbarTall,
+  batchRow, cancelTask, dismissStoppedRun, fmt, progressOnly, resumeTask, task,
+  taskbarTall,
 } from "../api";
 import { fmtTimecode } from "../utils/format";
 
@@ -54,6 +61,24 @@ const batchLabel = computed(() => labelOf(task.progress));
 
 /** 走带头：任务名优先，没有名字就说这一步在干什么。 */
 const headLabel = computed(() => task.label || task.detail || "正在准备…");
+
+/**
+ * stopped 态：这条任务是"被用户停止、可以继续"的。
+ * 由 task.stoppedRun 说话（end 事件 status=cancelled 时内核置上的凭据），
+ * 清空它的两条路：新任务 begin（续跑开跑了）与「知道了」（只清本地）。
+ */
+const stopped = computed(() => Boolean(task.stoppedRun));
+
+/** stopped 态的走带头：「已停止：{任务名}」——任务名是这条还能认的东西。 */
+const stoppedHead = computed(
+  () => `已停止：${task.stoppedRun?.label || task.label || "任务"}`
+);
+
+function onResume() {
+  // run_id 由内核在 end 事件里带上（status=cancelled 才有）；
+  // 缺失时的准话由 store 出（不发一个缺 id 的请求出去）
+  resumeTask(task.stoppedRun?.run_id);
+}
 
 const timecode = computed(() => fmtTimecode(task.elapsed));
 
@@ -85,66 +110,96 @@ const showStep = computed(() => !progressOnly.value);
 <template>
   <div class="transport" :class="{ tall: taskbarTall }" data-test="taskbar">
     <!-- 边框流光：走带条是"这台机器正在干活"的唯一常驻证据，一圈慢慢跑的
-         光比任何文案都先被眼睛接到。组件改自 Inspira UI 的 border-beam。 -->
-    <BorderBeam :duration="6" :size="120" :border-width="1" />
+         光比任何文案都先被眼睛接到。组件改自 Inspira UI 的 border-beam。
+         stopped 态不画 —— 常驻动画预算：非运行 0 个。 -->
+    <BorderBeam v-if="!stopped" :duration="6" :size="120" :border-width="1" />
 
     <div class="head">
-      <span class="head-dot" />
-      <span class="head-label clip" data-test="taskbar-head">{{ headLabel }}</span>
-    </div>
-
-    <div class="bars">
-      <template v-if="showBatch">
-        <AppIcon name="list" :size="13" class="t-mute" />
-        <div class="track">
-          <n-progress
-            type="line" :percentage="batchPercent" :show-indicator="false"
-            :height="4" :border-radius="2"
-          />
-        </div>
-        <span class="label t-aux t-mute" data-test="taskbar-batch">{{ batchLabel }}</span>
-        <span class="num t-aux" data-test="taskbar-batch-pct">{{ batchPercent }}%</span>
-      </template>
-
-      <template v-if="showStep">
-        <AppIcon name="download" :size="13" />
-        <div class="track">
-          <n-progress
-            type="line" :percentage="stepPercent" :show-indicator="false"
-            :height="4" :border-radius="2" :processing="stepIndeterminate"
-          />
-        </div>
-        <span class="label t-aux t-mute" data-test="taskbar-step">{{ stepLabel }}</span>
-        <span class="num t-aux" data-test="taskbar-step-pct">{{ stepPercent }}%</span>
-      </template>
-    </div>
-
-    <!-- 仪表：只有"正在跑"这件事需要数字，所以速率跟着下载那根一起出现 -->
-    <div class="meters">
-      <span v-if="showStep" class="meter">
-        <i class="lbl">速率</i>
-        <b class="num">{{ fmt.fmtSpeed(task.speed) }}</b>
-      </span>
-      <span class="meter">
-        <i class="lbl">已用</i>
-        <b class="num">{{ timecode }}</b>
-      </span>
-
-      <!-- 排队项：加入清单 / 检测更新 / 单个主播采集忙时会排进队列。
-           没有这个角标，用户点完只会看到"没反应"，然后怀疑是不是没点上。 -->
-      <span
-        v-if="visibleQueued.length" class="queued" data-test="taskbar-queued"
-        :title="queuedHint"
-      >
-        <AppIcon name="time" :size="12" />
-        排队 {{ visibleQueued.length }}
-      </span>
-
-      <span class="meters-actions">
-        <n-button quaternary size="tiny" @click="emit('detail')">详情</n-button>
-        <n-button type="error" secondary size="tiny" @click="cancelTask">停止</n-button>
+      <span class="head-dot" :class="{ stopped }" />
+      <span class="head-label clip" data-test="taskbar-head">
+        {{ stopped ? stoppedHead : headLabel }}
       </span>
     </div>
+
+    <!-- ===================== 运行态：做什么 → 走到哪 → 多快 ===================== -->
+    <template v-if="!stopped">
+      <div class="bars">
+        <template v-if="showBatch">
+          <AppIcon name="list" :size="13" class="t-mute" />
+          <div class="track">
+            <n-progress
+              type="line" :percentage="batchPercent" :show-indicator="false"
+              :height="4" :border-radius="2"
+            />
+          </div>
+          <span class="label t-aux t-mute" data-test="taskbar-batch">{{ batchLabel }}</span>
+          <span class="num t-aux" data-test="taskbar-batch-pct">{{ batchPercent }}%</span>
+        </template>
+
+        <template v-if="showStep">
+          <AppIcon name="download" :size="13" />
+          <div class="track">
+            <n-progress
+              type="line" :percentage="stepPercent" :show-indicator="false"
+              :height="4" :border-radius="2" :processing="stepIndeterminate"
+            />
+          </div>
+          <span class="label t-aux t-mute" data-test="taskbar-step">{{ stepLabel }}</span>
+          <span class="num t-aux" data-test="taskbar-step-pct">{{ stepPercent }}%</span>
+        </template>
+      </div>
+
+      <!-- 仪表：只有"正在跑"这件事需要数字，所以速率跟着下载那根一起出现 -->
+      <div class="meters">
+        <span v-if="showStep" class="meter">
+          <i class="lbl">速率</i>
+          <b class="num">{{ fmt.fmtSpeed(task.speed) }}</b>
+        </span>
+        <span class="meter">
+          <i class="lbl">已用</i>
+          <b class="num">{{ timecode }}</b>
+        </span>
+
+        <!-- 排队项：加入清单 / 检测更新 / 单个主播采集忙时会排进队列。
+             没有这个角标，用户点完只会看到"没反应"，然后怀疑是不是没点上。 -->
+        <span
+          v-if="visibleQueued.length" class="queued" data-test="taskbar-queued"
+          :title="queuedHint"
+        >
+          <AppIcon name="time" :size="12" />
+          排队 {{ visibleQueued.length }}
+        </span>
+
+        <span class="meters-actions">
+          <n-button quaternary size="tiny" @click="emit('detail')">详情</n-button>
+          <n-button type="error" secondary size="tiny" @click="cancelTask">停止</n-button>
+        </span>
+      </div>
+    </template>
+
+    <!-- ===================== stopped 态：已停止 → 继续 / 知道了 =====================
+         进度轨、仪表、排队角标都不画：停了就没有"走到哪、多快"可报，画出来
+         只会是一格定住的 0%。中间那句是 state 事件的 detail（内核原文），
+         标题栏胶囊也显示同一句 —— 两处一个出处，不另造文案。
+         网格仍按运行态三列占位：走带头 / 说明 / 动作，按钮留在右下角。 -->
+    <template v-else>
+      <span v-if="task.detail" class="stop-note t-aux t-mute clip">{{ task.detail }}</span>
+      <div class="meters">
+        <span class="meters-actions">
+          <n-button
+            type="primary" size="tiny" data-test="taskbar-resume" @click="onResume"
+          >
+            继续
+          </n-button>
+          <n-button
+            quaternary size="tiny" data-test="taskbar-resume-dismiss"
+            @click="dismissStoppedRun"
+          >
+            知道了
+          </n-button>
+        </span>
+      </div>
+    </template>
   </div>
 </template>
 
@@ -182,6 +237,12 @@ const showStep = computed(() => !progressOnly.value);
   border-radius: 50%;
   background: var(--alt);
   box-shadow: 0 0 0 3px var(--alt-soft), 0 0 10px var(--glow-alt);
+}
+/* stopped 态：点退成中性灰，辉光也收掉 —— 那一圈光是"活着"的暗示，
+   停了还亮着就是在演一个还在跑的任务（辅助青只表正在运行，见上） */
+.head-dot.stopped {
+  background: var(--text-3);
+  box-shadow: 0 0 0 3px var(--fill-soft);
 }
 .head-label {
   font-size: var(--fs-body);
@@ -241,6 +302,17 @@ const showStep = computed(() => !progressOnly.value);
   display: inline-flex;
   align-items: center;
   gap: var(--sp-xs);
+}
+
+/* stopped 态中间那句：内核 state 事件的 detail（"进度已保留，可以继续"）。
+   它回答"这条为什么不动了"，不是控件，所以只借 t-mute 的次级弱化色；
+   超宽时截断（任务名再长也不许把两枚按钮挤出条子）。 */
+.stop-note {
+  min-width: 0;
+  max-width: 420px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 /* 窄窗：仪表先让位（速率与已用是"看着安心"的信息，不是必须），

@@ -64,6 +64,8 @@ export {
   loggedIn,
   startTask,
   cancelTask,
+  resumeTask,
+  dismissStoppedRun,
   answerAsk,
   clearLogs,
   resolveUrl,

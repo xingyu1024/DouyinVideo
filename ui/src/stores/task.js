@@ -69,6 +69,16 @@ export const task = reactive({
    * 界面必须把它显示出来 —— 排队最难受的就是"点完半天没反应"。
    */
   queued: [],
+  /**
+   * 被用户停止的那次任务（断点续传，见 docs/数据层.md §3.3）。
+   *
+   * `task` end 事件带 `status: "cancelled"` 时置上 `{run_id, label}` ——
+   * 它是"这条停了、可以继续"在界面上的唯一凭据：走带条转 stopped 态
+   * （TaskBar.vue）、记录页出「继续下载」都读它。自然跑完 / 失败 /
+   * 老内核（end 事件不带 status）一律是 null。
+   * 「知道了」只清这个本地字段，不清库（R10）：SSE 重放或刷新后会再现。
+   */
+  stoppedRun: null,
 });
 
 /**
@@ -309,16 +319,32 @@ function handleEvent(kind, payload) {
       task.slots = {};
       task.progress = { completed: 0, total: 0, message: "" };
       task.step = { completed: 0, total: 0, message: "" };
+      // 新任务开跑，上一次的"已停止"身份就此过期：续跑正是靠这条 begin
+      // 把走带条从 stopped 态接回运行态（resumeTask 之后走的也是这条路）
+      task.stoppedRun = null;
       // 轮到它了，从排队表里摘掉（按 task_id 摘，可能同时排着好几项）
       task.queued = task.queued.filter((item) => item.task_id !== payload.task_id);
       return;
     }
     if (payload.phase === "end") {
       task.running = false;
-      task.state = payload.ok ? "finished" : "failed";
-      task.detail = payload.error || "";
-      notify(payload.ok, `${payload.label || "任务"}${payload.ok ? "已完成" : "失败"}`,
-             payload.error || "");
+      // 断点续传：end 事件带 status 时（内核 _outcome_extra，老内核不带这个键）
+      // 要分清"用户停止"与"自然跑完"——前者进度还在，该给一个继续的入口。
+      // state=stopped 事件随后把 detail 写成"进度已保留，可以继续"（见 state 分支）。
+      if (payload.status === "cancelled") {
+        task.stoppedRun = {
+          run_id: payload.resume?.run_id ?? null,
+          label: payload.label || task.label,
+        };
+        task.state = "stopped";
+        notify(true, `${payload.label || "任务"}已停止`, "进度已保留，可以继续");
+      } else {
+        task.stoppedRun = null;
+        task.state = payload.ok ? "finished" : "failed";
+        task.detail = payload.error || "";
+        notify(payload.ok, `${payload.label || "任务"}${payload.ok ? "已完成" : "失败"}`,
+               payload.error || "");
+      }
       // 任务结束后聚合数据都变了，一次性刷新
       refreshRecords();
       refreshRuns();
@@ -410,6 +436,62 @@ export async function cancelTask() {
            + (dropped ? `；排队中的 ${dropped} 项也一并取消` : ""));
   }
   return result;
+}
+
+/**
+ * 继续一条被停止的任务（断点续传，POST /api/tasks/resume）。
+ *
+ * 两个入口共用这一个动作：走带条 stopped 态的「继续」与记录页详情列的
+ * 「继续下载」。四道校验（id 合法 / 行存在 / 已停止 / 类型可续）都在内核
+ * （`ApiApp.resume_task`），界面不自带词表 —— 忙或校验不过时内核回准话，
+ * 这里只负责翻译成一条通知（与 startTask 的"无法启动"同一套路）。
+ *
+ * 提交成功不等于开始跑：home 忙时可排队（`queued`），界面上一次都不该
+ * 自行推进"运行中"——那会把正在跑的那个任务顶掉（同 startTask 的注释）。
+ * 真正开跑后由 task begin 事件接管，它顺手把 stoppedRun 清掉。
+ */
+export async function resumeTask(runId) {
+  const target = Number(runId);
+  // run_id 由内核在 end 事件里带上（status=cancelled 才有）；缺失说明契约
+  // 被破坏，别把一个缺 id 的请求发出去——给一句准话，由调用方原样返回
+  if (!Number.isInteger(target) || target <= 0) {
+    const error = "这条任务没有可继续的记录";
+    notify(false, "无法继续", error);
+    return { ok: false, error };
+  }
+  const result = await post("/api/tasks/resume", { run_id: target });
+  if (!result.ok) {
+    notify(false, "无法继续", result.error || "");
+    return result;
+  }
+  if (result.duplicate) {
+    notify(true, "已在队列中", "同一位主播正在采集或等待采集，不会重复加入");
+    return result;
+  }
+  if (result.queued) {
+    notify(true, "已排入队列", `「${result.label || "任务"}」会在当前任务结束后自动开始`);
+    return result;
+  }
+  // 受理（非排队）：照 startTask 的样子把界面乐观推进"运行中"——第一个
+  // progress 常常比这次 POST 的响应先到，不推进就会闪一下"没反应"。
+  // stoppedRun 在这里就清掉：begin 事件要过几毫秒才到，那之前条子若还挂着
+  // stopped 变体，会出现"已在跑却显示已停止"的窗口（begin 里也清，双保险）。
+  task.running = true;
+  task.stoppedRun = null;
+  task.label = result.label || "";
+  task.elapsed = 0;
+  startedAt = Date.now();
+  return result;
+}
+
+/**
+ * 走带条 stopped 态的「知道了」：只清本地 stoppedRun，不清库（R10）。
+ *
+ * SSE 重放或刷新之后 stopped 态会再现 —— 这是已知且接受的：内核不记
+ * "用户看过这条提示"，要记就得加一张已读表，不值当（见方案 §7-R10）。
+ */
+export function dismissStoppedRun() {
+  task.stoppedRun = null;
 }
 
 export function answerAsk(text) {

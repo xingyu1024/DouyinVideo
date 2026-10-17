@@ -43,6 +43,7 @@ import {
   refreshRecordFilters,
   refreshRecords,
   refreshRuns,
+  resumeTask,
 } from "../api";
 
 const tab = ref("runs");
@@ -268,6 +269,18 @@ async function onDeleteRecord(row) {
 async function onDeleteRun(row) {
   const result = await deleteRun(row.id);
   if (result.ok) notify(true, `已删除任务 #${row.id}`, "该任务下的作品记录保留");
+}
+
+/**
+ * 记录页「继续下载」：把一条被停止的任务交给内核重跑（断点续传）。
+ *
+ * 只在 `resumable` 的行上渲染这个入口（布尔由 `/api/runs` 每行回显，
+ * 判据——哪些状态、哪些类型可续——只在内核那一处，界面不自带词表）。
+ * 按钮**不置灰**：置灰的 Naive 按钮在 Chrome 下不触发 hover，tooltip 是死的；
+ * 忙或校验不过时内核回准话，由 resumeTask 翻成通知（与 home-start 同风格）。
+ */
+async function onResumeRun(row) {
+  await resumeTask(row.id);
 }
 
 async function askClearRecords() {
@@ -756,9 +769,21 @@ onBeforeUnmount(() => {
                 <dt>来源</dt>
                 <dd>{{ TRIGGER_LABELS[selectedRun.trigger] || selectedRun.trigger || "—" }}</dd>
               </div>
+              <!-- 断点续传：续跑产生的新行记着"续自谁"（task_run.resumed_from，
+                   见 docs/数据层.md §3.3）。原生任务没有这个值，整行不渲染。 -->
+              <div v-if="selectedRun.resumed_from" class="side-row">
+                <dt>续自</dt><dd class="num">#{{ selectedRun.resumed_from }}</dd>
+              </div>
             </dl>
 
             <div class="side-ops">
+              <n-button
+                v-if="selectedRun.resumable" size="small" type="primary"
+                @click="onResumeRun(selectedRun)" data-test="run-resume"
+              >
+                <template #icon><AppIcon name="play" :size="14" /></template>
+                继续下载
+              </n-button>
               <n-button
                 size="small" type="primary" @click="openDetail(selectedRun)"
                 data-test="run-view-records"

@@ -106,6 +106,7 @@ EVENTS_API = re.compile(r"/api/events")
 RECORDS_API = re.compile(r"/api/records\?")
 RECORDS_FILTERS_API = re.compile(r"/api/records/filters")
 MEDIA_API = re.compile(r"/api/media\?")
+RUNS_API = re.compile(r"/api/runs\?")
 
 # 预览弹窗里那份"文件"：一张画得出来的 SVG。取数、行渲染、弹窗、按钮态全走真内核，
 # 只有磁盘上那份文件是假的 —— 开发库里近期记录的文件都在旧数据根里（file_exists=false），
@@ -162,6 +163,49 @@ RUN_EVENTS = [
                   "size": 9437184, "ok": False,
                   "error": "连接被重置，重试 2 次后放弃"}),
 ]
+
+# 断点续传的 stopped 序列（T03）：begin → state → end{status:cancelled, resume}
+# → state stopped。end 事件带 status/resume 是内核 _outcome_extra 的增量字段
+# （只有 cancelled 才带 resume），state=stopped 的 detail 就是说明位那句
+# "进度已保留，可以继续"——界面据此出走带条 stopped 态与「继续」入口。
+STOPPED_EVENTS = [
+    ("task", {"phase": "begin", "task_id": "probe-stop", "name": "home",
+              "label": "采集 黑色闪光✨"}),
+    ("state", {"state": "collecting", "detail": "正在读取主页作品列表"}),
+    ("task", {"phase": "end", "task_id": "probe-stop", "name": "home",
+              "label": "采集 黑色闪光✨", "ok": True, "status": "cancelled",
+              "resume": {"run_id": 41}}),
+    ("state", {"state": "stopped", "detail": "进度已保留，可以继续"}),
+]
+
+# 记录页「继续下载」入口（T04）的桩：选中一条 cancelled 的 home run 时详情列
+# 才出那枚按钮（resumable 由内核每行回显，界面只读），续跑行另显示「续自 #N」。
+# 形状照 runs_payload 的整份（rows/count/total/page/pages/page_size + 每行回显）。
+RESUME_RUNS_BODY = json.dumps({
+    "rows": [
+        {"id": 41, "task_type": "home",
+         "target_url": "https://www.douyin.com/user/MS4wLjABAAAAprobe",
+         "target_label": "沙箱甲作者", "status": "cancelled",
+         "started_at": "2026-10-17 21:41:12", "finished_at": "2026-10-17 21:58:03",
+         "total_count": 30, "success_count": 18, "failed_count": 1,
+         "skipped_count": 11, "total_bytes": 38797312,
+         "trigger": "manual", "resumable": True, "resumed_from": 39},
+        {"id": 39, "task_type": "home",
+         "target_url": "https://www.douyin.com/user/MS4wLjABAAAAprobe",
+         "target_label": "沙箱甲作者", "status": "completed",
+         "started_at": "2026-10-16 20:02:44", "finished_at": "2026-10-16 20:31:57",
+         "total_count": 30, "success_count": 29, "failed_count": 0,
+         "skipped_count": 1, "total_bytes": 62914560,
+         "trigger": "manual", "resumable": False, "resumed_from": None},
+        {"id": 12, "task_type": "download",
+         "target_url": "", "target_label": "清单批量这一批", "status": "completed",
+         "started_at": "2026-10-15 09:12:00", "finished_at": "2026-10-15 09:40:21",
+         "total_count": 90, "success_count": 90, "failed_count": 0,
+         "skipped_count": 0, "total_bytes": 377487360,
+         "trigger": "manual", "resumable": False, "resumed_from": None},
+    ],
+    "count": 3, "total": 3, "page": 1, "pages": 1, "page_size": 10,
+}, ensure_ascii=False)
 
 
 def sse_body(events: List[Tuple[str, dict]]) -> str:
@@ -467,6 +511,36 @@ def extra_scenes(page: Any, out_dir: Path) -> List[str]:
     except Exception as exc:  # noqa: BLE001
         print(f"  [注意] 没把作品记录切回表格：{exc}")
 
+    # 断点续传（T04）：记录页任务历史的「继续下载」入口 +「续自 #N」行。
+    # 选中一条 cancelled 的 run 时详情列才出那枚按钮（不可续的行不渲染），
+    # 续跑产生的行在详情列多一行「续自」。开发库里不一定有 cancelled 的行，
+    # 所以桩 /api/runs（形状照 runs_payload 整份给）——先接线再重载，
+    # 否则这一页已经取过数，桩套不到已有那份数据上（同 EventSource 的教训）。
+    def records_resume() -> None:
+        page.route(RUNS_API, lambda route: route.fulfill(
+            status=200, content_type="application/json; charset=utf-8",
+            headers={"cache-control": "no-store"}, body=RESUME_RUNS_BODY))
+        try:
+            page.reload(wait_until="domcontentloaded")
+            page.wait_for_selector('[data-page]', timeout=10000)
+            page.wait_for_timeout(1200)
+            go("records")
+            # 默认选中的就是最新一条（桩里最新的 #41 是 cancelled 的 home run）
+            page.wait_for_selector('[data-test="run-resume"]', timeout=6000)
+            page.wait_for_timeout(520)
+        finally:
+            page.unroute(RUNS_API)
+
+    if not scene(page, out_dir, "records-resume", "继续下载", records_resume):
+        missed.append("records-resume")
+    # 桩撤了 store 里还压着那三行，重载一次让真数据回来（后面浅色图照真库画）
+    try:
+        page.reload(wait_until="domcontentloaded")
+        page.wait_for_selector('[data-page]', timeout=10000)
+        page.wait_for_timeout(1200)
+    except Exception as exc:  # noqa: BLE001
+        print(f"  [注意] 继续下载那一步的桩没清干净：{exc}")
+
     # ---- 媒体库（P8）：库里所有文件的一面墙 ----
     # 默认那一张由 VIEWS 循环拍（ui-media.png）。这里补两种"走一步才看得到"的状态：
     # 按类型收窄之后的样子、以及库空着的时候。
@@ -655,6 +729,21 @@ def extra_scenes(page: Any, out_dir: Path) -> List[str]:
             page.wait_for_timeout(380)
 
         scene(page, out_dir, "modal-ask", "内核提问", ask_modal)
+    finally:
+        drop_stub()
+
+    # 断点续传（T03）：停止后的走带条 stopped 态。end 事件带 status=cancelled
+    # + resume，state 事件随后报 stopped —— 条子不消失，进度轨/仪表/BorderBeam
+    # 全不画，动作区换成「继续 / 知道了」。与 RUN_EVENTS 同一手法：桩流 + 重载。
+    page.route(EVENTS_API, pump(STOPPED_EVENTS))
+    try:
+        restart()
+
+        def taskbar_stopped() -> None:
+            page.wait_for_selector('[data-test="taskbar-resume"]', timeout=8000)
+            page.wait_for_timeout(420)
+
+        scene(page, out_dir, "taskbar-stopped", "停止后续跑", taskbar_stopped)
     finally:
         drop_stub()
 
