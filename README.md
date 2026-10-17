@@ -75,7 +75,7 @@ unset ELECTRON_RUN_AS_NODE          # Git Bash
 
 ## 测试
 
-22 个套件，本机全量 2098 项。完整套件清单、运行方式与 e2e 注意事项见 [docs/测试指南.md](docs/测试指南.md)。
+22 个套件，本机全量 2100 项。完整套件清单、运行方式与 e2e 注意事项见 [docs/测试指南.md](docs/测试指南.md)。
 
 ```bash
 .venv/Scripts/python.exe tools/run_tests.py            # 全跑，按套件汇总，红绿看退出码
