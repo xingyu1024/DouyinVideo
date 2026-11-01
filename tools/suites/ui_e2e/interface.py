@@ -753,8 +753,15 @@ def _check_records(page, switch):
               runs.get("cols") == 2 and runs.get("solo") is False, str(runs))
         check("详情列说的就是选中的那条任务",
               runs.get("sideId", "").strip() == f"#{runs.get('activeId')}", str(runs))
+        # 六个字段是**恒定**的那一套；「续自」只在续跑行上多出来一行（R5：续跑
+        # 产生新行、resumed_from 指向旧行）。这里只钉前六个的字面与顺序 ——
+        # 用整份列表相等去断言，本机库里最新一条正好是续跑（2026-10-17 的 #33）
+        # 时就假红，而界面对那一行本来就是对的。
         check("详情列把六个字段摊开，两个动作各一枚",
-              runs.get("sideRows") == ["开始", "结束", "耗时", "结果", "体积", "来源"]
+              (runs.get("sideRows") or [])[:6]
+              == ["开始", "结束", "耗时", "结果", "体积", "来源"]
+              and set(runs.get("sideRows") or []) - {"续自"} == {
+                  "开始", "结束", "耗时", "结果", "体积", "来源"}
               and runs.get("viewBtn") == 1 and runs.get("delBtn") == 1
               and runs.get("sideTone") is True, str(runs))
         if runs.get("nodes", 0) > 1:
