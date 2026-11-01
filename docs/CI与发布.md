@@ -17,6 +17,23 @@ Python 依赖：
 出包第一步就生成 `build-info.json`（commit / 分支 / 工作树干净与否 / 构建时间 / 谁打的），
 一份随包走、一份放在 `dist/app`。
 
+**本机出包（国内网络）必须带镜像两个变量 + 关删除守卫**，否则第 5 步 electron-builder
+会去 GitHub 拿 electron / winCodeSign（10 分钟超时），或者被删除守卫拦在"清空
+win-unpacked"那一步（787 个文件触发 bulk confirm）。四个变量要在**同一条命令**里设：
+
+```powershell
+$env:ELECTRON_MIRROR = 'https://npmmirror.com/mirrors/electron/'
+$env:ELECTRON_BUILDER_BINARIES_MIRROR = 'https://registry.npmmirror.com/-/binary/electron-builder-binaries/'
+$env:HTTP_PROXY=''; $env:HTTPS_PROXY=''; $env:http_proxy=''; $env:https_proxy=''
+$env:CODEBUDDY_SAFE_DELETE_ENABLED = '0'
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File packaging\build_release.ps1
+```
+
+`-SkipKernel` 只在**没改内核代码**时加（内核代码变了必须重打，否则包里装着上一次的内核）。
+D 盘要留够约 1.5 GB 余量（一套产物净增 800 MB + 内核 200 MB + 打包临时）；删旧版本时记得
+删掉的东西先进回收站，空间要清空回收站才回来。全过程与三个错误各自的成因见
+[notes/踩坑笔记.md](notes/踩坑笔记.md) N83。
+
 tag 构建完再由一个不装依赖的发布 job 把以下文件传进对应的 GitHub Release：
 - `DouyinVideo-Setup-<版本>.exe`
 - 对应 `.blockmap`
