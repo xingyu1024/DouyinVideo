@@ -8,4 +8,4 @@
 三处一致由 `tools/test_packaging.py` 断言，漂了就红。
 """
 
-APP_VERSION = "1.0.13"
+APP_VERSION = "1.0.14"
