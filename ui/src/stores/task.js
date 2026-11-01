@@ -412,7 +412,10 @@ export async function startTask(mode, url = "", label = "") {
     return result;
   }
   if (result.duplicate) {
-    notify(true, "已在队列中", "同一位主播正在采集或等待采集，不会重复加入");
+    // 内核按"同一个目标"去重（主播按 sec_uid、作品按 id，见 app/api/app.queue_key），
+    // 文案不能写"同一位主播"：单条作品、合集、收藏都会走到这里。
+    notify(true, "已在队列中",
+           `「${result.label || "这个目标"}」正在执行或等待执行，不会重复加入`);
     return result;
   }
   if (result.queued) {
@@ -475,7 +478,8 @@ export async function resumeTask(runId) {
     return result;
   }
   if (result.duplicate) {
-    notify(true, "已在队列中", "同一位主播正在采集或等待采集，不会重复加入");
+    notify(true, "已在队列中",
+           `「${result.label || "这个目标"}」正在执行或等待执行，不会重复加入`);
     return result;
   }
   if (result.queued) {

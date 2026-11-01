@@ -29,6 +29,7 @@ from tools.suites.server import (  # noqa: E402
     scenario_cookie_bridge,
     scenario_drain_window,
     scenario_home_queue_batch_and_dedupe,
+    scenario_link_queue,
     scenario_list,
     scenario_misc,
     scenario_name_rule,
@@ -89,6 +90,7 @@ def main() -> int:
         scenario_resume_and_end_fields(client, app)
         scenario_task_queue()
         scenario_home_queue_batch_and_dedupe()
+        scenario_link_queue(client, app)
         scenario_drain_window()
         scenario_observer_throttle()
         scenario_misc(client, app)

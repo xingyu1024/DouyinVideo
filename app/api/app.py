@@ -11,6 +11,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
+from urllib.parse import parse_qs, urlparse
 
 from adapters.browser import BROWSER_VIEW_MARKER
 from adapters.self_profile import fetch_self_profile
@@ -108,9 +109,87 @@ MODE_LABELS: Dict[str, str] = {
 
 # 允许"排队"的任务模式：忙的时候不拒绝，排进 TaskRunner 的待跑队列，
 # 等当前任务收尾再自动开跑（见 app/api_context.TaskRunner）。
-# home 是单个主播的采集：排队时会带主播昵称，界面的排队角标能分辨；
-# authors / batch 这类整批任务仍忙则拒绝，避免一次点下去叠出一长串大活。
-QUEUEABLE_MODES = frozenset({"author", "refresh", "home"})
+#
+# 判据不是"活大不大"，而是**它要独占那个 Playwright 页面多久**：凡是"一个目标
+# 一件事"的单件任务，排队只是把它往后挪；而 `authors` / `batch` 这类整批任务
+# 本身就是几十分钟的长活，再叠一条长队列既没意义，也掩盖了用户真正想跑的是哪一批，
+# 所以它们仍然忙则拒绝。
+#
+# 主页输入框里能粘出来的五类链接（主页 / 喜欢 / 合集 / 收藏 / 单条作品）全在
+# 这里。2026-11-01 之前只有 `home` 能排，手上还在采集时再粘一条作品链接会被
+# 一句「已有任务在运行」顶回去——而用户想的只是"排着，等它跑完就下"。
+QUEUEABLE_MODES = frozenset({
+    "home", "like", "collection", "favorite", "my_like", "single",
+    "author", "refresh",
+})
+
+# 读的是**自己账号**的那两类：没有目标地址，去重键固定。
+SELF_MODES = frozenset({"favorite", "my_like"})
+
+# 按"这位主播"认身份的模式：地址里那段 sec_uid 才是它们的身份。
+# `like` 与 `home` 可能指向同一位主播，但任务不同（一个读喜欢列表、一个采作品），
+# 命名空间分开——合成一个键就是把用户点的另一件事静默吞掉。
+AUTHOR_KEYED_MODES = frozenset({"home", "author", "refresh", "like"})
+
+# 作品/合集地址把各自的 id 放在第一段后面：/video/<id>、/note/<id>、
+# /slide/<id>、/collection/<id>、/mix/<id>。
+_ID_KINDS = frozenset({"video", "note", "slide", "collection", "mix"})
+
+
+def path_ident(url: str) -> str:
+    """从作品/合集地址里抠出那段 id；认不出来返回空串（不做猜测）。
+
+    为什么单条作品不能像主播那样按 sec_uid 认：同一位主播有无数条作品，用主播
+    身份当键会把两条不同的作品算成同一件，后粘的那条直接被判成重复而吞掉。
+    """
+    text = canonical_url(url)
+    try:
+        parsed = urlparse(text if "://" in text else "https://" + text)
+    except Exception:  # noqa: BLE001 - 畸形地址交给调用方的兜底
+        return ""
+    seg = [s for s in (parsed.path or "/").split("/") if s]
+    if len(seg) >= 2 and seg[0] in _ID_KINDS:
+        return seg[1]
+    # 弹窗类地址（/mix/detail?modal_id=…）把 id 放在查询串里
+    query = parse_qs(parsed.query or "")
+    for key in ("modal_id", "item_id", "mix_id", "collection_id"):
+        value = (query.get(key) or [""])[0]
+        if value:
+            return value
+    return ""
+
+
+def queue_key(url: str, mode: str, db: Any = None) -> str:
+    """排队去重键：同一个目标不排两次、不跑两次。
+
+    键一律按任务类型分命名空间，目标身份则按"这个模式认什么"来取：
+
+    - `home` / `author` / `refresh` / `like` 认 sec_uid（拿不到时先查档，最后
+      退回规范化 URL）；
+    - `single` / `collection` 认那条内容自己的 id（见 `path_ident`）；
+    - `favorite` / `my_like` 读的是自己的账号，固定键。
+
+    抖音的同一个目标有多种地址长相（短链、带 showTab 的主页、iesdouyin 老分享
+    域），按原始串算键会把同一件事算成两件、排队跑两遍。
+    """
+    target = (url or "").strip()
+    if mode in SELF_MODES:
+        return f"{mode}:self"
+    if not target:
+        return ""
+    ident = ""
+    if mode in AUTHOR_KEYED_MODES:
+        ident = extract_sec_uid(target)
+        if not ident and db is not None:
+            try:
+                record = find_record_by_url(db, target)
+            except Exception:  # noqa: BLE001 - 查档失败不阻断任务提交
+                record = None
+            if record:
+                ident = str(record.get("sec_uid") or "")
+    else:
+        ident = path_ident(target)
+    return f"{mode}:{ident or canonical_url(target).strip().rstrip('/')}"
 
 # 可以「继续」的任务模式（断点续传，2026-10-17）：用户停止过的**单件**任务。
 # 批量任务（authors / batch）不产生整流行，历史里每一行本来就是可续的单件
@@ -842,33 +921,13 @@ class ApiApp:
 
     # ---------- 任务 ----------
 
-    def _author_queue_key(self, url: str, mode: str) -> str:
-        """单个主播的队列去重键：优先 sec_uid，拿不到时退回规范 URL。
+    def _expand_short_url(self, url: str) -> str:
+        """提交前把短链展开成长链，让短链/长链共用一个去重键。
 
-        键按任务类型分命名空间。`home` 与 `author` 可能指向同一位主播，但一个是
-        采集、一个是建档，不能互相吞并。
-        """
-        target = (url or "").strip()
-        if not target:
-            return ""
-        key = extract_sec_uid(target)
-        if not key and self.db:
-            try:
-                record = find_record_by_url(self.db, target)
-            except Exception:  # noqa: BLE001 - 查档失败不阻断任务提交
-                record = None
-            if record:
-                key = str(record.get("sec_uid") or "")
-        fallback = canonical_url(target).strip().rstrip("/")
-        return f"{mode}:{key or fallback}"
-
-    def _expand_author_short_url(self, url: str) -> str:
-        """主页与建档模式：提交前把短链展开成长链，让短链/长链共用一个去重键。
-
-        抖音的分享短链（`v.douyin.com/xxx`）与展开后的 `/user/<sec_uid>` 指向
-        同一位主播；若各按各的串算键，同一位会被排两遍队、跑两次。展开要联网跳
-        一次 302，失败/超时就原样返回 —— 旧行为本就是让后续任务自己在浏览器里
-        跳，这条退路保留。非短链一律原样放行，不改变已有行为。
+        抖音的分享短链（`v.douyin.com/xxx`）与展开后的 `/user/<sec_uid>`、
+        `/video/<id>` 指向同一个目标；若各按各的串算键，同一个目标会被排两遍队、
+        跑两次。展开要联网跳一次 302，失败/超时就原样返回 —— 旧行为本就是让后续
+        任务自己在浏览器里跳，这条退路保留。非短链一律原样放行，不改变已有行为。
         """
         target = (url or "").strip()
         if not target:
@@ -901,13 +960,11 @@ class ApiApp:
         except Exception:  # noqa: BLE001
             pass
 
-        # 短链先展开成长链再进闭包与去重键：同一位主播不管你粘的是短链还是长链，
-        # 队列里只留长链那一份，不会重复排队跑两次。
-        author_mode = mode in ("author", "home")
-        # 「检测更新」带地址 = 只查这一位（清单行内那枚按钮）。不带地址才是整批，
-        # 整批没有"当前链接"这个概念，也就没有可去重的对象。
-        one_author = mode == "refresh" and bool((url or "").strip())
-        target = self._expand_author_short_url(url) if (author_mode or one_author) else url
+        # 短链先展开成长链再进闭包与去重键：同一个目标不管你粘的是短链还是长链，
+        # 队列里只留长链那一份，不会重复排队跑两次。两个整批模式（authors / batch）
+        # 没有"当前链接"这个概念 —— 地址从库里取 —— 跳过这一步。
+        expandable = mode not in ("authors", "batch")
+        target = self._expand_short_url(url) if expandable else url
 
         def runner() -> Any:
             # 续跑身份一次性注入：_begin_task_run 消费它（定型成 _resumed_from
@@ -919,15 +976,15 @@ class ApiApp:
                 if mode == "home":
                     return service.download_home(target or None)
                 if mode == "like":
-                    return service.download_like(url or None)
+                    return service.download_like(target or None)
                 if mode == "my_like":
                     return service.download_my_like()
                 if mode == "collection":
-                    return service.download_collection(url or None)
+                    return service.download_collection(target or None)
                 if mode == "favorite":
                     return service.download_favorite()
                 if mode == "single":
-                    return service.download_single(url or None)
+                    return service.download_single(target or None)
                 if mode == "authors":
                     # 主页批量没有"当前链接"的概念，整批自己从 author 表取地址
                     return service.download_authors()
@@ -941,11 +998,13 @@ class ApiApp:
             finally:
                 service.resume_of = None
 
-        queue_key = self._author_queue_key(target, mode) if (author_mode or one_author) else ""
+        # 可排队的模式一律带上去重键：忙时重复粘同一个链接，内核回 duplicate，
+        # 而不是"排第二遍、跑第二遍"（同一位主播采两遍要几十分钟）。
+        dedupe_key = queue_key(target, mode, self.db) if mode in QUEUEABLE_MODES else ""
         return self.runner.submit(
             mode, (label or "").strip() or MODE_LABELS[mode], runner,
             queue=mode in QUEUEABLE_MODES,
-            dedupe_key=queue_key,
+            dedupe_key=dedupe_key,
         )
 
     def resume_task(self, run_id: Any) -> Dict[str, Any]:
@@ -954,8 +1013,8 @@ class ApiApp:
         四道校验：`run_id` 是正整数 → 行存在 → `status == 'cancelled'` →
         `task_type ∈ RESUMABLE_MODES`。通过后走与 `start_task` **完全相同**
         的提交路径（`resume_of=run_id`），新 run 的 `resumed_from` 指向旧行
-        （R5：续跑产生新行，历史可读）。忙时按模式既有规则：`home` 可排队，
-        其余返回"已有任务在运行"。
+        （R5：续跑产生新行，历史可读）。可续的五种模式（home / like / collection /
+        favorite / single）都在 `QUEUEABLE_MODES` 里，所以忙时也能排队。
 
         续跑的诚实定义 = 重新采集 + 作品级去重跳过 + 失败作品自动重试
         （R2）：采集成本重付、下载成本不重付，不做采集游标落库。

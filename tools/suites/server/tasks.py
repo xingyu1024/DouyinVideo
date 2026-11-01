@@ -11,7 +11,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from unittest.mock import patch
 
 from app.api import app as api_app_module
-from app.api.app import QUEUEABLE_MODES
+from app.api.app import QUEUEABLE_MODES, queue_key
 from app.api_context import ApiObserver, EventBroadcaster, TaskRunner
 from app.server import ApiApp
 from core.cancel import CancellationToken
@@ -505,11 +505,34 @@ def scenario_task_queue() -> None:
          时候判为假，复位被跳过 —— 表现是"点过一次停止，之后再点开始就立刻
          失败，只能重启内核"。
     """
-    section("【5b】任务队列：单个主播可排队、整批任务仍忙则拒绝")
-    check("单个主播采集在可排队集合里", "home" in QUEUEABLE_MODES,
+    section("【5b】任务队列：单件任务可排队、整批任务仍忙则拒绝")
+    check("主页能粘的五类链接都在可排队集合里",
+          {"home", "like", "collection", "favorite", "single"} <= QUEUEABLE_MODES,
           str(sorted(QUEUEABLE_MODES)))
     check("整批采集不在可排队集合里", "authors" not in QUEUEABLE_MODES,
           str(sorted(QUEUEABLE_MODES)))
+    check("清单批量不在可排队集合里", "batch" not in QUEUEABLE_MODES,
+          str(sorted(QUEUEABLE_MODES)))
+
+    # 去重键：同一个目标的**不同地址长相**要算出同一个键（短链、老分享域、
+    # 带参数的弹窗地址），而不同目标绝不能撞键。撞键的后果是静默吞掉一次点击，
+    # 屏幕上什么错都没有——所以正反两侧都要钉。
+    video = "https://www.douyin.com/video/7300000000000000001"
+    check("同一作品的短链/老分享域/长链算出同一个键",
+          queue_key("https://www.iesdouyin.com/share/video/7300000000000000001/", "single")
+          == queue_key(video, "single")
+          == queue_key("https://www.douyin.com/video/7300000000000000001?modal_id=1", "single"),
+          queue_key(video, "single"))
+    check("同一位主播的两条不同作品不会撞键",
+          queue_key(video, "single")
+          != queue_key("https://www.douyin.com/video/7300000000000000002", "single"),
+          queue_key(video, "single"))
+    check("同一主播的「作品」与「喜欢」分属不同命名空间",
+          queue_key("https://www.douyin.com/user/MS4wLjABAAAAx", "home")
+          != queue_key("https://www.douyin.com/user/MS4wLjABAAAAx", "like"),
+          queue_key("https://www.douyin.com/user/MS4wLjABAAAAx", "home"))
+    check("收藏没有地址也有固定键", queue_key("", "favorite") == "favorite:self",
+          queue_key("", "favorite"))
     bus = EventBroadcaster()
     token = CancellationToken()
     executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="queue-test")
@@ -916,6 +939,90 @@ def scenario_cookie_bridge(client: Client, app: ApiApp) -> None:
     check("同步不会把库清掉", db.cookie_count() == 3, str(db.cookie_count()))
 
     db.clear_cookies()
+
+
+def scenario_link_queue(client: Client, app: ApiApp) -> None:
+    """主页输入框那几类链接：忙时排队，同一个目标不排两遍。
+
+    2026-11-01 之前 `QUEUEABLE_MODES` 里只有 home / author / refresh：手上还在
+    采集时再粘一条**作品**链接，内核直接回「已有任务在运行，请先停止或等待完成」，
+    主页上就是一条红条 —— 而用户想的是"排着，等它跑完就下"。这个场景钉两件事：
+
+      ① 四类单件链接（single / like / collection / favorite）忙时都进队列；
+      ② 去重键按目标分命名空间 —— 同一作品重复粘只排一次，同一主播的「作品」
+         与「喜欢」不能互相吞并，整批仍然忙则拒绝。
+    """
+    section("【5d】主页链接排队：单件任务忙时可排、同目标不排两遍")
+    previous = app.runtime.service
+    fake = FakeService(app.api_context)
+    # 挡住第一件，把"运行中"这个窗口拉长：靠固定 sleep 抢窗口在慢机器上会偶发失败
+    gate = threading.Event()
+    fake.gate = gate
+    video_a = "https://www.douyin.com/video/7300000000000000001"
+    video_b = "https://www.douyin.com/video/7300000000000000002"
+    person = "https://www.douyin.com/user/MS4wLjABAAAALinkQueueTest"
+    try:
+        app.runtime.service = fake
+        _, first = client.request("POST", "/api/tasks", {"mode": "single", "url": video_a})
+        check("单条作品在不忙时直接开跑",
+              first.get("ok") is True and not first.get("queued")
+              and not first.get("duplicate"), str(first)[:160])
+        time.sleep(0.3)
+        check("跑起来之后 busy 为真", app.runner.busy, str(app.runner.status()))
+
+        _, second = client.request("POST", "/api/tasks", {"mode": "single", "url": video_b})
+        check("采集中再粘另一条作品：进队列，不拒绝",
+              second.get("ok") is True and second.get("queued") is True, str(second)[:160])
+
+        _, again = client.request("POST", "/api/tasks", {"mode": "single", "url": video_a})
+        check("同一条作品重复粘：命中去重（运行中）",
+              again.get("duplicate") is True and again.get("running") is True,
+              str(again)[:160])
+
+        _, dup_b = client.request("POST", "/api/tasks", {"mode": "single", "url": video_b})
+        check("待跑项重复粘：命中去重（排队中）",
+              dup_b.get("duplicate") is True and dup_b.get("queued") is True,
+              str(dup_b)[:160])
+        check("重复粘没有把待跑项排成两条",
+              app.runner.status().get("queued") == 1, str(app.runner.status()))
+
+        _, liked = client.request("POST", "/api/tasks", {"mode": "like", "url": person})
+        check("同一主播的「喜欢」可以排进队列",
+              liked.get("ok") is True and liked.get("queued") is True, str(liked)[:160])
+        _, home_same = client.request("POST", "/api/tasks", {"mode": "home", "url": person})
+        check("同一主播的「作品」与「喜欢」不互相吞并（各自排一条）",
+              home_same.get("ok") is True and home_same.get("queued") is True
+              and not home_same.get("duplicate"), str(home_same)[:160])
+
+        _, fav = client.request("POST", "/api/tasks", {"mode": "favorite", "url": ""})
+        check("收藏（没有地址）也能排队",
+              fav.get("ok") is True and fav.get("queued") is True, str(fav)[:160])
+        _, fav_again = client.request("POST", "/api/tasks", {"mode": "favorite", "url": ""})
+        check("收藏重复提交命中去重", fav_again.get("duplicate") is True,
+              str(fav_again)[:160])
+
+        status, bulk = client.request("POST", "/api/tasks", {"mode": "authors"})
+        check("整批仍然忙则拒绝（不默默排队）",
+              status == 200 and bulk.get("ok") is False, str(bulk)[:160])
+        check("拒绝时给的是准话", "已有任务" in str(bulk.get("error") or ""),
+              str(bulk)[:160])
+        check("队列里正好四件（作品 B / 喜欢 / 作品 / 收藏）",
+              app.runner.status().get("queued") == 4, str(app.runner.status()))
+
+        gate.set()
+        _wait_idle(app, limit=20)
+        ran = [call for call in fake.calls if isinstance(call, tuple)]
+        check("排队的四件按提交顺序跑完，每条只跑一次",
+              ran == [("single", video_a), ("single", video_b),
+                      ("like", person), ("home", person), ("favorite", None)],
+              str(fake.calls)[:300])
+    finally:
+        gate.set()
+        app.runtime.service = previous
+        # 队列里若还剩东西（中途失败），先清掉再交给下一个场景，否则它会替这个
+        # 场景"接着跑"，后面的断言就都错位了
+        app.runner.cancel()
+        _wait_idle(app)
 
 
 def scenario_shutdown(client: Client, app: ApiApp) -> None:
