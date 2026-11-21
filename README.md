@@ -75,7 +75,9 @@ unset ELECTRON_RUN_AS_NODE          # Git Bash
 
 ## 测试
 
-22 个套件，本机全量 2109 项。完整套件清单、运行方式与 e2e 注意事项见 [docs/测试指南.md](docs/测试指南.md)。
+23 个套件（本机全量沙箱基线 2109 项，另 4 项按数据不在场跳过；2026-11-21 新增的
+`test_record_paths.py` 45 项未计入这份基线，口径见 [docs/测试指南.md](docs/测试指南.md)）。
+完整套件清单、运行方式与 e2e 注意事项见 [docs/测试指南.md](docs/测试指南.md)。
 
 ```bash
 .venv/Scripts/python.exe tools/run_tests.py            # 全跑，按套件汇总，红绿看退出码
