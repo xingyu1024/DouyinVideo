@@ -78,6 +78,9 @@ export const icons = {
   like: HeartOutline,
   favorite: BookmarkOutline,
   link: LinkOutline,
+  // 排队的「等」：任务条角标与事前预告共用这一枚时钟（原先只登记了 history，
+  // 写 name="time" 的地方会静默回退成 info 图标，见 AppIcon 的兜底）
+  time: TimeOutline,
   key: KeyOutline,
   plug: FlashOutline,
   check: CheckmarkOutline,

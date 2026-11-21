@@ -788,6 +788,47 @@ def extra_scenes(page: Any, out_dir: Path) -> List[str]:
     finally:
         drop_stub()
 
+    # 事前排队预告：只在「有任务在跑」时才出现，逐页默认截图一张都拍不到。
+    # 主页 / 清单页 / 加入弹窗三处共用一条 QueueHint，各留一张用来肉眼核对
+    # 它们是不是同一套皮（文案、字号、图标、离命令栏的距离）。
+    page.route(EVENTS_API, pump([
+        ("task", {"phase": "begin", "task_id": "probe-queue-hint",
+                  "name": "authors", "label": "采集清单里全部主播"})]))
+    try:
+        restart()
+
+        def queue_home() -> None:
+            go("home")
+            page.wait_for_selector('[data-test="home-queue-hint"]', timeout=8000)
+            page.wait_for_timeout(420)
+
+        if not scene(page, out_dir, "queue-hint-home", "主页排队预告", queue_home):
+            missed.append("queue-hint-home")
+
+        def queue_authors() -> None:
+            go("authors")
+            page.wait_for_selector('[data-test="authors-queue-hint"]', timeout=8000)
+            page.wait_for_timeout(420)
+
+        if not scene(page, out_dir, "queue-hint-authors", "清单排队预告", queue_authors):
+            missed.append("queue-hint-authors")
+
+        def queue_dialog() -> None:
+            page.locator('[data-test="authors-add"]').first.click()
+            page.wait_for_selector('[data-test="author-add-queued"]', timeout=8000)
+            page.wait_for_timeout(420)
+
+        if scene(page, out_dir, "queue-hint-dialog", "弹窗排队预告", queue_dialog):
+            try:
+                page.locator('[data-test="author-add-cancel"]').first.click()
+                page.wait_for_timeout(380)
+            except Exception:  # noqa: BLE001
+                page.keyboard.press("Escape")
+        else:
+            missed.append("queue-hint-dialog")
+    finally:
+        drop_stub()
+
     # 更新弹框：源码态 updater 的 mode 是 off，两个入口都是禁用的，
     # 这一张只有安装版/通知版出得来 —— 拿不到就如实报一句，不算探针失败。
     def update_dialog() -> None:

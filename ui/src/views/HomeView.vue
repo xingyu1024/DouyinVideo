@@ -25,9 +25,10 @@ import { computed, onBeforeUnmount, ref } from "vue";
 import { NButton, NInput } from "naive-ui";
 import AppIcon from "../components/AppIcon.vue";
 import GlowingInput from "../components/inspira/GlowingInput.vue";
+import QueueHint from "../components/QueueHint.vue";
 import ShimmerButton from "../components/inspira/ShimmerButton.vue";
 import {
-  KIND_ACTION, KIND_MODE, diagnose, openBrowser, recognize, resolveUrl, startTask,
+  KIND_ACTION, KIND_MODE, diagnose, openBrowser, recognize, resolveUrl, startTask, task,
 } from "../api";
 
 const url = ref("");
@@ -225,6 +226,11 @@ onBeforeUnmount(() => clearTimeout(timer));
           只加入清单
         </n-button>
       </div>
+
+      <!-- 事前排队预告：与主页清单共用 QueueHint，点「开始下载」之前就能看见。
+           单独占一行而不是挤进 .under-row —— 那一行左边要留给「已识别：X」，
+           抢掉它用户就看不见自己粘的是什么了。 -->
+      <QueueHint v-if="task.running" data-test="home-queue-hint" />
     </section>
   </div>
 </template>

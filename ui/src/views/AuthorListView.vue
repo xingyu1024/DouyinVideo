@@ -30,6 +30,8 @@
  * （mode=home）内核都允许**排队**：忙的时候不拒绝，排进待跑队列等当前任务收尾
  * （见 app/api_context.TaskRunner）。它们一样要开一次页面才能干活，所以是排队
  * 而不是并发。「采集全部」仍是忙则禁用：整批任务不参与排队。
+ * 忙时这四个入口的「会排队」由页内那条 `QueueHint` 统一预告（与主页、加入弹窗同一份），
+ * 行内按钮的 tooltip 只说这颗钮干什么；点完之后则由 `startTask()` 统一发通知。
  */
 import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
@@ -45,6 +47,7 @@ import AuthorAddDialog from "../components/AuthorAddDialog.vue";
 import AuthorDetailDrawer from "../components/AuthorDetailDrawer.vue";
 import AuthorEditDialog from "../components/AuthorEditDialog.vue";
 import GlowingInput from "../components/inspira/GlowingInput.vue";
+import QueueHint from "../components/QueueHint.vue";
 import GlowBorder from "../components/inspira/GlowBorder.vue";
 import NumberTicker from "../components/inspira/NumberTicker.vue";
 import TextShimmer from "../components/inspira/TextShimmer.vue";
@@ -435,12 +438,12 @@ const columns = [
       h("div", { class: "flex items-center justify-end gap-1" }, [
         iconAction(
           "download",
-          task.running ? "已有任务在跑，点击排入采集队列" : "采集这位主播的主页作品",
+          "采集这位主播的主页作品",
           () => collect(row), false, "row-collect"
         ),
         iconAction(
           "refresh",
-          task.running ? "已有任务在跑，点击排进检查队列" : "只看这一位有没有新作品（读作品数，不下载）",
+          "只看这一位有没有新作品（读作品数，不下载）",
           () => checkOne(row), false, "row-check"
         ),
         iconAction("openFolder", "打开存储位置", () => openPath(row.dir), false, "row-dir"),
@@ -627,6 +630,11 @@ const tableScrollX = columns.reduce(
         <span class="num seg-count">{{ data.authors.counts[item.value] ?? 0 }}</span>
       </button>
     </div>
+
+    <!-- 事前排队预告：与主页、加入弹窗共用 QueueHint。这一条覆盖本页四个会排队的
+         入口（加入主播 / 检测更新 / 行内采集 / 行内检查），所以行内按钮的 tooltip
+         只说这颗钮干什么，不再兼职报「会排队」——那曾是本页的第二套皮。 -->
+    <QueueHint v-if="task.running" data-test="authors-queue-hint" />
 
     <div class="table-card" ref="cardEl">
       <GlowBorder :duration="16" :width="1" :opacity="0.2" />

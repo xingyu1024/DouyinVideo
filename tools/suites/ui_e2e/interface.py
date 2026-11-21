@@ -2009,6 +2009,86 @@ def _check_slot_linger(page, switch) -> None:
         page.wait_for_timeout(1600)
 
 
+def _check_queue_hint(page, switch) -> None:
+    """事前排队预告：跑任务时两页 + 弹窗同一条，任务停下后一条都不留。
+
+    源码守卫（test_stores [9]）能证明三处挂的是同一个组件，证明不了 teleport 到
+    body 的弹窗里那条真的显示、也证明不了「同一套皮」。这里用一段 task begin 桩把
+    task.running 推成 true，再逐处读文案与计算样式；**反向那半更重要** —— 桩撤掉
+    重载后必须一条都不剩，否则「有提示」这种断言在提示全挂时同样成立。
+    """
+    from tools.ui_probe import EVENTS_API, sse_body
+
+    events = [("task", {"phase": "begin", "task_id": "probe-queue-hint",
+                        "name": "authors", "label": "采集清单里全部主播"})]
+    hits: list = []
+
+    def once(route):
+        hits.append(1)
+        route.fulfill(status=200, content_type="text/event-stream; charset=utf-8",
+                      body=sse_body(events) if len(hits) == 1 else "")
+
+    def skin(anchor):
+        return page.evaluate(
+            "sel => { const host = document.querySelector(sel);"
+            "  if (!host) return null;"
+            "  const text = host.querySelector('.field-hint');"
+            "  if (!text) return null;"
+            "  const s = getComputedStyle(text);"
+            "  return { text: text.textContent.trim(), size: s.fontSize,"
+            "           color: s.color, icon: !!host.querySelector('.queue-icon') }; }",
+            f'[data-test="{anchor}"]')
+
+    switch(page, "home")
+    page.route(EVENTS_API, once)
+    page.reload(wait_until="domcontentloaded")
+    page.wait_for_selector("[data-page]", timeout=10000)
+    try:
+        page.wait_for_timeout(1200)
+        check("桩把任务推进运行态（预告不是压根没触发的假绿）",
+              page.locator('[data-test="taskbar"]').count() == 1,
+              f"桩命中 {len(hits)} 次")
+        check("主页按按钮之前就有排队预告",
+              page.locator('[data-test="home-queue-hint"]').count() == 1)
+        home_skin = skin("home-queue-hint")
+
+        switch(page, "authors")
+        page.wait_for_timeout(500)
+        check("主页清单也有同一条排队预告",
+              page.locator('[data-test="authors-queue-hint"]').count() == 1)
+        authors_skin = skin("authors-queue-hint")
+        check("两页的文案/字号/颜色/图标完全一致（不是两套皮）",
+              bool(home_skin) and home_skin == authors_skin,
+              f"主页 {home_skin} / 清单 {authors_skin}")
+
+        # 弹窗内容 teleport 到 body，页面那条被遮罩盖住，弹窗里得自己有一条。
+        # 全局 .field-hint 在这里选不选得中，只有真渲染能验（scoped 版式会失效）。
+        page.locator('[data-test="authors-add"]').first.click()
+        page.wait_for_selector('[data-test="author-add-ok"]', timeout=6000)
+        page.wait_for_timeout(360)
+        check("加入主播弹窗里也有同一条（遮罩下的页面提示看不见）",
+              page.locator('[data-test="author-add-queued"]').count() == 1)
+        dialog_skin = skin("author-add-queued")
+        check("弹窗那条与页面同文案同版式",
+              bool(dialog_skin) and dialog_skin == home_skin, f"弹窗 {dialog_skin}")
+        page.locator('[data-test="author-add-cancel"]').first.click()
+        page.wait_for_timeout(360)
+    finally:
+        page.unroute(EVENTS_API)
+        page.reload(wait_until="domcontentloaded")
+        page.wait_for_selector("[data-page]", timeout=10000)
+        page.wait_for_timeout(1600)
+
+    switch(page, "home")
+    page.wait_for_timeout(360)
+    check("任务停下后主页不再挂排队预告（反向）",
+          page.locator('[data-test="home-queue-hint"]').count() == 0)
+    switch(page, "authors")
+    page.wait_for_timeout(360)
+    check("任务停下后主页清单也不再挂排队预告（反向）",
+          page.locator('[data-test="authors-queue-hint"]').count() == 0)
+
+
 def check_interface(desktop: "Desktop") -> None:
     section("【5】界面渲染（CDP 探针）")
 
@@ -2028,6 +2108,7 @@ def check_interface(desktop: "Desktop") -> None:
         _check_overlays(page, switch)
         _check_slot_linger(page, switch)
         _check_author_limit(page, switch)
+        _check_queue_hint(page, switch)
 
         switch(page, "home")
         check("界面没有控制台报错", not errors, "; ".join(errors[:3])[:300])

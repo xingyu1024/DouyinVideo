@@ -12,6 +12,7 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { NButton, NInput, NModal } from "naive-ui";
 import AppIcon from "./AppIcon.vue";
+import QueueHint from "./QueueHint.vue";
 import {
   diagnose, dialogStyle, notify, popOverlay, pushOverlay, recognize, startTask, task,
 } from "../api";
@@ -97,9 +98,9 @@ async function add() {
         >
           <template #prefix><AppIcon name="link" :size="15" /></template>
         </n-input>
-        <span v-if="task.running" class="field-hint" data-test="author-add-queued">
-          当前有任务在跑，这一位会排进队列，等它结束再自动加入
-        </span>
+        <!-- 事前排队预告与主页、清单页共用同一份。v-if 必须留在这条 v-else-if
+             链的首位：注脚一次只出一条，任务在跑时「会排队」比识别提示更要紧。 -->
+        <QueueHint v-if="task.running" data-test="author-add-queued" />
         <span v-else-if="failure" class="field-warn">{{ failure }}</span>
         <span v-else-if="link && !info.ok" class="field-warn">
           没识别出抖音链接，检查一下粘贴的内容

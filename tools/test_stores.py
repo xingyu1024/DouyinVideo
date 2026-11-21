@@ -37,6 +37,15 @@ MAIN_JS = (ROOT / "ui" / "electron" / "main.js").read_text(encoding="utf-8")
 PREVIEW_VUE = (ROOT / "ui" / "src" / "components" / "MediaPreview.vue").read_text(
     encoding="utf-8"
 )
+HOME_VUE = (ROOT / "ui" / "src" / "views" / "HomeView.vue").read_text(encoding="utf-8")
+AUTHOR_ADD_VUE = (ROOT / "ui" / "src" / "components" / "AuthorAddDialog.vue").read_text(
+    encoding="utf-8"
+)
+QUEUE_HINT_VUE = (ROOT / "ui" / "src" / "components" / "QueueHint.vue").read_text(
+    encoding="utf-8"
+)
+ICONS_JS = (ROOT / "ui" / "src" / "icons.js").read_text(encoding="utf-8")
+UI_SRC = ROOT / "ui" / "src"
 
 
 def scenario_reconnect_guard() -> None:
@@ -222,6 +231,61 @@ def scenario_preview_undecodable() -> None:
           "内置播放器解不了" in PREVIEW_VUE and "ByteVC2" in PREVIEW_VUE)
 
 
+def scenario_shared_queue_hint() -> None:
+    """两页的「事前排队预告」必须是同一份，事后通知与任务条角标不许被顺手改掉。
+
+    排队反馈有三层：点之前的预告、点之后的绿色 toast、任务条「排队 N」角标。
+    原先第二、三层已经统一，第一层却分了三处写：主页没有、清单弹窗一条常驻灰字、
+    行内按钮把同一件事藏进 hover tooltip。这条守卫只钉第一层，同时确认另两层没被
+    「统一」到一起去 —— 尤其 D81 那个「当前跑 home 时角标不重复列 home」的特例。
+    """
+    section("[9] 排队：事前预告单源，事后回执与角标不动")
+
+    hint_text = "已有任务在跑，这一趟会排进队列，当前任务结束后自动开始"
+    check("共享组件里定义了唯一一份事前文案",
+          "QUEUE_HINT_TEXT" in QUEUE_HINT_VUE and hint_text in QUEUE_HINT_VUE)
+    # 全文搜：三处宿主里但凡有人再抄一句，这里立刻不只是 1。
+    copies = [
+        p.relative_to(UI_SRC).as_posix()
+        for p in list(UI_SRC.rglob("*.vue")) + list(UI_SRC.rglob("*.js"))
+        if "已有任务在跑" in p.read_text(encoding="utf-8")
+    ]
+    check("全站只有一份「已有任务在跑」（不在宿主里各抄一句）",
+          copies == ["components/QueueHint.vue"], str(copies))
+
+    for label, text, anchor in (
+        ("主页发射台", HOME_VUE, "home-queue-hint"),
+        ("加入主播弹窗", AUTHOR_ADD_VUE, "author-add-queued"),
+        ("主页清单", AUTHOR_LIST_VUE, "authors-queue-hint"),
+    ):
+        check(f"{label}挂的是共享组件、且按 task.running 收放",
+              '<QueueHint v-if="task.running"' in text
+              and f'data-test="{anchor}"' in text)
+
+    check("共享提示复用全局 .field-hint，没有第二份字段版式",
+          'class="field-hint"' in QUEUE_HINT_VUE
+          and ".field-hint {" not in QUEUE_HINT_VUE)
+    check("行内采集/检查的 tooltip 不再兼职报排队（第二套皮已撤）",
+          "已有任务在跑" not in AUTHOR_LIST_VUE
+          and "排入采集队列" not in AUTHOR_LIST_VUE
+          and "排进检查队列" not in AUTHOR_LIST_VUE)
+    check("图标表里登记了 time（否则队列时钟会静默回退成 info）",
+          "time: TimeOutline" in ICONS_JS)
+
+    # 锚点不许删：探针/e2e 全靠它们定位，文案改了也不能动。
+    check("既有锚点一个没少",
+          'data-test="home-start"' in HOME_VUE
+          and 'data-test="home-recognized"' in HOME_VUE
+          and 'data-test="author-add-queued"' in AUTHOR_ADD_VUE
+          and '"row-collect"' in AUTHOR_LIST_VUE
+          and '"row-check"' in AUTHOR_LIST_VUE)
+    check("事后绿色回执仍在 startTask / resumeTask 两处",
+          TASK_JS.count('notify(true, "已排入队列"') == 2)
+    check("任务条角标与 D81 特例原样保留",
+          'data-test="taskbar-queued"' in TASK_BAR_VUE
+          and 'item.name === "home" && task.mode === "home"' in TASK_BAR_VUE)
+
+
 if __name__ == "__main__":
     print("=" * 60)
     print("前端 store 源码守卫（不依赖 node 与 Electron）")
@@ -234,4 +298,5 @@ if __name__ == "__main__":
     scenario_author_collect_queue()
     scenario_home_queue_reuses_batch_progress()
     scenario_preview_undecodable()
+    scenario_shared_queue_hint()
     finish()
