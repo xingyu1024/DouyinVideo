@@ -327,7 +327,14 @@ class ApiHandler(BaseHTTPRequestHandler):
             # 明文）与 Log\，所以这张后缀表白名单同时是这条接口的读权限边界。
             return self._fail("这个接口只提供作品文件（视频/图片/音频）", 403)
         if not target.is_file():
-            return self._fail("文件已不在磁盘上（可能被移动或删除）", 404)
+            # 记录里的 file_path 可能还停在改名前的旧目录（数据层 §5），界面若
+            # 从缓存里拿到旧路径、或直接用旧 URL 访问，这里按档案当前目录名
+            # 回退一次。护栏在 resolve_path 的 allowed 里同样过一遍，别让回退
+            # 变成绕过 _save_roots / previewable 的口子。
+            hit = self.app.resolve_path(rel, guard="media", require_preview=True)
+            if hit is None:
+                return self._fail("文件已不在磁盘上（可能被移动或删除）", 404)
+            target = hit[1]
 
         ctype = MEDIA_TYPES.get(target.suffix.lower(), "application/octet-stream")
         info = target.stat()
@@ -908,6 +915,10 @@ class ApiHandler(BaseHTTPRequestHandler):
         outcome = registry.rename_author(record, nickname)
         if not outcome.get("ok"):
             return {"ok": False, "error": outcome.get("error", "改名失败")}
+        # 目录刚被挪走，解析缓存里那份「旧路径 -> 旧落点」已经不成立了。
+        # 主动改名走得到这里，得显式清；抖音上昵称自己变了那种走服务层，
+        # 由解析器的 5 秒 TTL 兜底。
+        app.invalidate_save_roots()
         return {"ok": True, "changed": bool(outcome.get("changed")),
                 "moved": bool(outcome.get("moved")),
                 "folder_name": outcome.get("folder_name", ""),

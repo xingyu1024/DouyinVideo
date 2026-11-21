@@ -10,7 +10,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
 from adapters.browser import BROWSER_VIEW_MARKER
@@ -19,6 +19,7 @@ from core.naming import PLACEHOLDERS, SAMPLE_VARIABLES, TEMPLATE_SPECS
 from core.naming import check_template, preview_template
 from core.paths import DATA_ROOT, save_dir_error
 from core.services.author_service import effective_dir, find_record_by_url, records_as_rows
+from core.services.record_paths import PathResolver
 from core.storage import (
     LIST_TYPES,
     RECORD_MEDIA_TYPES,
@@ -268,41 +269,6 @@ def _as_row(row: Any) -> Dict[str, Any]:
         return dict(row)
 
 
-def _record_file_exists(row: Dict[str, Any],
-                        roots: Optional[List[Path]] = None) -> bool:
-    """这条记录的文件还在不在磁盘上（按 /api/media 同一个基准还原）。
-
-    为什么要在内核里算一遍而不是等 <img>/<video> 报错：浏览器的失败只会落到
-    控制台一句 "404 (Not Found)"，界面上那一条就这么空着，用户看不出是文件
-    被搬走了还是预览坏了。而数据根挪过一次之后，库里相对路径几乎必然对不上
-    —— 出包把整份 data\\ 搬进便携目录、开发库则是把产物留在了上一次的数据根。
-
-    只标状态不删记录：记录是「下过什么」的去重依据，文件不在不等于没下过。
-
-    `roots` 是允许预览的根目录（见 ApiApp._save_roots）。绝对路径只有落在其中
-    某个根里才算「在」—— 否则 /api/media 会因为越界直接 403，两边口径必须一致，
-    不然记录标着有文件、点开却报非法路径。
-    """
-    rel = str(row.get("file_path") or "").strip()
-    if not rel:
-        return False
-    path = Path(rel)
-    if not path.is_absolute():
-        path = DATA_ROOT / path
-    try:
-        path = path.resolve()
-    except OSError:  # 路径形状异常（Windows 上的保留名等）按"不在"处理
-        return False
-    if roots is None:
-        roots = [DATA_ROOT]
-    if not any(_within(path, root) for root in roots):
-        return False
-    try:
-        return path.is_file()
-    except OSError:  # 路径形状异常（Windows 上的保留名等）按"不在"处理
-        return False
-
-
 # ---------------- 业务主体 ----------------
 
 
@@ -349,6 +315,9 @@ class ApiApp:
         # 保存根名单的缓存，见 _save_roots。时间是单调钟，改系统时间不会把它提前失效。
         self._save_roots_cache: Optional[List[Path]] = None
         self._save_roots_at = 0.0
+        # 读取侧路径解析器（改名后旧 file_path 的回退），见 resolve_path。
+        # 懒构造：boot() 之前 self.db 还是 None，装配完再挂上真库。
+        self._path_resolver: Optional[PathResolver] = None
         # 退出信号：/api/system/shutdown 与 Ctrl+C 都汇到这里，主线程据此走收尾。
         # 早先那条接口是起个线程 os._exit(0)，把 main() 的 finally 整个跳过 ——
         # runtime.close() 里的 WAL checkpoint、断开浏览器、日志落盘全没了。
@@ -556,6 +525,50 @@ class ApiApp:
         不加锁：并发最多是各自重算一遍，赋值本身是原子的。
         """
         self._save_roots_cache = None
+        # 改名 / 改保存位置之后，救回来的旧路径也跟着变陈：解析缓存一起清。
+        # 自动跟随抖音昵称那条路在服务层，不经过这里，由 5 秒 TTL 兜底。
+        if self._path_resolver is not None:
+            self._path_resolver.invalidate()
+
+    @property
+    def path_resolver(self) -> PathResolver:
+        """唯一的读取侧路径解析器，三处接口共用。
+
+        `self.db` 在 boot() 之前是 None，装配完换成真 ConfigDB，这里认出来就
+        重新挂一次（顺带清掉旧库留下的缓存）。
+        """
+        if self._path_resolver is None:
+            self._path_resolver = PathResolver(db=self.db)
+        elif self._path_resolver.db is not self.db:
+            self._path_resolver.set_db(self.db)
+        return self._path_resolver
+
+    def resolve_path(self, rel: str, sec_uid: str = "", *,
+                     guard: str = "", roots: Optional[List[Path]] = None,
+                     require_preview: bool = False) -> Optional[Tuple[str, Path]]:
+        """把记录里可能过期的路径还原成盘上真实路径。
+
+        为什么要在内核里算一遍而不是等 `<img>/<video>` 报错：浏览器的失败只会
+        落到控制台一句 404，界面上那一条就这么空着，用户看不出是文件被搬走了
+        还是预览坏了。改名后磁盘目录跟着 `folder_name` 走、记录里的 `file_path`
+        却停在下载当时的名字（数据层 §5），按档案当前目录名回退一次就能救回。
+
+        只标状态不删记录：记录是「下过什么」的去重依据，文件不在不等于没下过。
+
+        `roots` 与 `/api/media` 用同一套放行根，绝对路径落在根外一律按「不在」，
+        否则记录标着有文件、点开却是 403。`guard` 把三处口径隔开缓存：
+        records 只判越界，media 还要媒体后缀，open 用的是含日志目录的另一份根。
+        返回 `(落库形式的路径串, 绝对路径)`，前者给界面回显，后者给读文件。
+        """
+        if roots is None:
+            roots = self._save_roots()
+
+        def allowed(path: Path) -> bool:
+            if not any(_within(path, root) for root in roots):
+                return False
+            return not require_preview or previewable(path)
+
+        return self.path_resolver.resolve(rel, sec_uid, allowed=allowed, guard=guard)
 
     @staticmethod
     def _media_types(raw: str) -> List[str]:
@@ -597,7 +610,16 @@ class ApiApp:
 
         def rows_of(chunk: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             for item in chunk:
-                item["file_exists"] = _record_file_exists(item, roots)
+                rel = str(item.get("file_path") or "").strip()
+                hit = (self.resolve_path(
+                    rel, str(item.get("author_sec_uid") or ""),
+                    guard="records", roots=roots) if rel else None)
+                item["file_exists"] = hit is not None
+                if hit is not None:
+                    # 回显真实路径：下游 mediaSrc()/openPath() 都拿 row.file_path，
+                    # 换成解析后的那一份，三处口径就归到同一个来源。原路径本来就
+                    # 存在时 hit[0] 等于原值，界面与老内核行为完全一致。
+                    item["file_path"] = hit[0]
             return chunk
 
         filters = {"task_run_id": task_run_id, "author_uid": author_uid,
@@ -1146,7 +1168,8 @@ class ApiApp:
             # 与 _media / _static / read_log 同一套护栏。这里是唯一会**启动外部
             # 程序**的接口（select=False 时用系统默认程序打开文件），没有护栏时，
             # 任何拿到 token 的请求都能 os.startfile("C:\\Windows\\System32\\calc.exe")。
-            if not any(_within(path, root) for root in self._open_roots()):
+            roots = self._open_roots()
+            if not any(_within(path, root) for root in roots):
                 return {"ok": False, "error": "不允许打开数据根以外的路径"}
             if not select and not previewable(path):
                 # select=False 是把文件交给系统默认程序，等于真的启动外部程序，
@@ -1155,14 +1178,27 @@ class ApiApp:
                 return {"ok": False, "error": "只有作品文件（视频/图片/音频）能直接打开"}
             if path.is_dir():
                 os.startfile(str(path))  # type: ignore[attr-defined]
-            elif path.is_file():
-                if select:
-                    subprocess.Popen(["explorer", "/select,", str(path)])
-                else:
-                    os.startfile(str(path))  # type: ignore[attr-defined]
-            else:
+                return {"ok": True, "path": str(path)}
+
+            # 改名后旧目录已经被搬走：按档案当前目录名回退一次（见 PathResolver）。
+            # 回退只换目录段、后缀不变，所以上面那道 previewable 仍然成立。
+            final = path if path.is_file() else None
+            if final is None:
+                hit = self.resolve_path(target, guard="open", roots=roots,
+                                        require_preview=not select)
+                if hit is not None:
+                    final = hit[1]
+            if final is None:
                 return {"ok": False, "error": f"路径不存在：{path}"}
-            return {"ok": True, "path": str(path)}
+            if not any(_within(final, root) for root in roots):
+                return {"ok": False, "error": "不允许打开数据根以外的路径"}
+            if not select and not previewable(final):
+                return {"ok": False, "error": "只有作品文件（视频/图片/音频）能直接打开"}
+            if select:
+                subprocess.Popen(["explorer", "/select,", str(final)])
+            else:
+                os.startfile(str(final))  # type: ignore[attr-defined]
+            return {"ok": True, "path": str(final)}
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": str(exc)}
 
