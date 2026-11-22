@@ -26,6 +26,7 @@ export {
   RECORD_SORTS,
   MEDIA_KINDS,
   MEDIA_PAGE_SIZE,
+  taskTypeLabel,
   refreshAuthors,
   getAuthorDetail,
   refreshRecords,

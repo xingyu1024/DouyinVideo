@@ -18,6 +18,8 @@ from pathlib import Path
 from app.api import app as api_app_module
 from app.api import handler as api_handler_module
 from app import server as server_module
+from core.services import MODE_LABELS
+from core.services.download_service import MODE_DIRS
 from app.server import ApiApp, _token_from_stdin
 from app.server import main as server_main
 from tools.netutil import safe_url
@@ -54,6 +56,23 @@ def scenario_bootstrap(client: Client) -> None:
     check("含清单", isinstance(data.get("list", {}).get("rows"), list))
     check("含作者档案", isinstance(data.get("authors", {}).get("rows"), list))
     check("含任务模式", len(data.get("modes", [])) >= 5, str(data.get("modes")))
+    # 词表单源（D142）：`modes` 是界面记录页「类型」列的全部依据，所以它必须
+    # 与 core 的 `MODE_LABELS` 逐字相同，而且键要覆盖 `task_run.task_type` 全集 ——
+    # 少一个键，记录页就会给那条历史显示原始英文 key。
+    modes = data.get("modes", [])
+    check("modes 与 core 的 MODE_LABELS 逐字一致（同一张表，不各抄一份）",
+          {item.get("key"): item.get("label") for item in modes} == dict(MODE_LABELS),
+          json.dumps(modes, ensure_ascii=False)[:300])
+    check("modes 覆盖全部可写进 task_run 的模式（含 refresh / authors）",
+          {"home", "like", "my_like", "favorite", "collection", "single",
+           "batch", "authors", "author", "refresh"} <= set(MODE_LABELS),
+          str(sorted(MODE_LABELS)))
+    check("app 层不再自带第二份 MODE_LABELS",
+          api_app_module.MODE_LABELS is MODE_LABELS)
+    check("目录名与显示名分开（MODE_DIRS 仍是磁盘上的四个老名字）",
+          MODE_DIRS["home"] == "主页" and MODE_DIRS["like"] == "喜欢"
+          and MODE_DIRS["collection"] == "合集" and MODE_DIRS["favorite"] == "收藏",
+          str(MODE_DIRS))
 
     status, data = client.request("GET", "/api/health", token=False)
     check("缺 token 的请求被拒绝", status == 401, f"{status} {data}")

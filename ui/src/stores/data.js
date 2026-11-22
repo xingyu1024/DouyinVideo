@@ -54,8 +54,25 @@ export const data = reactive({
   logs: { rows: [], dir: "", current: "" },
   /** 待办清单（download_list）。它不再单独成页，"清单批量"任务仍读它。 */
   list: { rows: [], types: [], count: 0 },
+  /**
+   * 任务模式词表，由 `/api/bootstrap` 下发（形状 `[{key, label}]`，来自内核的
+   * `MODE_LABELS`）。记录页的「类型」列只读它，**界面不另抄词表**：
+   * 抄一份就会像 2026-11-21 之前那样 —— 同一趟任务在任务条叫「喜欢作品」、
+   * 在记录页叫「喜欢」，而 `refresh`（检测更新）两边都没覆盖。
+   * 老内核不带这个键时它是空数组，`taskTypeLabel()` 退回显示原始 key。
+   */
   modes: [],
 });
+
+/**
+ * 任务模式 key -> 中文名。词表以持久化进程下发的为准，界面不自带。
+ * 未知 key 原样显示，**不吞成空串**：显示一个陌生 key 比显示一片空白好查。
+ */
+export function taskTypeLabel(key) {
+  if (!key) return "";
+  const hit = (data.modes || []).find((item) => item.key === key);
+  return hit ? hit.label : String(key);
+}
 
 export const AUTHOR_STATUS = [
   { value: "all", label: "全部" },

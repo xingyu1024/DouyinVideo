@@ -1,14 +1,34 @@
 # -*- coding: utf-8 -*-
 """下载服务的模式、接口与等待常量。"""
 
+# 任务模式 -> 中文名。**全仓唯一一份**：core 自己打日志与收尾播报用它，
+# `app/api` 把它经 `/api/bootstrap` 的 `modes` 下发，界面记录页的「类型」列也读
+# 那份（历史上有过三份表：core 一份、app 一份、RecordsView 手抄一份，同一次任务
+# 在任务条和记录页叫两个名字，且 `refresh` 那条谁都没覆盖）。
+#
+# 键是 `task_run.task_type` 的全集，不只 core 直接跑的那五个：batch / authors /
+# author / refresh 由 app 层按 mode 分派，但它们的**名字**属于同一张表。
 MODE_LABELS = {
     "home": "主页作品",
-    "like": "喜欢",
-    "collection": "合集",
-    "favorite": "收藏",
+    "like": "喜欢作品",
+    "my_like": "我的喜欢",
+    "favorite": "我的收藏",
+    "collection": "作品合集",
     "single": "单条作品",
+    "batch": "清单批量",
+    # 两个"批量"是两张表：batch 读 download_list（命令行手加的待办地址），
+    # authors 读 author（界面「主页清单」里已建档的主播）。
+    "authors": "主页批量",
+    # author 不下载任何东西：开一次页面认出身份就收工，作品留到以后采
+    "author": "加入主页清单",
+    # refresh 只读计数：逐个开主页看作品数涨没涨，同样不下一个文件
+    "refresh": "检测更新",
 }
 
+# 磁盘目录名。**别跟上面那张表合并**：目录是落盘约定（用户磁盘上已经躺着
+# 「主页/」「喜欢/」「收藏/」「合集/」），改一个显示名不该连带把老目录变成孤儿；
+# 反过来 `save_dir` 的越界校验与权威目录集合（core.services.author_service.MODE_DIRS）
+# 也按这四个名字判。
 MODE_DIRS = {
     "home": "主页",
     "like": "喜欢",

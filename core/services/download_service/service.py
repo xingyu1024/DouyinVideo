@@ -370,7 +370,7 @@ class DownloadService(
         if data.get("_error"):
             self.last_error = data["_error"]
             self._mark_error(target, self.last_error)
-            self._finish(summarize, "合集")
+            self._finish(summarize, MODE_LABELS["collection"])
             return self.stats
 
         detail = (data.get("aweme") or {}).get("detail") or {}
@@ -384,7 +384,7 @@ class DownloadService(
             self.last_error = "合集信息解析失败"
             self.ctx.log("未解析到合集 ID，跳过", "error")
             self._mark_error(target, self.last_error)
-            self._finish(summarize, "合集")
+            self._finish(summarize, MODE_LABELS["collection"])
             return self.stats
 
         self.ctx.log(f"合集：{album}（{author.safe_name}）", "info")
@@ -402,7 +402,7 @@ class DownloadService(
             self._abort_task_run(f"合集下载失败：{exc}")
             raise
         self._commit_author_stats()
-        self._finish(summarize, f"合集 {album}")
+        self._finish(summarize, f"{MODE_LABELS['collection']} {album}")
         return self.stats
 
     def download_batch(self) -> TaskStats:
@@ -453,7 +453,7 @@ class DownloadService(
             finally:
                 self.apply_settings()
 
-        self._finish(True, "批量下载")
+        self._finish(True, MODE_LABELS["batch"])
         return self.stats
 
     # ---------- 辅助 ----------

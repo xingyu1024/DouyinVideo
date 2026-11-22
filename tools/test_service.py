@@ -39,8 +39,9 @@ from core.ports import (  # noqa: E402
     FetcherPort,
     NullObserver,
 )
-from core.services import DownloadService  # noqa: E402
+from core.services import DownloadService, MODE_LABELS  # noqa: E402
 from core.services.author_service import find_record_by_url  # noqa: E402
+from core.services.download_service import MODE_DIRS  # noqa: E402
 from core.storage import ConfigDB  # noqa: E402
 
 import core.services.download_service.authors as authors_mod  # noqa: E402
@@ -354,15 +355,26 @@ def make_service(tmp: Path, browser: FakeBrowser, fetcher: FakeFetcher,
                  steps: Optional[List] = None,
                  states: Optional[List] = None,
                  notices: Optional[List] = None,
-                 token: Optional[CancellationToken] = None) -> DownloadService:
+                 token: Optional[CancellationToken] = None,
+                 state_details: Optional[List] = None) -> DownloadService:
     db = ConfigDB(tmp / "test.db")
     db.init_schema()
     db.save_download_settings(save_dir=str(tmp / "video"), thread_count=3)
     logs: List[str] = []
+
+    # states 只记状态名（老用法）；state_details 记 (状态, 说明) 二元组，
+    # 用来验「收尾播报用的标题是哪一份词表」（D142）。两者都可单独用。
+    def on_state(state: str, detail: str = "") -> None:
+        if states is not None:
+            states.append(state)
+        if state_details is not None:
+            state_details.append((state, detail))
+
     ctx = CallbackContext(
         on_log=lambda m, l: logs.append(m),
         on_ask=lambda p: ask_text,
-        on_state=(lambda s, d: states.append(s)) if states is not None else None,
+        on_state=(on_state if states is not None or state_details is not None
+                  else None),
         on_progress=(lambda c, t, m: progress.append((c, t))) if progress is not None else None,
         on_step=(lambda c, t, m: steps.append((c, t, m))) if steps is not None else None,
         on_notice=(lambda t, b: notices.append((t, b))) if notices is not None else None,
@@ -1942,6 +1954,36 @@ def test_last_run_lifecycle() -> None:
             service.db.close()
 
 
+def test_mode_labels() -> None:
+    """收尾播报的标题必须来自同一份词表（D142）。
+
+    历史包袱：core 的那份 `MODE_LABELS` 只有五个键、且叫「喜欢 / 合集」，
+    app 层的另一份叫「喜欢作品 / 作品合集」；于是同一趟任务在任务条是一句话、
+    在日志收尾是另一句话，而 `refresh`（检测更新）两处都没登记。这条守卫直取
+    `ctx.state("finished", …)` 的说明位 —— 那是任务条上真正显示的那句话。
+    """
+    section("[27] 收尾标题与界面词表同源")
+    check("词表键覆盖 task_run.task_type 全集",
+          {"home", "like", "my_like", "favorite", "collection", "single",
+           "batch", "authors", "author", "refresh"} <= set(MODE_LABELS),
+          str(sorted(MODE_LABELS)))
+    check("目录名与显示名分开（磁盘上仍是 主页/喜欢/收藏/合集）",
+          MODE_DIRS["like"] == "喜欢" and MODE_DIRS["collection"] == "合集")
+
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+        details: List[Any] = []
+        browser = FakeBrowser(payloads=[payload([video_aweme("9001", "一条")])])
+        service = make_service(tmp, browser, FakeFetcher(), state_details=details)
+        service.download_like("https://www.douyin.com/user/MS4wLjABAAAA")
+        finished = [d for s, d in details if s == "finished"]
+        check("喜欢任务的收尾标题用词表里那一份（不是 core 的短名）",
+              finished and finished[-1] == MODE_LABELS["like"] == "喜欢作品",
+              str(details[-3:]))
+        service.close()
+        service.db.close()
+
+
 def main() -> int:
     test_home()
     test_share_text()
@@ -1982,6 +2024,7 @@ def main() -> int:
     test_resume_dedupe_and_retry()
     test_quick_download_suppressed_on_resume()
     test_last_run_lifecycle()
+    test_mode_labels()
     return summary()
 
 

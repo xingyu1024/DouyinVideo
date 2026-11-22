@@ -286,6 +286,50 @@ def scenario_shared_queue_hint() -> None:
           and 'item.name === "home" && task.mode === "home"' in TASK_BAR_VUE)
 
 
+def scenario_mode_labels_single_source() -> None:
+    """任务模式的中文名只许有一份来源：内核经 bootstrap 下发，界面只读（D142）。
+
+    历史形态是三份表（core 一份、`app/api` 一份、`RecordsView` 手抄一份），
+    同一趟任务在任务条、接口回执、记录页可以叫三个名字，而 `refresh` 谁都没登记。
+    这条守卫只看界面这一侧：词表必须来自 `data.modes`，不允许在 `.vue` / `.js`
+    里再出现一份 key→中文名的映射。
+    """
+    section("[10] 记录页的「类型」列读内核词表，不另抄一份")
+    data_js = (UI_SRC / "stores" / "data.js").read_text(encoding="utf-8")
+    records_vue = (UI_SRC / "views" / "RecordsView.vue").read_text(encoding="utf-8")
+    check("data.js 提供 taskTypeLabel() 且以 data.modes 为准",
+          "export function taskTypeLabel" in data_js and "data.modes" in data_js)
+    check("bootstrap 把 modes 收进 data",
+          "data.modes = result.modes" in SESSION_JS)
+    check("记录页用 taskTypeLabel() 渲染类型列",
+          records_vue.count("taskTypeLabel(") >= 2)
+    check("记录页不再自带 TYPE_LABELS 词表",
+          "TYPE_LABELS" not in records_vue)
+    # 反向：任何**跟任务历史有关**的 .vue / .js 里出现「mode key → 中文名」的
+    # 形状都算又抄了一份。判据挂在这两个词上，因为它们才是"任务模式"这件事的
+    # 入口：读 `task_type` 或读 `data.modes`。
+    # `utils/recognize.js` 刻意不算：那里的 `KIND_LABEL` 是**链接类型**的名字
+    # （「整页主页」/「作品合集」——回答"你粘的是什么链接"），与"这一趟跑的
+    # 是什么任务"是两张表，键名撞了但语义不同。
+    mode_keys = ("home", "like", "collection", "favorite", "my_like",
+                 "authors", "batch", "author", "refresh")
+    pattern = re.compile(
+        r"\b(?:" + "|".join(mode_keys) + r")\s*:\s*\"[一-鿿]"
+    )
+    task_sources = [
+        p for p in list(UI_SRC.rglob("*.js")) + list(UI_SRC.rglob("*.vue"))
+        if "task_type" in p.read_text(encoding="utf-8")
+        or "data.modes" in p.read_text(encoding="utf-8")
+    ]
+    offenders = [
+        p.relative_to(UI_SRC).as_posix()
+        for p in task_sources
+        if pattern.search(p.read_text(encoding="utf-8"))
+    ]
+    check("跟任务历史有关的界面代码里没有第二份 key→中文名 词表",
+          offenders == [], str(offenders))
+
+
 if __name__ == "__main__":
     print("=" * 60)
     print("前端 store 源码守卫（不依赖 node 与 Electron）")
@@ -299,4 +343,5 @@ if __name__ == "__main__":
     scenario_home_queue_reuses_batch_progress()
     scenario_preview_undecodable()
     scenario_shared_queue_hint()
+    scenario_mode_labels_single_source()
     finish()

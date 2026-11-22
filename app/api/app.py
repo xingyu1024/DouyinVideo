@@ -18,6 +18,7 @@ from adapters.self_profile import fetch_self_profile
 from core.naming import PLACEHOLDERS, SAMPLE_VARIABLES, TEMPLATE_SPECS
 from core.naming import check_template, preview_template
 from core.paths import DATA_ROOT, save_dir_error
+from core.services import MODE_LABELS as TASK_MODE_LABELS
 from core.services.author_service import effective_dir, find_record_by_url, records_as_rows
 from core.services.record_paths import PathResolver
 from core.storage import (
@@ -90,23 +91,11 @@ def previewable(path: Path) -> bool:
     """这个文件允不允许被 `/api/media` 读出来，或交给系统默认程序打开。"""
     return path.suffix.lower() in PREVIEW_SUFFIXES
 
-# 任务模式 -> 中文名
-MODE_LABELS: Dict[str, str] = {
-    "home": "主页作品",
-    "like": "喜欢作品",
-    "my_like": "我的喜欢",
-    "favorite": "我的收藏",
-    "collection": "作品合集",
-    "single": "单条作品",
-    "batch": "清单批量",
-    # 两个"批量"是两张表：batch 读 download_list（命令行手加的待办地址），
-    # authors 读 author（界面「主页清单」里已建档的主播）。
-    "authors": "主页批量",
-    # author 不下载任何东西：开一次页面认出身份就收工，作品留到以后采
-    "author": "加入主页清单",
-    # refresh 只读计数：逐个开主页看作品数涨没涨，同样不下一个文件
-    "refresh": "检测更新",
-}
+# 任务模式 -> 中文名：**从 core 取，不在这儿再抄一份**。这张表同时经
+# `/api/bootstrap` 的 `modes` 字段下发给界面（记录页「类型」列读它），所以
+# 在这里抄第二份就等于「同一次任务，任务条一个名字、记录页另一个名字」。
+# 见 core/services/download_service/_constants.py 的注释。
+MODE_LABELS: Dict[str, str] = TASK_MODE_LABELS
 
 # 允许"排队"的任务模式：忙的时候不拒绝，排进 TaskRunner 的待跑队列，
 # 等当前任务收尾再自动开跑（见 app/api_context.TaskRunner）。

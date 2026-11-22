@@ -97,7 +97,7 @@ class AuthorTasksMixin:
             finally:
                 self.apply_settings()
 
-        self._finish(True, "主页批量")
+        self._finish(True, MODE_LABELS["authors"])
         return self.stats
 
     # ---------- 只建档、不采集 ----------
@@ -125,7 +125,7 @@ class AuthorTasksMixin:
         finally:
             self.browser.resume_response_capture()
         if not record:
-            self._finish(False, "加入主页清单")
+            self._finish(False, MODE_LABELS["author"])
             return self.stats
 
         self.last_author_record = record
@@ -142,7 +142,7 @@ class AuthorTasksMixin:
             )
         # 上一趟若半路崩了会留下没收尾的 run，别让这次建档去补写它的计数
         self._current_run_id = None
-        self._finish(True, "加入主页清单")
+        self._finish(True, MODE_LABELS["author"])
         return self.stats
 
     # ---------- 检测更新：只看计数，不采集 ----------
@@ -273,7 +273,7 @@ class AuthorTasksMixin:
             # 静默什么都下不到。异常、取消、断连提前收手都走这一条。
             self.browser.resume_response_capture()
 
-        self._finish(True, "检测更新")
+        self._finish(True, MODE_LABELS["refresh"])
         self._report_check(grown, behind, missed, total, one, lost)
         return self.stats
 

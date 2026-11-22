@@ -44,6 +44,7 @@ import {
   refreshRecords,
   refreshRuns,
   resumeTask,
+  taskTypeLabel,
 } from "../api";
 
 const tab = ref("runs");
@@ -68,12 +69,6 @@ const PAGE_SIZES = [
   { label: "50 条 / 页", value: 50 },
   { label: "100 条 / 页", value: 100 },
 ];
-
-const TYPE_LABELS = {
-  home: "主页作品", like: "喜欢作品", my_like: "我的喜欢", favorite: "我的收藏",
-  collection: "作品合集", single: "单条作品", batch: "清单批量",
-  authors: "主页批量", author: "加入主页清单",
-};
 
 const TRIGGER_LABELS = { manual: "界面", cli: "命令行" };
 
@@ -695,7 +690,7 @@ onBeforeUnmount(() => {
                     </div>
                     <div class="run-line sub">
                       <span class="run-type">
-                        {{ TYPE_LABELS[item.row.task_type] || item.row.task_type || "—" }}
+                        {{ taskTypeLabel(item.row.task_type) || "—" }}
                       </span>
                       <span
                         v-for="part in runResultText(item.row)"
@@ -742,7 +737,7 @@ onBeforeUnmount(() => {
             <div class="side-head">
               <span class="num side-id">#{{ selectedRun.id }}</span>
               <span class="side-title clip">
-                {{ TYPE_LABELS[selectedRun.task_type] || selectedRun.task_type || "任务" }}
+                {{ taskTypeLabel(selectedRun.task_type) || "任务" }}
               </span>
               <span class="side-tone" :data-tone="runTone(selectedRun)">
                 {{ (STATUS_META[selectedRun.status] || { label: selectedRun.status }).label }}

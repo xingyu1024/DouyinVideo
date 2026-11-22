@@ -10,7 +10,7 @@ from urllib.parse import quote
 from app.server import ApiApp
 from core.paths import DATA_ROOT
 from tools.suites.server.harness import Client
-from tools.testkit import check, section
+from tools.testkit import check, section, skip
 
 
 def scenario_author_and_system(client: Client, app: ApiApp, tmp: Path) -> None:
@@ -65,16 +65,25 @@ def scenario_author_and_system(client: Client, app: ApiApp, tmp: Path) -> None:
     # 备份：WAL 模式下直接 cp 主文件会丢数据，接口必须走 SQLite 备份
     _, backup = client.request("POST", "/api/system/backup")
     check("备份成功", backup.get("ok") is True, str(backup)[:200])
-    if backup.get("ok"):
-        copy = ConfigDB(backup["path"])
-        try:
-            check("备份文件存在且非空", Path(backup["path"]).stat().st_size > 0)
-            check("备份里的 Cookie 条数与原库一致",
-                  copy.cookie_count() == db.cookie_count(),
-                  f"{copy.cookie_count()} vs {db.cookie_count()}")
-            check("备份里的档案也没丢",
-                  copy.get_author(record["id"]) is not None)
-        finally:
+    # **不要写成 `if backup.get("ok"):` 包住下面三条**：备份失败时那三条会悄悄
+    # 不执行，收尾只少 3 项通过、一个失败都不报 —— 整套仍然是「0 失败」，
+    # 跑批汇总也看着全绿。实测踩过：偶发少 3 项（441→429 那种形状），
+    # 追了半天才定位到这里。失败时让这三条明确红掉，红的是同一个原因。
+    check("备份返回了路径", bool(backup.get("path")), str(backup)[:200])
+    backup_path = Path(backup["path"]) if backup.get("path") else None
+    check("备份文件存在且非空",
+          backup_path is not None and backup_path.is_file()
+          and backup_path.stat().st_size > 0)
+    copy = ConfigDB(str(backup_path)) if backup_path is not None else None
+    try:
+        check("备份里的 Cookie 条数与原库一致",
+              copy is not None and copy.cookie_count() == db.cookie_count(),
+              "无法读取备份" if copy is None
+              else f"{copy.cookie_count()} vs {db.cookie_count()}")
+        check("备份里的档案也没丢",
+              copy is not None and copy.get_author(record["id"]) is not None)
+    finally:
+        if copy is not None:
             copy.close()
 
     # 记录接口的 limit 参数
@@ -267,7 +276,10 @@ def scenario_author_paging(client: Client, app: ApiApp, tmp: Path) -> None:
         check("展开后保留了用户原始输入",
               short.get("input", "").startswith("https://v.douyin.com"), str(short)[:200])
     else:
-        print("  [提示] 短链没展开（可能没网），这条只验证了降级行为")
+        # 断网时这一档**本来就不该验**，所以记成显式跳过而不是少跑：
+        # `skip()` 会计进收尾行的「跳过 K」，跑批汇总能看见；写成 `print` 或干脆
+        # 不写，则只表现为"总项数少 2"，看上去和"守卫被删掉"一模一样。
+        skip("短链展开与原始输入", "断网：短链没展开，本条只验证了降级行为")
 
     _, share = client.request(
         "POST", "/api/resolve",
