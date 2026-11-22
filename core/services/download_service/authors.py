@@ -324,16 +324,15 @@ class AuthorTasksMixin:
         记到这一位头上——比慢两秒严重得多，而且界面上看不出任何异常。
         """
         deadline = monotonic() + SETTLE_AFTER_GOTO
-        expected = extract_sec_uid(self.browser.current_url() or url)
         data: Dict[str, Any] = {}
         author: Optional[AuthorInfo] = None
+        expected = self._page_sec_uid()
         while True:
             data = self.browser.front_page_data() or {}
             if data.get("_error"):
                 # 封禁/不存在这类错误页本身就是确定结论，不必再等
                 return data, None
-            author = AuthorInfo.from_front_page(
-                data, fallback_sec_uid=extract_sec_uid(url))
+            author, mismatch = self._resolve_author(data, url)
             if author is not None and (not expected or author.sec_uid == expected):
                 return data, author
             if monotonic() >= deadline:
@@ -394,6 +393,49 @@ class AuthorTasksMixin:
 
     # ---------- 通用作者任务 ----------
 
+    def _page_sec_uid(self) -> str:
+        """浏览器**当前停在**的那一页的主人 sec_uid；取不到就是空串。
+
+        为什么不用调用方传进来的 `url`：短链（`v.douyin.com/xxx`）里没有主键，
+        `extract_sec_uid` 对它返回空 —— 而"地址栏"那一份才是跳转之后确定的身份。
+        本人页/喜欢页停在 `/user/self`，那一段是占位不是主键，按空串处理，
+        免得把正常流程误判成"身份对不上"。
+        """
+        try:
+            page = self.browser.current_url() or ""
+        except Exception:  # noqa: BLE001 - 取不到地址就退回"没有权威身份"
+            return ""
+        sec = extract_sec_uid(page)
+        return "" if sec in ("self", "unknown") else sec
+
+    def _resolve_author(self, data: Dict[str, Any], url: str,
+                        ) -> Tuple[Optional[AuthorInfo], str]:
+        """从一次取到的 SSR 数据里认出作者，返回 (作者或 None, 失败原因)。
+
+        地址里能取到主键时，它既做候选过滤（`expected_sec_uid`）也做兜底
+        （`fallback_sec_uid`）—— 两者故意给同一个值：这一趟要开的是谁，地址说了算，
+        页面只提供描述。地址取不到（短链跳转前、本人页）才退回老行为。
+
+        返回的第二个值只在"页面明明给了别人的主键"时非空，调用方照实写进日志与
+        `last_error` ——「解析失败」没法让人看出是风控、是改版，还是认错了人。
+        """
+        authority = self._page_sec_uid()
+        if not authority:
+            # 跳转前 / 本人页：没有"这一趟要开谁"的答案，照旧解析。
+            # 兜底**只能用输入链接**里的主键 —— 本人页那一段是占位，不能当主子。
+            return AuthorInfo.from_front_page(
+                data, fallback_sec_uid=extract_sec_uid(url)), ""
+        author = AuthorInfo.from_front_page(
+            data, fallback_sec_uid=authority, expected_sec_uid=authority)
+        if author is not None:
+            return author, ""
+        # 身份闸把结果挡掉了：再用老逻辑看一眼页面本来会是谁，好把话说清楚。
+        other = AuthorInfo.from_front_page(data)
+        if other is not None and other.sec_uid and other.sec_uid != authority:
+            return None, (f"页面身份与地址不一致（地址 {authority}，"
+                          f"页面给的是 {other.nickname} / {other.sec_uid}）")
+        return None, ""
+
     def _author_task(self, mode: str, url: Optional[str], summarize: bool) -> TaskStats:
         self.apply_settings()
         if url is None:
@@ -417,20 +459,26 @@ class AuthorTasksMixin:
         self.browser.refresh_cookies()
 
         data = self.browser.front_page_data() or {}
-        author = None if data.get("_error") else AuthorInfo.from_front_page(
-            data, fallback_sec_uid=extract_sec_uid(url))
+        mismatch = ""
+        author: Optional[AuthorInfo] = None
+        if not data.get("_error"):
+            author, mismatch = self._resolve_author(data, url)
         if data.get("_error") or author is None:
             # 解析失败的第一种真实可能就是"页面上压着人机验证"：D111 的探测原先
             # 只挂在采集循环的空轮上，而验证大多出现在**刚打开那一刻**——那时还
             # 没进循环，任务直接判失败，浏览器永远不弹（用户报的正是这个）。
             # 解了就把同一个链接重开一次，只试这一次，不来回耗。
-            if self._handle_page_captcha():
+            # **身份对不上的那一种不重试**：人机验证解了也与"页面给了别人的
+            # 主键"无关，再开一次只会把同一个错认重演一遍。
+            if not mismatch and self._handle_page_captcha():
                 self.browser.goto(url)
                 sleep(SETTLE_AFTER_GOTO)
                 self.browser.refresh_cookies()
                 data = self.browser.front_page_data() or {}
-                author = None if data.get("_error") else AuthorInfo.from_front_page(
-                    data, fallback_sec_uid=extract_sec_uid(url))
+                mismatch = ""
+                author = None
+                if not data.get("_error"):
+                    author, mismatch = self._resolve_author(data, url)
         if data.get("_error"):
             self.last_error = data["_error"]
             self._mark_error(url, self.last_error)
@@ -438,8 +486,25 @@ class AuthorTasksMixin:
             self._finish(summarize, MODE_LABELS[mode])
             return self.stats
         if author is None:
-            self.last_error = "首页数据解析失败"
+            self.last_error = mismatch or "首页数据解析失败"
             self.ctx.log(f"{self.last_error}，跳过", "error")
+            self._log_page_context()
+            self._mark_error(url, self.last_error)
+            self._mark_author_error(url, self.last_error)
+            self._finish(summarize, MODE_LABELS[mode])
+            return self.stats
+
+        # 第二道身份闸：`_resolve_author` 在地址里取不到主键时（短链还没跳完、
+        # 页面还在上一份文档）会退化成"页面给谁就是谁"。只要地址栏后来能读出
+        # 一位**具体的**人，而解析结果对不上，就不许建档 —— 宁可报失败让人重跑，
+        # 也不能把别人的昵称和 sec_uid 写进档案（档案主键就是 sec_uid，写错之后
+        # 后面几十条记录都会挂到错的人名下，217/228 那次就是这样）。
+        current = self._page_sec_uid()
+        if current and author.sec_uid and current != author.sec_uid:
+            self.last_error = "页面身份与地址不一致，未建档（稍后重试一次）"
+            self.ctx.log(
+                f"{self.last_error}：地址里是 {current}，页面给的是 "
+                f"{author.nickname}（{author.sec_uid}）", "warn")
             self._log_page_context()
             self._mark_error(url, self.last_error)
             self._mark_author_error(url, self.last_error)

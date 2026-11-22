@@ -53,7 +53,7 @@ class AuthorInfo:
 
     @classmethod
     def from_front_page(cls, data: Dict[str, Any], fallback_sec_uid: str = "",
-                        ) -> Optional["AuthorInfo"]:
+                        expected_sec_uid: str = "") -> Optional["AuthorInfo"]:
         """从首页 SSR 数据里提取作者（结构随抖音改版变化，这里做了几层兜底）。
 
         `fallback_sec_uid` 是页面字段全落空时的最后退路：主页地址 `/user/<sec_uid>`
@@ -62,6 +62,19 @@ class AuthorInfo:
         曾经只认蛇形 `sec_uid`，而命中的节点是驼峰（`secUid`），结果昵称取到了、
         主键丢了 —— `AuthorRegistry.sync` 因为缺 sec_uid 拒绝建档，主页清单一直是空的。
         所以字段一律按「蛇形 + 驼峰」两套名字取。
+
+        `expected_sec_uid` 是**地址栏里那一位**（由调用方从跳转后的长链取）。给了它
+        就变成一道身份闸：候选里只留主键和它一致的节点；如果页面给的节点全都带着
+        别人的主键，直接返回 None —— 宁可判「解析失败」，也不拿错节点的昵称去建档。
+
+        真机踩过（2026-11-13，档案 217/228）：SSR 主解析失败后走 RENDER_DATA 兜底，
+        那份数据里有多个用户节点，`scored()` 挑了另一个用户（🍁），而
+        `sec_uid = 页面字段 or fallback` 让页面字段赢过了地址 —— 于是「煜煜丝贝的
+        主页」建出了一份叫 🍁 的档案，82 条作品挂到了错的主键上。
+        地址里的那一段才是这一趟**确定要开谁**的答案，页面只是它的描述。
+
+        注意：`/user/self` 这类占位不是真主键，调用方必须先把它换成空串再传进来
+        （见 `download_service/authors.py::_page_sec_uid`），否则本人页会被误判。
         """
         if not isinstance(data, dict):
             return None
@@ -86,6 +99,18 @@ class AuthorInfo:
         if not candidates:
             return None
 
+        expected = (expected_sec_uid or "").strip()
+        if expected:
+            # 主键对得上的节点才可能是"这一趟要开的人"。过滤后一个都不剩时要分清两种
+            # 情况：页面里全是别人的主键（身份冲突 → 失败），还是页面压根没给主键
+            # （只是结构不认识 → 照旧用地址兜底，别把正常的降级也打死）。
+            matched = [c for c in candidates
+                       if _first_str(c, "sec_uid", "secUid") == expected]
+            if matched:
+                candidates = matched
+            elif any(_first_str(c, "sec_uid", "secUid") for c in candidates):
+                return None
+
         # 优先挑带身份字段的那个节点：命中了不该命中的层会丢 sec_uid
         def scored(candidate: Dict[str, Any]) -> int:
             score = 0
@@ -98,6 +123,9 @@ class AuthorInfo:
         user = max(candidates, key=scored)
 
         sec_uid = _first_str(user, "sec_uid", "secUid") or (fallback_sec_uid or "")
+        if expected and sec_uid != expected:
+            # 兜底也圆不回来（调用方没给 fallback、或给了别的）：宁可失败。
+            return None
         # 头像在本人页给的是两个**字符串**直链（avatar300Url / avatarUrl，都是带
         # x-expires 的签名地址），在作品接口里则是 {url_list:[...]} 那种对象，
         # 所以两套名字都要试，且先取大图（300 优先，界面上只有 28px 也够用不糊）。

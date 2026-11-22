@@ -13,7 +13,7 @@
     python tools/run_tests.py                 # 全部套件
     python tools/run_tests.py storage server  # 只跑名字里带这些关键词的
     python tools/run_tests.py --skip-node     # 跳过所有要 node 的套件（CI 用）
-    python tools/run_tests.py --skip-electron # 只跳过真起 Electron 的两个（剩 21 个）
+    python tools/run_tests.py --skip-electron # 只跳过真起 Electron 的两个（剩 22 个）
     python tools/run_tests.py --jobs 4        # 并行跑（默认串行）
 
 两个"跳过"开关的区别（**别把 NODE_SUITES 拆掉**）：
@@ -25,11 +25,11 @@
   与样式守卫，过去因为跟 Electron 混在一档而完全没进 CI。
 
 两个口径（都是本机实测，别拿一个当另一个用）：
-- 本机全量 23 套（2026-11-21 起，新增 `test_record_paths.py` 后；此前 22 套），
+- 本机全量 24 套（2026-11-22 起，新增 `test_fix_author_217.py` 后；此前 23 套），
   沙箱数据根下全绿；
-- CI 基线 = `--skip-electron` 的 21 套 —— 那两套要图形环境，还要一个干净的
+- CI 基线 = `--skip-electron` 的 22 套 —— 那两套要图形环境，还要一个干净的
   DY_DATA_ROOT，在 runner 上跑不稳，所以 CI 覆盖不到它们。README 与工作流里
-  写的数要对得上哪一条命令，不能把 23 套的数贴在 CI 那行下面。
+  写的数要对得上哪一条命令，不能把 24 套的数贴在 CI 那行下面。
 
 **具体项数只在 `docs/测试指南.md` 维护一份**（README、`CI与发布.md`、本文件都别再抄第二遍，
 抄了就会像 2026-11-21 之前那样跟着套件数量一起烂掉）。
@@ -174,7 +174,7 @@ def main() -> int:
     parser.add_argument("--skip-node", action="store_true",
                         help="跳过所有依赖 node 的套件")
     parser.add_argument("--skip-electron", action="store_true",
-                        help="只跳过真起 Electron 的套件（2 个，剩下 21 个）")
+                        help="只跳过真起 Electron 的套件（2 个，剩下 22 个）")
     parser.add_argument("--jobs", type=int, default=1,
                         help="并行跑几个套件，默认 1（串行）。各套件互相隔离，"
                              "但会一起抢 CPU 与磁盘，按机器情况调。")

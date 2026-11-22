@@ -41,7 +41,7 @@ from core.ports import (  # noqa: E402
 )
 from core.services import DownloadService, MODE_LABELS  # noqa: E402
 from core.services.author_service import find_record_by_url  # noqa: E402
-from core.services.download_service import MODE_DIRS  # noqa: E402
+from core.services.download_service import MODE_DIRS, SELF_URL  # noqa: E402
 from core.storage import ConfigDB  # noqa: E402
 
 import core.services.download_service.authors as authors_mod  # noqa: E402
@@ -1954,6 +1954,104 @@ def test_last_run_lifecycle() -> None:
             service.db.close()
 
 
+def test_author_identity_guard() -> None:
+    """地址栏里的身份压过页面里的别的节点；对不上就不建档（217/228 事故）。
+
+    真机事故（2026-11-13）：打开的是煜煜丝贝（MTEz）的主页，SSR 主解析失败后
+    兜底数据里挑中了另一个用户（🍁，Grq1W），结果建出一份错档案 —— 82 条作品
+    挂错主键。这条从服务层钉住：一旦地址与解析结果不一致，任务判失败、库里
+    一行都不许多出来。
+    """
+    section("[17i] 身份闸：地址与页面不是同一个人时不建档")
+    MT = "MS4wLjABAAAAMTEzbhQ4EpNzto8e8D7EEee6aZUE-JJqRP2VIq3sxfw"
+    GR = "MS4wLjABAAAAGrq1WFRekmO-CfzU6SryOSdkFCCd0KGsy5-eIlpWcQmV4VfPFC9CPdl5u6W43b0m"
+    long_url = f"https://www.douyin.com/user/{MT}"
+
+    # ① 事故现场：地址是 MT，页面里只有 GR（🍁）。加入清单与采集两个入口都不许建档。
+    mixed = {"user": {"user": {"sec_uid": GR, "nickname": "🍁", "aweme_count": 999}}}
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+        browser = FakeBrowser(front_data=mixed,
+                              payloads=[payload([video_aweme("8101", "别人的作品")])])
+        service = make_service(tmp, browser, FakeFetcher())
+        service.register_author(long_url)
+        check("加入清单：身份对不上时一行都不建",
+              service.db.author_count() == 0,
+              str(service.db.get_authors(only_enabled=False)))
+        check("加入清单：明确报失败而不是静默成功",
+              bool(service.last_error), str(service.last_error))
+        service.close()
+        service.db.close()
+
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+        browser = FakeBrowser(front_data=mixed,
+                              payloads=[payload([video_aweme("8102", "别人的作品")])])
+        fetcher = FakeFetcher()
+        service = make_service(tmp, browser, fetcher)
+        stats = service.download_home(long_url)
+        check("采主页：身份对不上时也不建错档案",
+              service.db.author_count() == 0,
+              str(service.db.get_authors(only_enabled=False)))
+        check("采主页：一个文件都不下", not fetcher.jobs, str(fetcher.jobs))
+        check("采主页：本次成功数为 0", getattr(stats, "success", 0) == 0, str(stats))
+        check("采主页：错误说明点明是身份不一致",
+              "身份" in (service.last_error or ""), str(service.last_error))
+        service.close()
+        service.db.close()
+
+    # ② 页面里两位都在：必须按地址挑中 MT，昵称也跟着是煜煜丝贝 —— 不能
+    #    "主键对了、昵称还是页面里另一个节点的"。
+    two = {"user": {"user": {"sec_uid": GR, "nickname": "🍁", "aweme_count": 999}},
+           "userInfo": {"user": {"sec_uid": MT, "nickname": "煜煜丝贝",
+                                 "aweme_count": 70}}}
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+        browser = FakeBrowser(front_data=two)
+        service = make_service(tmp, browser, FakeFetcher())
+        service.register_author(long_url)
+        rows = service.db.get_authors(only_enabled=False)
+        check("多节点：建档身份取自地址那一位",
+              len(rows) == 1 and rows[0]["sec_uid"] == MT
+              and rows[0]["nickname"] == "煜煜丝贝",
+              str(rows))
+        check("库里没有页面里另一份身份（🍁）",
+              all(r["nickname"] != "🍁" for r in rows), str(rows))
+        service.close()
+        service.db.close()
+
+    # ③ 短链输入：跳转前 `extract_sec_uid(短链)` 是空串，不能据此判失败；
+    #    要用跳转后的长链。这条同时守着"别把正常流程打死"。
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+        sec = "MS4wLjABAAAA_short_only"
+        long_u = f"https://www.douyin.com/user/{sec}"
+        browser = RedirectBrowser({long_u: author_front(sec, "短链主播")}, long_u)
+        service = make_service(tmp, browser, FakeFetcher())
+        service.register_author("https://v.douyin.com/AbCdEf/")
+        check("短链仍能正常建档（身份闸只认跳转后的长链）",
+              service.db.author_count() == 1,
+              str(service.db.get_authors(only_enabled=False)))
+        service.close()
+        service.db.close()
+
+    # ④ 本人页 /user/self：那一段是占位不是主键，不能当成"身份对不上"。
+    #    收藏页也走这位本人。页面里给的是自己的 sec_uid，与 /user/self 天然不同。
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+        me = "MS4wLjABAAAA_myself"
+        self_page = {"app": {"user": {"isLogin": True, "statusCode": 0, "info": {
+            "secUid": me, "nickname": "我自己", "aweme_count": 12}}}}
+        browser = FakeBrowser(front_data=self_page)
+        service = make_service(tmp, browser, FakeFetcher())
+        service.register_author(SELF_URL)
+        check("本人页不会被身份闸误判（/user/self 不是主键）",
+              service.db.author_count() == 1 and service.last_error is None,
+              f"{service.db.get_authors(only_enabled=False)} / {service.last_error}")
+        service.close()
+        service.db.close()
+
+
 def test_mode_labels() -> None:
     """收尾播报的标题必须来自同一份词表（D142）。
 
@@ -2014,6 +2112,7 @@ def main() -> int:
     test_check_authors_disconnect_stops()
     test_check_authors_capture_scope()
     test_wait_front_page()
+    test_author_identity_guard()
     test_short_link_entry()
     test_bulk_write_fallback()
     test_single()

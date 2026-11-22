@@ -315,6 +315,10 @@ class DownloadService(
         # 不至于连作者都不认。
         author = AuthorInfo.from_aweme(detail)
         if not author.sec_uid or not author.nickname:
+            # 兜底解析**不带身份闸**：作品页地址里是 /video/<id>，本来就没有
+            # "这一趟要开谁"的答案（`extract_sec_uid("/video/…")` 是空串），
+            # 传给 `expected_sec_uid` 反而会把所有凭 SSR 认作者的老流程打死。
+            # 这条链也不建档，认错了最多是一条记录的 author_name 写错。
             author = AuthorInfo.from_front_page(
                 data, fallback_sec_uid=extract_sec_uid(target)
             ) or author

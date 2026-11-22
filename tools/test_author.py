@@ -319,6 +319,72 @@ def scenario_front_page_fields():
         db.close()
 
 
+def scenario_front_page_identity_guard():
+    """页面里有多个用户节点时，**地址栏里那位**说了算（217/228 事故的守卫）。
+
+    真机事故（2026-11-13）：SSR 主解析失败、走 RENDER_DATA 兜底，那份数据里有
+    两个用户节点。`scored()` 挑了另一个用户（🍁），而 `sec_uid = 页面字段 or 地址`
+    让页面字段赢过了地址 —— 「煜煜丝贝的主页」建出了一份叫 🍁 的档案，
+    82 条作品全挂在错的主键下。当时地址里（MTEz）其实是对的。
+
+    这里钉住三件事：
+      * 给 `expected_sec_uid` 时，昵称与主键必须都来自与地址一致的那个节点；
+      * 页面只给了别人的主键 → 返回 None（安全失败），不猜；
+      * 地址取不到 / 页面压根没给主键 → 老行为不变（`fallback_sec_uid` 兜底）。
+    """
+    section("[10b] 主页身份闸：地址里的 sec_uid 压过页面里的其它用户节点")
+    from core.url_parser import extract_sec_uid  # noqa: E402
+
+    MT = "MS4wLjABAAAAMTEzbhQ4EpNzto8e8D7EEee6aZUE-JJqRP2VIq3sxfw"
+    GR = "MS4wLjABAAAAGrq1WFRekmO-CfzU6SryOSdkFCCd0KGsy5-eIlpWcQmV4VfPFC9CPdl5u6W43b0m"
+    # 事故现场的形状：RENDER_DATA 顶层同时有这两位，第二段（aweme.detail）比第一段
+    # 分数高 —— 老逻辑会挑中 🍁。
+    mixed = {
+        "user": {"user": {"sec_uid": GR, "nickname": "🍁"}},
+        "aweme": {"detail": {"authorInfo": {"secUid": GR, "nickname": "🍁"}}},
+    }
+    author = AuthorInfo.from_front_page(mixed, expected_sec_uid=GR)
+    check("页面身份就是地址那一位：照常解析",
+          author is not None and author.sec_uid == GR and author.nickname == "🍁",
+          author)
+    check("页面只有别人的主键时不猜（安全失败）",
+          AuthorInfo.from_front_page(mixed, expected_sec_uid=MT) is None,
+          AuthorInfo.from_front_page(mixed, expected_sec_uid=MT))
+    check("只给 fallback、不给 expected 时老行为不变（页面优先）",
+          (lambda a: a is not None and a.nickname == "🍁")(
+              AuthorInfo.from_front_page(mixed, fallback_sec_uid=MT)))
+
+    # 同一个 DOM 里两个用户节点、其中一个是地址那一位：挑中的必须是它，
+    # 连昵称也一起对 —— 只过滤主键而昵称仍取错节点，等于留下"对的主键、错的昵称"。
+    two = {
+        "user": {"user": {"sec_uid": GR, "nickname": "🍁", "aweme_count": 999}},
+        "userInfo": {"user": {"sec_uid": MT, "nickname": "煜煜丝贝", "aweme_count": 70}},
+    }
+    author = AuthorInfo.from_front_page(two, expected_sec_uid=MT)
+    check("多节点：主键与昵称一起取自地址那一位",
+          author is not None and author.sec_uid == MT
+          and author.nickname == "煜煜丝贝" and author.aweme_count == 70,
+          author)
+
+    # 页面**没给**任何主键（只是结构不认识）：不能把正常的降级打死，
+    # 仍然按地址兜底 —— 这条与上面"页面给了别人的主键"是两回事。
+    no_key = {"user": {"user": {"nickname": "只有昵称"}}}
+    author = AuthorInfo.from_front_page(
+        no_key, fallback_sec_uid=MT, expected_sec_uid=MT)
+    check("页面没给主键时照旧用地址兜底（别把正常降级打死）",
+          author is not None and author.sec_uid == MT
+          and author.nickname == "只有昵称", author)
+    check("页面给了主键但地址取不到：老行为（不设身份闸）",
+          AuthorInfo.from_front_page(mixed).sec_uid == GR)
+
+    # 事故里地址是长链，`extract_sec_uid` 能取到；短链取不到 —— 这个区别是
+    # 调用方改用 `current_url()` 的理由（见 test_service【…】）。
+    check("短链地址抠不出主键（所以调用方要用跳转后的长链）",
+          extract_sec_uid("https://v.douyin.com/AbCdEf/") == "")
+    check("本人页 /user/self 不是主键（调用方要按空串处理）",
+          extract_sec_uid("https://www.douyin.com/user/self") == "self")
+
+
 def scenario_backfill_downloaded():
     """新建档案时按已往下载记录回填「已下载数」。
 
@@ -450,6 +516,7 @@ if __name__ == "__main__":
     scenario_stats_and_link()
     scenario_rows_for_ui()
     scenario_front_page_fields()
+    scenario_front_page_identity_guard()
     scenario_backfill_downloaded()
     scenario_end_to_end()
     finish()
