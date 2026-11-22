@@ -26,7 +26,7 @@ yarn install      # 仅第一次；Electron 二进制下载慢时先设
 yarn start        # 自动 vite build 后打开窗口，外壳自己拉起内核（不用先单开服务）
 ```
 
-界面共四页：**主页 / 主页清单 / 下载记录 / 设置**（深色·浅色双主题）。
+界面共五页：**主页 / 媒体库 / 主页清单 / 下载记录 / 设置**（深色·浅色双主题）。
 只改前端时：`yarn build` 后重新 `yarn start`。热更新开发：两个终端 `yarn dev:vite` + `yarn start:dev`。
 
 ### 命令行
@@ -52,7 +52,8 @@ python main.py set thread_count 8                # 持久化改设置
   （Windows 必带 Edge，所以通常直接可用；想用第 1、3 级才需 `$Env:PLAYWRIGHT_BROWSERS_PATH = "$PWD\browsers"`）
 - Git Bash / PowerShell 均可；**采集过程中浏览器窗口不能最小化**
 
-> 当前从源码运行，**未配置安装包工具链**（没有 electron-builder 之类），交付即拉仓库 + `yarn start`。
+> 源码态照 `yarn start` 跑。发版走 tag：CI 用 PyInstaller + electron-builder 出 Windows
+> 安装包与 portable zip，产物发到 GitHub Release（流程见 [docs/CI与发布.md](docs/CI与发布.md)）。
 
 **界面起不来先看这条**：某些以 Electron 为外壳的 IDE / 终端会注入 `ELECTRON_RUN_AS_NODE=1`，
 会让外壳静默退化成纯 Node、窗口打不开。清掉即可：
@@ -67,7 +68,7 @@ unset ELECTRON_RUN_AS_NODE          # Git Bash
 ## 配置与数据
 
 全部设置与记录在 `config/config.db`（SQLite，WAL 模式，schema v4，**已 gitignore，含明文 cookie**）。
-23 项设置分 5 组、6 项文件名模板、9 张表——这些细节只在 docs 里维护一份，别在 README 抄：
+22 项设置分 5 组、6 项文件名模板、9 张表——这些细节只在 docs 里维护一份，别在 README 抄：
 
 - 设置项、计数与去重口径、改名流程 → [docs/数据层.md](docs/数据层.md)
 - 库结构现照（**自动生成**，改库后跑 `python tools/export_db_doc.py`）→ [docs/数据库.md](docs/数据库.md)
@@ -75,16 +76,18 @@ unset ELECTRON_RUN_AS_NODE          # Git Bash
 
 ## 测试
 
-23 个套件（本机全量沙箱基线 2109 项，另 4 项按数据不在场跳过；2026-11-21 新增的
-`test_record_paths.py` 45 项未计入这份基线，口径见 [docs/测试指南.md](docs/测试指南.md)）。
-完整套件清单、运行方式与 e2e 注意事项见 [docs/测试指南.md](docs/测试指南.md)。
+23 个套件。完整清单、运行方式与 e2e 注意事项见 [docs/测试指南.md](docs/测试指南.md)——
+**套件数与测试项数只在那一份维护**，README 不抄数字。
 
 ```bash
-.venv/Scripts/python.exe tools/run_tests.py            # 全跑，按套件汇总，红绿看退出码
-.venv/Scripts/python.exe tools/run_tests.py --skip-electron  # CI 那条命令（20 套 / 本机 1864 项）
+.venv/Scripts/python.exe tools/run_tests.py                    # 全跑（23 套，含真起 Electron 的两套）
+.venv/Scripts/python.exe tools/run_tests.py --skip-electron    # CI 那条命令（21 套，排除那两套）
 ```
 
-**解释器必须是 `.venv/Scripts/python.exe`，不能用裸 `python`**。
+**解释器要选对**：本机 PATH 上的 `python` 是系统解释器，没装 playwright / requests，
+内核套件会在 import 阶段一起退出 —— 所以本机用 `.venv/Scripts/python.exe`；CI 与干净检出
+用 `uv run python`（uv 按 `pyproject.toml` 建好 `.venv` 再跑，不是裸 `python` 那条路）。
+细节见测试指南的「运行」一节。
 
 改界面后四步验证：
 

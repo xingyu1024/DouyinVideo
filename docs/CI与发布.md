@@ -7,16 +7,25 @@
 推上 GitHub 后，`.github/workflows/tests.yml` 的 Windows job 会一次装齐 Node、uv 与
 Python 依赖：
 
-- **普通 push / PR**：先跑 `--skip-electron` 的 20 套回归（**runner 报的那次基线 = 20 套 / 1727 项**，
-  `7c994b1`、run 38939653694；本机同一条命令在工作树上实测 **1864** 项，差的那 137 项怎么来的见
-  [运行与排查.md](运行与排查.md) §9）。**2026-11-21 新增 `test_record_paths.py`（45 项，不要 node / Electron）后
-  CI 覆盖的套数变 21**，上面 1727 / 1864 是加它之前的基线快照，下次 CI 跑上来会补上这 45 项，别当成回归。
+- **普通 push / PR**：先跑 `--skip-electron` 的回归。那两个真起 `electron.exe` 的套件
+  （协议守卫、界面 e2e）要图形环境与干净的 `DY_DATA_ROOT`，runner 上跑不稳，所以不进 CI，
+  其余全部进来 —— **现役 21 套**。**套件数与项数只在
+  [测试指南.md](测试指南.md) 的「概览」表里维护一份**，本文件不抄具体数字。
 - **tag 构建**（推一个与 `pyproject.toml` 版本一致的 `v<版本>` tag，如 `v1.0.0`）或手动触发：测试通过后继续跑 PyInstaller + electron-builder
 
 ## 出包流程
 
 出包第一步就生成 `build-info.json`（commit / 分支 / 工作树干净与否 / 构建时间 / 谁打的），
 一份随包走、一份放在 `dist/app`。
+
+**应用图标只有一个文件**：`ui/electron/resources/icon.ico`（5 档 16/24/32/48/256，由
+`packaging/make_icon.py` 生成；配色取自设计令牌，改图形就改那脚本再跑一次）。三处接线都指它：
+`ui/electron-builder.yml` 的 `icon:`（exe + 安装程序）、`main.js` 里 `BrowserWindow` 的
+`icon:`（开发态跑的是 `node_modules/electron/dist/electron.exe`，不给这行任务栏就是原子图标）、
+以及 `build_release.ps1` 传给 PyInstaller 的 `--icon`（内核 exe）。**别把它放进 `ui/build/`**：
+仓库 `.gitignore` 曾有一条裸 `build/`（匹配任意深度），放那儿等于"本机打得出来、CI 打出来是
+默认图标"；现在规则已收窄成 `/build/`，`tools/test_packaging.py`【4b】也钉住了这七件事
+（文件在、三处接线、没被 ignore、ICO 头合法、含 256 档）。
 
 **本机出包（国内网络）必须带镜像两个变量 + 关删除守卫**，否则第 5 步 electron-builder
 会去 GitHub 拿 electron / winCodeSign（10 分钟超时），或者被删除守卫拦在"清空
