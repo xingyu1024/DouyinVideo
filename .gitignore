@@ -36,8 +36,12 @@ __pycache__/
 *.so
 
 # Distribution / packaging
+# 锚在仓库根（`/build/`）：裸 `build/` 会连 `ui/build/` 一起盖住，而那是
+# electron-builder 的 buildResources —— 以后往那儿放图标 / 安装器脚本会被静默忽略，
+# 表现成"本机打得出来、CI 打出来是默认 Electron 图标"。图标现在也**不**放在那里
+# （见 ui/electron-builder.yml 的 icon:），但这条规则本身得先收窄，否则下一个人还会踩。
 .Python
-build/
+/build/
 develop-eggs/
 dist/
 downloads/

@@ -19,6 +19,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -28,6 +29,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 YML = (ROOT / "ui" / "electron-builder.yml").read_text(encoding="utf-8")
 PS1 = (ROOT / "packaging" / "build_release.ps1").read_text(encoding="utf-8")
+MAIN_JS = (ROOT / "ui" / "electron" / "main.js").read_text(encoding="utf-8")
 WORKFLOW_PATH = ROOT / ".github" / "workflows" / "tests.yml"
 WORKFLOW = WORKFLOW_PATH.read_text(encoding="utf-8") if WORKFLOW_PATH.exists() else ""
 RELEASE_PATH = ROOT / ".github" / "workflows" / "release.yml"
@@ -38,6 +40,24 @@ from core.build_info import BUILD_INFO_ENV, BUILD_INFO_NAME, describe, load  # n
 from tools.testkit import check, section, summary, unavailable, unwrap_volta  # noqa: E402
 
 # PATH 上的 node 可能是 Volta 的转发器，某些 `-e` 脚本会被静默吞掉（见 testkit.unwrap_volta）。
+
+
+def _ico_dims(path: Path) -> list[int]:
+    """读 ICO 目录项里的尺寸（256 那档在目录项里存 0）。读不动返回空表。"""
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return []
+    if len(data) < 6:
+        return []
+    _reserved, kind, count = struct.unpack_from("<HHH", data, 0)
+    if kind != 1 or count == 0 or len(data) < 6 + 16 * count:
+        return []
+    dims = []
+    for i in range(count):
+        width = data[6 + i * 16]
+        dims.append(256 if width == 0 else width)
+    return dims
 NODE = unwrap_volta(shutil.which("node") or "")
 
 
@@ -212,6 +232,37 @@ def main() -> int:
     check("builder 出包脚本显式 --publish never（tag 上不抢 gh release）",
           "--publish never" in pkg.get("scripts", {}).get("dist", ""),
           str(pkg.get("scripts", {}).get("dist")))
+
+    section("【4b】应用图标：一个文件，三处接线，别退回默认 Electron 图标")
+    # 实测过的一次：exe / 窗口 / 内核全是默认图标（DouyinVideo.exe 的图标哈希与
+    # node_modules/electron/dist/electron.exe 完全一致）。根因是图标从来没配过，
+    # 而 buildResources 指的 ui/build/ 又被 .gitignore 的裸 `build/` 盖着 ——
+    # 那种路径放进图标是"本机有、CI 没有"，最难查。这里把三件事钉住：
+    # 文件在受管目录里、三处接线指向同一个文件、ignore 规则不再误伤 ui/build/。
+    icon = ROOT / "ui" / "electron" / "resources" / "icon.ico"
+    check("图标文件在 ui/electron/resources/ 且不是空文件",
+          icon.is_file() and icon.stat().st_size > 1024,
+          f"{icon.relative_to(ROOT)} 缺失或过小")
+    check("builder 配置显式给了 icon（不依赖 buildResources 的隐式约定）",
+          re.search(r"^icon:\s*electron/resources/icon\.ico\s*$", YML, re.M) is not None)
+    check("主进程 BrowserWindow 也给 icon（开发态跑的是 electron.exe 那份默认图标）",
+          "resources\", \"icon.ico\"" in MAIN_JS or "resources/icon.ico" in MAIN_JS,
+          "main.js 的 createMainWindow 里找不到 icon")
+    check("打包脚本给 PyInstaller 传了同一个图标（内核 exe 也带图标）",
+          "--icon" in PS1 and "ui\\electron\\resources\\icon.ico" in PS1)
+    # 判据是「没被 ignore」而不是「已经 git add 过」：后者在新建文件、还没暂存时
+    # 必然红，而这里要拦的是 `.gitignore` 误伤（裸 `build/` 那条就是），不是
+    # "你还没 commit"。
+    ignored = subprocess.run(["git", "check-ignore", "-q",
+                              "ui/electron/resources/icon.ico"],
+                             cwd=ROOT, capture_output=True)
+    check("图标文件没被 .gitignore 盖住（被盖住 = CI 打出来仍是默认图标）",
+          ignored.returncode != 0,
+          "git check-ignore 命中了它，看 .gitignore 里的 build/ 那条")
+    check("icon.ico 的 ICO 头合法（type=1，至少 4 张尺寸）",
+          _ico_dims(icon) != [], str(_ico_dims(icon)))
+    check("至少含 256 一档（资源管理器大图标视图 / 安装程序）",
+          256 in _ico_dims(icon), str(_ico_dims(icon)))
 
     section("【5】版本单源（M5）：真源只有 pyproject.toml，其余两处是派生的")
     # 一次发版要动三个地方：内核自报版本、Electron 的 app.getVersion()、

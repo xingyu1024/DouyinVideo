@@ -377,6 +377,11 @@ function createMainWindow() {
     minHeight: 700,
     // 与界面底色一致（WINDOW_BG）：最大化/还原的瞬间不会闪一下白底
     backgroundColor: WINDOW_BG,
+    // 窗口与任务栏图标。**必须显式给**：打包态 exe 自己带图标，但开发态
+    // （`electron .`）跑的是 node_modules 里那份 electron.exe，不给这一行
+    // 任务栏就是 Electron 的原子图标。文件在 resources/ 下、随 asar 一起打进去，
+    // `here` 是 ui/electron，与 electron-builder.yml 的 icon 指向同一个文件。
+    icon: path.join(here, "resources", "icon.ico"),
     title: "抖音作品下载器",
     autoHideMenuBar: true,
     // 无边框 + 自绘标题栏。系统标题栏在深色界面里是一块突兀的浅色条，

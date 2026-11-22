@@ -132,6 +132,7 @@ if ($SkipKernel) {
     # 13.4MB（冻结内核 131MB → 145MB）。内核这条链运行时不处理像素，排掉零影响。
     & $Python -m PyInstaller --noconfirm --clean --noconsole `
         --name douyin-kernel `
+        --icon (Join-Path $Root "ui\electron\resources\icon.ico") `
         --distpath (Join-Path $Root "dist\kernel") `
         --workpath (Join-Path $Root "build\kernel") `
         --specpath (Join-Path $Root "packaging") `

@@ -16,6 +16,12 @@ directories:
   output: ../dist/app
   buildResources: build
 
+# 应用图标（exe 与安装程序都用它）。**故意不放在 buildResources 里**：仓库
+# `.gitignore` 有一条裸 `build/`（匹配任意深度的 build 目录），`ui/build/` 也被
+# 它盖住，图标放那儿会"本机打得出来、CI 打出来是默认 Electron 图标"。
+# 这里显式给绝对相对路径，资源目录就留在受管目录 electron/resources/ 下。
+icon: electron/resources/icon.ico
+
 # asar 内容清单：不列 ui/dist，它走 extraResources。
 # node_modules 从 M5 起**不能**排除——外壳要 require('electron-updater')。
 # 61.8MB 死重的问题靠"依赖归类"解决：vue/naive-ui 这些是 vite 的**构建期**依赖，
