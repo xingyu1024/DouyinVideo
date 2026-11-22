@@ -255,19 +255,44 @@ class RequestsFetcher(FetcherPort):
                 )
             resp.raise_for_status()
             total = int(resp.headers.get("content-length", 0) or 0)
+            # 声明长度与实际字节数要对上（缺了这道闸，一个被中途截断的响应
+            # 也能"原子改名成功"：文件在、记录成功，其实尾巴没了，而
+            # skip_existing 会让它永远不重下 —— 与 ByteVC2 同一种事故形状）。
+            # `requests` 自己会在 IncompleteRead 时抛，但它只认"没压缩、没分块"的
+            # 那一路；这里补的是**内核自己的账**，与它是否抛无关。
+            # `Content-Encoding` 非 identity 时声明的是压缩后长度、写的是解压后
+            # 字节，两者本来就对不上，跳过（那一档交给 requests 的 IncompleteRead）。
+            encoded = (resp.headers.get("content-encoding") or "").strip().lower()
+            encodable = encoded not in ("", "identity")
             observer.on_start(slot, job, total)
             written = 0
             with open(part, "wb") as handle:
-                for chunk in resp.iter_content(chunk_size=self.chunk_size):
-                    if token and token.is_cancelled():
-                        # 用 CancelledError 而不是普通异常：download() 里它走"立刻
-                        # 收工"分支，不会被当成一次可重试的失败
-                        raise CancelledError("已取消")
-                    if not chunk:
-                        continue
-                    handle.write(chunk)
-                    written += len(chunk)
-                    observer.on_progress(slot, len(chunk))
+                try:
+                    for chunk in resp.iter_content(chunk_size=self.chunk_size):
+                        if token and token.is_cancelled():
+                            # 用 CancelledError 而不是普通异常：download() 里它走"立刻
+                            # 收工"分支，不会被当成一次可重试的失败
+                            raise CancelledError("已取消")
+                        if not chunk:
+                            continue
+                        handle.write(chunk)
+                        written += len(chunk)
+                        observer.on_progress(slot, len(chunk))
+                except requests.exceptions.ChunkedEncodingError as exc:
+                    # urllib3 2.x 默认核对 Content-Length，截断在这里就会炸成
+                    # `Connection broken: IncompleteRead(...)`。语义没错，但它会原样
+                    # 进日志与重试提示（"第 1 次失败（Connection broken: …）"），
+                    # 用户看不懂是哪一边的问题。统一翻成一句人话，附带已收字节数。
+                    raise RuntimeError(
+                        f"传输被截断：{written} 字节后连接断开"
+                        + (f"（对端声明 {total} 字节）" if total else "")
+                        + f"，{self._host(url)}"
+                    ) from exc
+            if total and not encodable and written != total:
+                raise RuntimeError(
+                    f"传输被截断：收到 {written} 字节，对端声明 {total} 字节"
+                    f"（{self._host(url)}）"
+                )
             return written
 
     @staticmethod

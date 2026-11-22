@@ -11,6 +11,7 @@ import functools
 import http.server
 import os
 import shutil
+import socket
 import sys
 import tempfile
 import threading
@@ -94,6 +95,37 @@ class SlowHandler(http.server.SimpleHTTPRequestHandler):
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+                return
+            if "truncated" in self.path:
+                # 声明 50 KB、只发 10 KB 就断开：模拟 CDN 中途截断。
+                # 以前它会被写成"完整的" .mp4 并原子改名成功，然后 skip_existing
+                # 让这条残缺文件永远不重下（D142）。
+                self.send_response(200)
+                self.send_header("Content-Type", "video/mp4")
+                self.send_header("Content-Length", str(50000))
+                self.end_headers()
+                self.wfile.write(b"t" * 10000)
+                self.wfile.flush()
+                self.close_connection = True
+                try:
+                    self.connection.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                return
+            if "chunked_truncated" in self.path:
+                # 没有 Content-Length，靠 chunked 收尾；中途断掉 → requests 抛
+                # ChunkedEncodingError。这条守的是"两道闸里至少有一道响"。
+                self.send_response(200)
+                self.send_header("Content-Type", "video/mp4")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                self.wfile.write(b"1000\r\n" + b"c" * 0x1000 + b"\r\n")
+                self.wfile.flush()
+                self.close_connection = True
+                try:
+                    self.connection.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
                 return
             if "slow" in self.path:
                 time.sleep(0.4)
@@ -306,6 +338,39 @@ def main() -> int:
               bool(results4d) and results4d[0].ok and ok_dest.exists(),
               str(results4d[:1]))
         pool4c.shutdown()
+
+        # 4d. 截断的响应不能被记成"下好了"（D142）：声明 50 KB、实际只来了
+        #     10 KB。以前 .part 会原子改名成功 —— 文件在、记录成功，尾巴没了，
+        #     而 skip_existing 让这条残缺文件永远不重下。
+        section("[4d] 传输截断必须判失败（不能被 skip_existing 永久保活）")
+        pool4e = DownloadPool(RequestsFetcher(timeout=10, retries=0), NullContext(),
+                              PoolConfig(workers=1, retries=0), PeakObserver())
+        tr_dest = dest / "truncated.mp4"
+        tr = [DownloadJob(url=f"{base_url}/truncated.mp4", dest=str(tr_dest),
+                          title="truncated.mp4", kind="video", min_size=1024)]
+        results4e = pool4e.run(tr)
+        check("声明长度没读满 → 判失败", bool(results4e) and not results4e[0].ok,
+              str(results4e[:1]))
+        check("失败原因点明是截断（不是笼统的网络错误）",
+              "截断" in (results4e[0].error or ""), results4e[0].error)
+        check("没留下半截文件、也没留下 .part",
+              not tr_dest.exists() and not (dest / "truncated.mp4.part").exists())
+        pool4e.shutdown()
+
+        # 4e. 没有 Content-Length 的分块响应被截断：requests 自己抛
+        #     ChunkedEncodingError。这一条守的是"两道闸至少响一道"，免得有人
+        #     觉得 4d 那道 content-length 闸可以删。
+        section("[4e] 分块响应截断同样判失败")
+        pool4f = DownloadPool(RequestsFetcher(timeout=10, retries=0), NullContext(),
+                              PoolConfig(workers=1, retries=0), PeakObserver())
+        ck_dest = dest / "chunked_truncated.mp4"
+        ck = [DownloadJob(url=f"{base_url}/chunked_truncated.mp4", dest=str(ck_dest),
+                          title="chunked_truncated.mp4", kind="video", min_size=1024)]
+        results4f = pool4f.run(ck)
+        check("分块截断判失败", bool(results4f) and not results4f[0].ok,
+              str(results4f[:1]))
+        check("分块截断不留文件", not ck_dest.exists())
+        pool4f.shutdown()
 
         # 5. 过小文件视为异常
         section("[5] 小于阈值视为异常文件")
