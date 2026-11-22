@@ -9,7 +9,7 @@ Python 依赖：
 
 - **普通 push / PR**：先跑 `--skip-electron` 的回归。那两个真起 `electron.exe` 的套件
   （协议守卫、界面 e2e）要图形环境与干净的 `DY_DATA_ROOT`，runner 上跑不稳，所以不进 CI，
-  其余全部进来 —— **现役 21 套**。**套件数与项数只在
+  其余全部进来 —— **现役 22 套**。**套件数与项数只在
   [测试指南.md](测试指南.md) 的「概览」表里维护一份**，本文件不抄具体数字。
 - **tag 构建**（推一个与 `pyproject.toml` 版本一致的 `v<版本>` tag，如 `v1.0.0`）或手动触发：测试通过后继续跑 PyInstaller + electron-builder
 

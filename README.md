@@ -80,8 +80,8 @@ unset ELECTRON_RUN_AS_NODE          # Git Bash
 **套件数与测试项数只在那一份维护**，README 不抄数字。
 
 ```bash
-.venv/Scripts/python.exe tools/run_tests.py                    # 全跑（23 套，含真起 Electron 的两套）
-.venv/Scripts/python.exe tools/run_tests.py --skip-electron    # CI 那条命令（21 套，排除那两套）
+.venv/Scripts/python.exe tools/run_tests.py                    # 全跑（24 套，含真起 Electron 的两套）
+.venv/Scripts/python.exe tools/run_tests.py --skip-electron    # CI 那条命令（22 套，排除那两套）
 ```
 
 **解释器要选对**：本机 PATH 上的 `python` 是系统解释器，没装 playwright / requests，
