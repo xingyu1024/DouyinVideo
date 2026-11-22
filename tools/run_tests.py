@@ -13,7 +13,7 @@
     python tools/run_tests.py                 # 全部套件
     python tools/run_tests.py storage server  # 只跑名字里带这些关键词的
     python tools/run_tests.py --skip-node     # 跳过所有要 node 的套件（CI 用）
-    python tools/run_tests.py --skip-electron # 只跳过真起 Electron 的两个（20 个）
+    python tools/run_tests.py --skip-electron # 只跳过真起 Electron 的两个（剩 21 个）
     python tools/run_tests.py --jobs 4        # 并行跑（默认串行）
 
 两个"跳过"开关的区别（**别把 NODE_SUITES 拆掉**）：
@@ -25,11 +25,14 @@
   与样式守卫，过去因为跟 Electron 混在一档而完全没进 CI。
 
 两个口径（都是本机实测，别拿一个当另一个用）：
-- 本机全量 23 套（2026-11-21 起，新增 `test_record_paths.py` 后；此前 22 套，
-  2109 项那份沙箱基线是 22 套时量的，别把新套件的项数加进旧基线）；
-- CI 基线 = `--skip-electron` 的 20 套 —— 那两套要图形环境，还要一个干净的
+- 本机全量 23 套（2026-11-21 起，新增 `test_record_paths.py` 后；此前 22 套），
+  沙箱数据根下全绿；
+- CI 基线 = `--skip-electron` 的 21 套 —— 那两套要图形环境，还要一个干净的
   DY_DATA_ROOT，在 runner 上跑不稳，所以 CI 覆盖不到它们。README 与工作流里
   写的数要对得上哪一条命令，不能把 23 套的数贴在 CI 那行下面。
+
+**具体项数只在 `docs/测试指南.md` 维护一份**（README、`CI与发布.md`、本文件都别再抄第二遍，
+抄了就会像 2026-11-21 之前那样跟着套件数量一起烂掉）。
 
 收尾行的「跳过」也汇总（来自 testkit.skip()，数据不在场时的显式跳过）：
 只数到就显示，不影响红绿 —— 但它必须显示，否则"通过 209"里混着 2 项没验，
@@ -171,7 +174,7 @@ def main() -> int:
     parser.add_argument("--skip-node", action="store_true",
                         help="跳过所有依赖 node 的套件")
     parser.add_argument("--skip-electron", action="store_true",
-                        help="只跳过真起 Electron 的套件（2 个，剩下 20 个）")
+                        help="只跳过真起 Electron 的套件（2 个，剩下 21 个）")
     parser.add_argument("--jobs", type=int, default=1,
                         help="并行跑几个套件，默认 1（串行）。各套件互相隔离，"
                              "但会一起抢 CPU 与磁盘，按机器情况调。")
@@ -267,9 +270,20 @@ def main() -> int:
         print(f"  [{'OK ' if ok else 'FAIL'}] {suite.name:<28} {detail}"
               f"  ({elapsed:5.1f}s, exit={returncode})")
         if not ok:
-            # 只回放失败套件的最后几行，避免整批输出太长
-            tail = [ln for ln in output.splitlines() if ln.strip()][-6:]
-            for line in tail:
+            # 回放失败套件的**证据**，而不是只给它最后几行。
+            # 实测踩过：`test_ui_e2e` 偶发崩在一次 evaluate 上，整套提前收尾，
+            # 而 `[FAIL] xxx` 那几行早被"最后 6 行"的 traceback 挤出窗口 ——
+            # 于是汇总只说"红 1 个套件"，到底哪一项红要靠单独重跑猜。
+            # 这里优先把 `[FAIL]` 行全捞出来（它们是套件自己的结论），再补结尾几行
+            # （异常与 traceback 在那儿）。去重保序，正常失败时不会翻倍。
+            lines = [ln for ln in output.splitlines() if ln.strip()]
+            fails = [ln for ln in lines if "[FAIL]" in ln]
+            picked = fails + lines[-6:]
+            seen = set()
+            for line in picked:
+                if line in seen:
+                    continue
+                seen.add(line)
                 print(f"        | {line}")
 
     total_elapsed = time.time() - started_all

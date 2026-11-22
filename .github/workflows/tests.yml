@@ -41,14 +41,11 @@ jobs:
       - name: 同步 Python 依赖（含 PyInstaller）
         run: uv sync --frozen
 
-      # CI 基线 = 20 套 / 1727 项 / 跳过 2（runner 自己报的，run 38939653694 @ 7c994b1，98.9s）。
-      # 那 2 项跳过是 test_save_root 1 + test_storage 1；test_ui_e2e 的 2 项随套件一起被排除，
-      # 所以别把"跳过 4"（本机全量那条）写在这一行下面。
-      # 本机跑同一条命令会多 2 项（1729）：test_save_root【7】"真实库只读核对"读的是
-      # 仓库里那份 config/config.db（ROOT 相对，与 DY_DATA_ROOT 无关），干净检出上整节跳过。
       # 排除的是 test_protocol_guard.py 与 test_ui_e2e.py 这两套**真起 electron.exe**
       # 的：它们要图形环境，还要一个干净的 DY_DATA_ROOT，在 runner 上跑起来
-      # 不稳，所以口径就写"CI 20 套"，另外 2 套只在本机全量里算。
+      # 不稳，所以口径就写"CI 21 套"，另外 2 套只在本机全量（23 套）里算。
+      # 具体项数只在 docs/测试指南.md 的「概览」表里维护一份，这里不抄：
+      # 抄了就会像 2026-11-21 之前那样，套件一多、数字就跟着烂。
       # 其余 6 个"只调 node 读源码"的契约套件（含出包契约 test_packaging.py）
       # 也在这一档里，不会再漏跑。
       - name: 全量回归（跳过必须真起 Electron 的两套）
