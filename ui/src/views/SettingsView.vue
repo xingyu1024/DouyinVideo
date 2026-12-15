@@ -656,7 +656,7 @@ onUnmounted(() => {
 <template>
   <div class="page" data-page="settings">
     <div class="head">
-      <h1 class="t-h2"><TextShimmer>设置</TextShimmer></h1>
+      <h1 class="t-h1"><TextShimmer>设置</TextShimmer></h1>
       <span class="t-aux t-dim">开关改完立即生效；输入框改动点「保存」才写入配置库</span>
     </div>
 
@@ -703,7 +703,7 @@ onUnmounted(() => {
              早年整页滚动，窗口一矮内容就顶出面板边框（用户实际反馈过）。 -->
         <div class="panel-body">
         <!-- 普通设置分组：机架单元。分组头横贯一条，下面是一行行参数 -->
-        <div v-if="activeGroup" class="rack">
+        <div v-if="activeGroup" class="rack rack-fill">
           <div class="rack-head">
             <AppIcon :name="groupIcon(activeGroup.name)" :size="14" />
             <span class="rack-line" aria-hidden="true" />
@@ -1050,6 +1050,7 @@ onUnmounted(() => {
    真实的机架侧板本来就只在上半截挂东西，空的那段由卡片自己的边框交代。
    overflow-y: auto 留着：窄窗口里条目排不下时它自己滚，别把 .page 顶破。 */
 .rail {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: var(--sp-xs);
@@ -1057,10 +1058,27 @@ onUnmounted(() => {
   flex: none;
   min-height: 0;
   padding: var(--sp-md) var(--sp-sm);
-  background: var(--bg-surface);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--bg-elevated) 42%, var(--bg-surface)) 0%,
+    var(--bg-surface) 72%
+  );
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
+  box-shadow: inset 0 1px 0 var(--edge-top), var(--card-shadow);
   overflow-y: auto;
+}
+.rail::after {
+  content: "";
+  margin-top: auto;
+  height: 132px;
+  flex: none;
+  pointer-events: none;
+  background: radial-gradient(
+    70% 70% at 50% 100%,
+    color-mix(in srgb, var(--brand) 12%, transparent),
+    transparent 72%
+  );
 }
 .rail-item {
   display: flex;
@@ -1084,8 +1102,15 @@ onUnmounted(() => {
   color: var(--text-1);
 }
 .rail-item.active {
-  background: var(--brand-soft);
-  color: var(--brand-text);
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--brand) 28%, transparent) 0%,
+    color-mix(in srgb, var(--brand) 10%, transparent) 100%
+  );
+  color: var(--text-1);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--brand) 40%, transparent),
+    0 6px 16px color-mix(in srgb, var(--brand) 16%, transparent);
 }
 .rail-item:focus-visible {
   outline: 2px solid var(--brand);
@@ -1114,7 +1139,12 @@ onUnmounted(() => {
   padding: var(--sp-lg);
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
-  background: var(--bg-surface);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--bg-elevated) 34%, var(--bg-surface)) 0%,
+    var(--bg-surface) 66%
+  );
+  box-shadow: inset 0 1px 0 var(--edge-top), var(--panel-shadow);
 }
 /*
   面板通高、宽度**铺满**（P10 起；P5~P9 是通高 + 宽度收 940）。
@@ -1147,6 +1177,29 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
 }
+.rack-fill {
+  flex: 1;
+  min-height: 0;
+}
+/* 开关分组保持 auto-fill 多列（宽屏两列、窄窗一列），但让行高随面板伸展，
+   宽屏下不再三行就收尾、把面板下半截留成一整片空底。 */
+.rack-fill .items {
+  flex: 1;
+  align-content: stretch;
+  gap: var(--sp-xs);
+}
+.rack-fill .item {
+  min-height: 0;
+  padding: 6px var(--sp-md);
+}
+@media (min-width: 1200px) {
+  .rack-fill .items {
+    gap: var(--sp-md);
+  }
+  .rack-fill .item {
+    padding: var(--sp-md) var(--sp-lg);
+  }
+}
 .rack-head {
   display: flex;
   align-items: center;
@@ -1161,8 +1214,8 @@ onUnmounted(() => {
 }
 .rack-count {
   color: var(--text-3);
-  font-size: var(--fs-note);
-  line-height: var(--lh-note);
+  font-size: var(--fs-aux);
+  line-height: var(--lh-aux);
 }
 /* 下沿读数条：这个分区眼下的状态。它是机架上的铭牌，不是装饰 —— 每一项都是
    这个分区自己算出来的数（项数 / 改动过的 / 还没保存的）。 */
@@ -1208,11 +1261,13 @@ onUnmounted(() => {
   grid-column: 1 / -1;
 }
 .item {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-md);
   min-width: 0;
+  overflow: hidden;
   /* 每一项是一张卡。P10 从"发丝线参数行"改回来（用户口径）：参数行那版在
      铺满的面板上会散成一整片同色的墙，一行行读下来分不清哪儿换了一项；
      卡片把边界还给每一项，宽度的问题交给列数去消化。
@@ -1220,9 +1275,36 @@ onUnmounted(() => {
   padding: var(--sp-md);
   border: 1px solid var(--line);
   border-radius: var(--r-md);
-  background: var(--bg-elevated);
-  box-shadow: inset 0 1px 0 var(--edge-top);
-  transition: border-color var(--mo-fast) var(--ease);
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--bg-elevated) 92%, var(--brand) 8%) 0%,
+    var(--bg-surface) 115%
+  );
+  background-color: var(--bg-surface);
+  box-shadow: inset 0 1px 0 var(--edge-top), var(--card-shadow);
+  transition:
+    border-color var(--mo-fast) var(--ease),
+    box-shadow var(--mo-fast) var(--ease);
+}
+.item::before {
+  content: "";
+  position: absolute;
+  right: -36px;
+  top: -48px;
+  width: 150px;
+  height: 150px;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--brand) 12%, transparent),
+    transparent 68%
+  );
+  pointer-events: none;
+  opacity: 0.85;
+}
+.item > * {
+  position: relative;
+  z-index: 1;
 }
 .item.wide {
   grid-column: 1 / -1;
@@ -1231,7 +1313,10 @@ onUnmounted(() => {
    卡片本来就靠材质分层，整块变色会把"卡片"读成"按钮"。 */
 .item:hover,
 .item:focus-within {
-  border-color: var(--line-strong);
+  border-color: color-mix(in srgb, var(--brand) 38%, var(--line-strong));
+  box-shadow:
+    inset 0 1px 0 var(--edge-top),
+    0 10px 26px color-mix(in srgb, var(--brand) 10%, transparent);
 }
 .item.column {
   flex-direction: column;
@@ -1250,8 +1335,8 @@ onUnmounted(() => {
   color: var(--text-1);
 }
 .item-hint {
-  font-size: var(--fs-note);
-  line-height: var(--lh-note);
+  font-size: var(--fs-aux);
+  line-height: var(--lh-aux);
   color: var(--text-3);
 }
 .item-control {
@@ -1300,8 +1385,8 @@ onUnmounted(() => {
 /* 分区副标题：一句人话。分组名本身是后端给的标签（"下载内容"），读完不知道它管什么 */
 .panel-sub {
   color: var(--text-3);
-  font-size: var(--fs-note);
-  line-height: var(--lh-note);
+  font-size: var(--fs-aux);
+  line-height: var(--lh-aux);
 }
 .head-ops {
   display: flex;

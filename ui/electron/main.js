@@ -103,7 +103,7 @@ const TOKEN_FILE = process.env.DY_TOKEN_FILE || "";
  * 下面内核启动失败页里的几个灰是例外：那是个独立的静态 HTML 字符串，
  * 不参与主题，也不该继承设计令牌，故不纳入守卫。
  */
-const WINDOW_BG = "#0B0D10";
+const WINDOW_BG = "#090B12";
 
 let kernel = null;          // 子进程句柄
 let browserView = null;     // 内嵌浏览器视图

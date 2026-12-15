@@ -461,7 +461,7 @@ function headOf(row) {
             :data-kind="previewTag(row)"
           />
           <div v-if="!tilePainted(row)" class="tile-fallback">
-            <AppIcon :name="tileFallbackIcon(row)" :size="20" />
+            <AppIcon :name="tileFallbackIcon(row)" :size="22" />
           </div>
           <span class="tile-tag num">
             {{ mediaLabel(row, label) }}
@@ -507,9 +507,18 @@ function headOf(row) {
   height: 100%;
   border: 1px solid var(--line);
   border-radius: var(--r-md);
-  background: var(--bg-surface);
+  background: linear-gradient(180deg, var(--bg-elevated), var(--bg-surface));
   cursor: pointer;
   overflow: hidden;
+  transition:
+    border-color var(--mo-fast) var(--ease),
+    box-shadow var(--mo-normal) var(--ease),
+    transform var(--mo-normal) var(--ease);
+}
+.tile:hover {
+  border-color: color-mix(in srgb, var(--brand) 42%, var(--line-strong));
+  box-shadow: 0 14px 32px var(--well-depth);
+  transform: translateY(-2px);
 }
 .tile:focus-visible {
   outline: 2px solid var(--brand);
@@ -518,8 +527,20 @@ function headOf(row) {
 .tile-stage {
   position: relative;
   aspect-ratio: 16 / 10;
-  background: var(--media-bg);
+  background: var(--bg-well);
   overflow: hidden;
+}
+.tile-stage::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 38%;
+  background: linear-gradient(
+    180deg,
+    transparent,
+    color-mix(in srgb, var(--scrim) 78%, transparent)
+  );
+  pointer-events: none;
 }
 /* 紧凑档的封面用竖幅：抖音的作品大多 9:16，16:10 会把上下裁掉一多半，
    一屏看下来每张都只剩"腰"。3:4 是竖幅与横窗之间的折中，也不至于把
@@ -538,32 +559,40 @@ function headOf(row) {
 }
 .tile-fallback {
   /* 压在 canvas 之上：解码回来之前它盖着，之后由 `tilePainted` 收掉。
-     留在这儿而不是 v-else，是因为画是异步的 —— 中间那一段必须给点东西看。 */
+     留在这儿而不是 v-else，是因为画是异步的 —— 中间那一段必须给点东西看。
+     用材质渐变而不是纯黑：浅色主题下黑块太刺眼，也像"坏了"。 */
   position: absolute;
   inset: 0;
   display: grid;
   place-items: center;
-  color: var(--text-3);
-  background: var(--fill-soft);
+  color: var(--text-2);
+  background:
+    radial-gradient(circle at 50% 42%, var(--fill-soft), transparent 62%),
+    linear-gradient(145deg, var(--bg-elevated), var(--bg-well));
 }
 .tile-tag {
   position: absolute;
-  right: 6px;
-  bottom: 6px;
-  padding: 1px 6px;
+  z-index: 1;
+  right: 7px;
+  bottom: 7px;
+  padding: 2px 8px;
+  border: 1px solid color-mix(in srgb, var(--text-1) 12%, transparent);
   border-radius: var(--r-pill);
-  background: var(--scrim);
+  background: color-mix(in srgb, var(--scrim) 84%, transparent);
   color: var(--text-1);
   font-size: var(--fs-note);
   line-height: var(--lh-note);
+  font-weight: var(--fw-medium);
+  backdrop-filter: blur(6px);
 }
 /* 操作浮在封面上：默认不占视线，指针或键盘落到这一格才出现 */
 .tile-ops {
   position: absolute;
-  top: 6px;
-  right: 6px;
+  z-index: 2;
+  top: 7px;
+  right: 7px;
   display: flex;
-  gap: 2px;
+  gap: 3px;
   opacity: 0;
   transition: opacity var(--mo-fast) var(--ease);
 }
@@ -575,8 +604,8 @@ function headOf(row) {
 .tile-info {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: 6px 8px 8px;
+  gap: 4px;
+  padding: 8px 10px 10px;
   min-width: 0;
 }
 /* 两行的省略号：抖音作品标题常常是一整句话，一行截断会把关键词切掉；

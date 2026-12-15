@@ -41,6 +41,8 @@ export function themeVars(mode = "dark", dens = "compact") {
     "--bg-hover": t.bgHover,
     "--bg-active": t.bgActive,
     "--fill-soft": t.fillSoft,
+    "--panel-shadow": t.panelShadow,
+    "--card-shadow": t.cardShadow,
     "--scrim": t.scrim,
     "--media-bg": t.media,
     "--text-1": t.text1,
@@ -67,6 +69,8 @@ export function themeVars(mode = "dark", dens = "compact") {
     // 光效：只在承担语义时出现（主操作、运行中、走带、背景层的粒子）
     "--glow-brand": t.glowBrand,
     "--glow-alt": t.glowAlt,
+    "--ambient-a": t.ambientA,
+    "--ambient-b": t.ambientB,
     "--particle": t.particle,
     "--beam-from": t.beamFrom,
     "--beam-to": t.beamTo,

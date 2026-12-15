@@ -230,7 +230,7 @@ onMounted(() => {
 
 <template>
   <div
-    class="isolate flex h-full flex-col overflow-hidden bg-base text-t1"
+    class="app-shell isolate flex h-full flex-col overflow-hidden bg-base text-t1"
     :style="{ '--dock-top': dockTop, '--dock-bottom': dockBottom }"
   >
     <!-- 全局背景层：静态网格 + 四周收暗。负 z-index 落在外壳底色之上、
@@ -433,6 +433,38 @@ onMounted(() => {
 </template>
 
 <style scoped>
+/* 外壳氛围：两团静态的冷暖光，让黑底不再是一整块死黑；不做动画。 */
+.app-shell {
+  background-color: var(--bg-base);
+  background-image:
+    radial-gradient(1100px 620px at 84% -12%, var(--ambient-a), transparent 64%),
+    radial-gradient(900px 560px at 4% 112%, var(--ambient-b), transparent 68%);
+}
+header[data-test="titlebar"] {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--bg-elevated) 62%, transparent) 0%,
+    var(--bg-surface) 100%
+  );
+  border-bottom-color: var(--line);
+}
+header[data-test="titlebar"] .brand-mark {
+  width: 30px;
+  height: 30px;
+  background: linear-gradient(135deg, var(--brand-hover), var(--brand-active));
+  color: var(--on-brand);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--on-brand) 30%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--brand) 35%, transparent),
+    0 6px 18px color-mix(in srgb, var(--brand) 35%, transparent);
+}
+header[data-test="titlebar"] .t-glow {
+  background-image: none;
+  -webkit-text-fill-color: var(--text-1);
+  color: var(--text-1);
+  letter-spacing: 0.01em;
+}
+
 /* 品牌标：底色仍走 --brand-soft，外面加一圈同色描边和一层外扩辉光。
    原来它是一块扁平的色块，跟标题栏其余文字一样平，标题栏就少了个视觉落点。 */
 .brand-mark {
@@ -548,7 +580,11 @@ onMounted(() => {
   align-items: center;
   gap: var(--nav-gap);
   padding: var(--sp-md) 0;
-  background: var(--bg-surface);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--bg-surface) 86%, var(--bg-elevated)) 0%,
+    var(--bg-surface) 100%
+  );
   border-right: 1px solid var(--line);
   /* 必须是 visible：标签浮出框贴在主人右侧、伸到轨道外面，
      侧栏一开 overflow 就把它裁成半截字。四项 + 底部两枚，任何窗口高度都放得下。 */
@@ -572,8 +608,15 @@ onMounted(() => {
   color: var(--text-1);
 }
 .nav-item.active {
-  background: var(--brand-soft);
-  color: var(--brand-text);
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--brand) 30%, transparent) 0%,
+    color-mix(in srgb, var(--brand) 12%, transparent) 100%
+  );
+  color: var(--text-1);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--brand) 45%, transparent),
+    0 8px 20px color-mix(in srgb, var(--brand) 20%, transparent);
 }
 /* 选中光条：从 ::before 的一小截竖条换成整条唯一的绝对定位元素。
    只有"会滑"才传递信息 —— 每行各自画一根的话，切换时是两处颜色同时变，

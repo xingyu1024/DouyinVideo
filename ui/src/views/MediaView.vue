@@ -564,7 +564,7 @@ onBeforeUnmount(() => {
   <div class="page" data-page="media" :data-ready="ready ? 'true' : 'false'">
     <div class="head">
       <div class="head-id">
-        <h1 class="t-h2"><TextShimmer>媒体库</TextShimmer></h1>
+        <h1 class="t-h1"><TextShimmer>媒体库</TextShimmer></h1>
         <span class="head-count lbl" data-test="media-total">
           <!-- 取数没回来之前不报数字：store 的初值是 0，先说一句"共 0 个文件"
                再跳到 602，读起来像后端返回了空库（见 ready 的说明）。 -->
@@ -727,7 +727,7 @@ onBeforeUnmount(() => {
 /* 总览那串数字用 display 字：它们是会变的数，不是句子 */
 .head-count {
   font-size: var(--fs-aux);
-  color: var(--text-3);
+  color: var(--text-2);
 }
 .sum-sep {
   margin: 0 4px;
@@ -751,11 +751,15 @@ onBeforeUnmount(() => {
 .grid-card {
   flex: 1 1 auto;
   min-height: 200px;
-  padding: var(--sp-md);
+  padding: var(--sp-lg);
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
-  background: var(--bg-well);
-  box-shadow: inset 0 2px 6px var(--well-depth);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--bg-elevated) 38%, var(--bg-surface)) 0%,
+    var(--bg-surface) 70%
+  );
+  box-shadow: inset 0 1px 0 var(--edge-top), var(--card-shadow);
   overflow-y: auto;
   overflow-x: hidden;
 }
@@ -765,6 +769,16 @@ onBeforeUnmount(() => {
   position: relative;
   isolation: isolate;
   min-height: 100%;
+  border-radius: var(--r-md);
+  background: radial-gradient(
+    circle at 50% 38%,
+    color-mix(in srgb, var(--brand) 6%, transparent),
+    transparent 46%
+  );
+}
+.media-empty .empty-title {
+  font-size: var(--fs-h3);
+  line-height: var(--lh-h3);
 }
 /* 虚拟窗口上下那两根撑杆。`flex: none` 与"不吃指针"都是防御性的：
    它是纯高度，将来卡片改成 flex 容器时不该被压缩，也不该挡住格子的点击。 */

@@ -632,7 +632,7 @@ onBeforeUnmount(() => {
   <div class="page" ref="pageEl" data-page="records">
     <div class="head" ref="headEl">
       <div class="head-id">
-        <h1 class="t-h2"><TextShimmer>下载记录</TextShimmer></h1>
+        <h1 class="t-h1"><TextShimmer>下载记录</TextShimmer></h1>
         <p class="head-sub">每次任务的去向，每个作品的落点。</p>
       </div>
 
@@ -1019,11 +1019,11 @@ onBeforeUnmount(() => {
 .readout {
   display: inline-flex;
   align-items: center;
-  padding: 5px var(--sp-md);
+  padding: 6px var(--sp-md);
   border: 1px solid var(--line);
   border-radius: var(--r-md);
-  background: var(--bg-well);
-  box-shadow: inset 0 2px 6px var(--well-depth);
+  background: linear-gradient(180deg, var(--bg-elevated), var(--bg-surface));
+  box-shadow: inset 0 1px 0 var(--edge-top), var(--card-shadow);
 }
 .rv {
   display: inline-flex;
@@ -1038,7 +1038,7 @@ onBeforeUnmount(() => {
 .rv-num {
   font-size: var(--fs-h3);
   line-height: var(--lh-h3);
-  font-weight: var(--fw-medium);
+  font-weight: var(--fw-semibold);
   color: var(--text-1);
 }
 .rv i {
@@ -1170,8 +1170,12 @@ onBeforeUnmount(() => {
   padding: var(--sp-sm) var(--sp-md);
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
-  background: var(--bg-surface);
-  box-shadow: inset 0 1px 0 var(--edge-top);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--bg-elevated) 38%, var(--bg-surface)) 0%,
+    var(--bg-surface) 70%
+  );
+  box-shadow: inset 0 1px 0 var(--edge-top), var(--card-shadow);
   overflow-y: auto;
   overflow-x: hidden;
 }
@@ -1187,8 +1191,15 @@ onBeforeUnmount(() => {
   background: var(--bg-hover);
 }
 .run-card.active {
-  background: var(--brand-soft);
-  box-shadow: inset 2px 0 0 var(--brand);
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--brand) 22%, transparent) 0%,
+    color-mix(in srgb, var(--brand) 6%, transparent) 70%,
+    transparent 100%
+  );
+  box-shadow:
+    inset 3px 0 0 var(--brand),
+    inset 0 0 0 1px color-mix(in srgb, var(--brand) 22%, transparent);
 }
 .run-line {
   display: flex;
@@ -1234,6 +1245,13 @@ onBeforeUnmount(() => {
   align-self: start;
   min-height: 0;
   padding: var(--pad-panel);
+  border-radius: var(--r-lg);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--bg-elevated) 42%, var(--bg-surface)) 0%,
+    var(--bg-surface) 72%
+  );
+  box-shadow: inset 0 1px 0 var(--edge-top), var(--card-shadow);
   overflow-y: auto;
 }
 .side-head {
@@ -1334,8 +1352,12 @@ onBeforeUnmount(() => {
   padding: var(--sp-sm) var(--sp-md);
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
-  background: var(--bg-surface);
-  box-shadow: inset 0 1px 0 var(--edge-top);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--bg-elevated) 38%, var(--bg-surface)) 0%,
+    var(--bg-surface) 70%
+  );
+  box-shadow: inset 0 1px 0 var(--edge-top), var(--card-shadow);
   overflow: hidden;
 }
 .grid-card {
@@ -1345,8 +1367,12 @@ onBeforeUnmount(() => {
   padding: var(--sp-md);
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
-  background: var(--bg-well);
-  box-shadow: inset 0 2px 6px var(--well-depth);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--bg-elevated) 38%, var(--bg-surface)) 0%,
+    var(--bg-surface) 70%
+  );
+  box-shadow: inset 0 1px 0 var(--edge-top), var(--card-shadow);
   overflow-y: auto;
   overflow-x: hidden;
 }
@@ -1387,7 +1413,14 @@ onBeforeUnmount(() => {
 /* 窄窗：头部、控制带、表尾改成上下堆叠，主从列收成一列 */
 @media (max-width: 1120px) {
   .split {
+    flex: none;
     grid-template-columns: minmax(0, 1fr);
+  }
+  /* 窄窗收成一列后，流水列不能被右侧详情挤成 179px 的小窗；
+     给它一个能看见多行的最小高度，整页滚动到详情。 */
+  .tl-card {
+    flex: none;
+    min-height: 320px;
   }
   .side {
     max-height: none;

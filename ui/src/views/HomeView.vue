@@ -144,6 +144,13 @@ onBeforeUnmount(() => clearTimeout(timer));
     <!-- margin:auto 而不是 justify-content:center —— 前者在内容比容器高时
          不会把上半截顶到滚动区外面去，窗口压到很矮也切不到输入框。 -->
     <section class="launcher" data-test="home-command">
+      <div class="hero" aria-hidden="true">
+        <div class="hero-mark"><AppIcon name="play" :size="20" /></div>
+        <div class="hero-copy">
+          <span class="hero-title">抖音作品下载器</span>
+          <span class="hero-sub">粘贴作品或主播主页链接，一次收好</span>
+        </div>
+      </div>
       <!-- 融合式命令条：GlowingInput 是整条栏的外壳，内层那口内凹井就是「命令槽」。
            输入框铺在井里、红主按钮内嵌在右端——三者同高同圆角，不再像三个控件并排。
            追光（focus-within 才亮）与扫光都保留，只是从「各亮各的」收进同一条栏。 -->
@@ -164,6 +171,7 @@ onBeforeUnmount(() => clearTimeout(timer));
           <ShimmerButton
             class="bar-go"
             border-radius="var(--r-md)"
+            background="linear-gradient(135deg, var(--brand-hover), var(--brand))"
             data-test="home-start"
             :disabled="!canStart"
             :loading="busy"
@@ -252,17 +260,77 @@ onBeforeUnmount(() => clearTimeout(timer));
    融合式命令条把层级反过来讲：发射台本身是「抬起面板」（bg-surface + 顶部内高光），
    命令栏才是「内凹井」——井嵌在面板里，比原来"井里再套一口浅井"读得清。 */
 .launcher {
+  position: relative;
   width: 100%;
-  max-width: 680px;
+  max-width: 700px;
   margin: auto;
-  padding: var(--sp-lg);
+  padding: 28px var(--sp-xl) var(--sp-xl);
   display: flex;
   flex-direction: column;
-  gap: var(--sp-sm);
-  background: var(--bg-surface);
-  border: 1px solid var(--line);
-  border-radius: var(--r-lg);
-  box-shadow: inset 0 1px 0 var(--edge-top);
+  gap: var(--sp-lg);
+  background:
+    linear-gradient(
+      152deg,
+      color-mix(in srgb, var(--bg-elevated) 92%, var(--brand) 8%) 0%,
+      var(--bg-surface) 58%
+    );
+  border: 1px solid color-mix(in srgb, var(--line-strong) 76%, var(--brand) 24%);
+  border-radius: calc(var(--r-lg) + 4px);
+  box-shadow:
+    inset 0 1px 0 var(--edge-top),
+    var(--panel-shadow),
+    0 0 90px color-mix(in srgb, var(--brand) 9%, transparent);
+  overflow: hidden;
+}
+.launcher::before {
+  content: "";
+  position: absolute;
+  inset: 0 34px auto;
+  height: 1px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--brand) 72%, transparent),
+    transparent
+  );
+  pointer-events: none;
+}
+.hero {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-md);
+  min-width: 0;
+}
+.hero-mark {
+  width: 44px;
+  height: 44px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: calc(var(--r-md) + 4px);
+  color: var(--on-brand);
+  background: linear-gradient(135deg, var(--brand-hover), var(--brand-active));
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--on-brand) 30%, transparent),
+    0 10px 28px color-mix(in srgb, var(--brand) 36%, transparent);
+}
+.hero-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.hero-title {
+  font-size: var(--fs-h3);
+  line-height: var(--lh-h3);
+  font-weight: var(--fw-semibold);
+  color: var(--text-1);
+  letter-spacing: 0.01em;
+}
+.hero-sub {
+  font-size: var(--fs-aux);
+  line-height: var(--lh-aux);
+  color: var(--text-2);
 }
 /* 命令栏独占一行、宽度铺满（column flex 默认 stretch），所以这里**不能**给
    flex: 1 1 <basis>——那是纵向主轴，basis 会变成高度把栏拉成 320px 高。
@@ -274,18 +342,24 @@ onBeforeUnmount(() => clearTimeout(timer));
 }
 .cmd-bar :deep(.glowing-inner) {
   background: var(--bg-well);
-  box-shadow: inset 0 2px 6px var(--well-depth);
+  box-shadow:
+    inset 0 2px 8px var(--well-depth),
+    0 1px 0 var(--edge-top);
 }
 .bar {
   display: flex;
   align-items: center;
-  gap: var(--sp-sm);
-  height: 48px;
-  padding: 0 5px 0 var(--sp-md);
+  gap: var(--sp-md);
+  height: 58px;
+  padding: 0 6px 0 var(--sp-lg);
+}
+.bar-input :deep(.n-input__input-el),
+.bar-input :deep(.n-input__placeholder) {
+  font-size: var(--fs-h3);
 }
 .bar-icon {
   flex: none;
-  color: var(--text-3);
+  color: var(--text-2);
 }
 .bar-input {
   flex: 1;
@@ -297,7 +371,13 @@ onBeforeUnmount(() => clearTimeout(timer));
 /* 内嵌主按钮从令牌的 28px 抬到 38px，跟 large 输入框同基线；
    上下各留 5px 缝到井口，就是"嵌进去"而不是"贴在旁边"。 */
 .cmd-bar :deep(.shimmer-btn) {
-  height: 38px;
+  height: 46px;
+  padding: 0 var(--sp-xl);
+}
+.cmd-bar :deep(.shimmer-btn:not(.is-inert)) {
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--on-brand) 30%, transparent),
+    0 8px 22px color-mix(in srgb, var(--brand) 34%, transparent);
 }
 /* 命令栏下方那一行：左侧识别/失败反馈吃满剩余宽度，右侧「只加入清单」贴右。 */
 .under-row {

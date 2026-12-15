@@ -423,7 +423,7 @@ function renderDownloaded(row) {
 
 const columns = [
   { title: "", key: "avatar", width: 46, render: renderAvatar },
-  { title: "编号", key: "id", width: 52, render: renderIndex },
+  { title: "编号", key: "id", width: 64, render: renderIndex },
   { title: "昵称", key: "nickname", minWidth: 170, ellipsis: { tooltip: true } },
   { title: "链接", key: "homepage_url", width: 168, render: renderLink },
   { title: "作品数", key: "total_works", width: 72, align: "right", render: renderWorks },
@@ -558,7 +558,7 @@ const tableScrollX = columns.reduce(
   <div class="page" ref="pageEl" data-page="authors">
     <div class="head" ref="headEl">
       <div class="head-id">
-        <h1 class="t-h2"><TextShimmer>主页清单</TextShimmer></h1>
+        <h1 class="t-h1"><TextShimmer>主页清单</TextShimmer></h1>
         <span class="lbl head-count">共 <NumberTicker :value="listSize" /> 位</span>
       </div>
 
@@ -589,7 +589,7 @@ const tableScrollX = columns.reduce(
 
         <div class="tool-group">
           <n-button
-            size="small" type="primary" ghost :disabled="collectAllDisabled"
+            size="small" type="primary" :disabled="collectAllDisabled"
             data-test="authors-collect-all" @click="collectAll"
           >
             <template #icon><AppIcon name="download" :size="14" /></template>
@@ -718,7 +718,7 @@ const tableScrollX = columns.reduce(
 /* 计数用 display 字：它是会变的数，不是句子 */
 .head-count {
   font-size: var(--fs-aux);
-  color: var(--text-3);
+  color: var(--text-2);
 }
 .head-tools {
   display: flex;
@@ -770,8 +770,12 @@ const tableScrollX = columns.reduce(
   padding: var(--sp-sm) var(--sp-md);
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
-  background: var(--bg-surface);
-  box-shadow: inset 0 1px 0 var(--edge-top);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--bg-elevated) 38%, var(--bg-surface)) 0%,
+    var(--bg-surface) 70%
+  );
+  box-shadow: inset 0 1px 0 var(--edge-top), var(--card-shadow);
   overflow: hidden;
 }
 .table {
@@ -810,17 +814,17 @@ const tableScrollX = columns.reduce(
    22px：与行内那颗 tiny 圆钮同高。再大就把整行顶高一档（紧凑档的行高上限
    由最高的那一格内容决定），昵称与数字行本来只有 20px 的内容高。 */
 .avatar {
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   border-radius: 50%;
-  background: var(--fill-soft);
-  box-shadow: inset 0 0 0 1px var(--line);
+  background: linear-gradient(135deg, var(--brand-soft), var(--fill-soft));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand) 24%, var(--line));
   display: grid;
   place-items: center;
   font-size: var(--fs-aux);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
   line-height: 1;
-  color: var(--text-2);
+  color: var(--text-1);
   flex: none;
   user-select: none;
 }
