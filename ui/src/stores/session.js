@@ -5,7 +5,7 @@
  * 退回默认端口，方便单独调样式（此时没有内嵌浏览器与窗口按钮）。
  */
 
-import { reactive, watch } from "vue";
+import { markRaw, reactive, watch } from "vue";
 import { applyTokens } from "../theme/apply";
 import { initMotion } from "../theme/motion";
 import { conn, get, post } from "./http";
@@ -149,7 +149,9 @@ async function bootstrap() {
   data.settings = result.settings || data.settings;
   data.nameRule = result.name_rule || data.nameRule;
   data.list = result.list || data.list;
-  data.authors = result.authors || data.authors;
+  data.authors = result.authors
+    ? { ...result.authors, rows: markRaw(result.authors.rows || []) }
+    : data.authors;
   data.modes = result.modes || data.modes;
   if (result.task) {
     task.running = Boolean(result.task.running);

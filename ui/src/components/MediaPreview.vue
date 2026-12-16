@@ -24,9 +24,11 @@ const props = defineProps({
   show: { type: Boolean, default: false },
   /** 下载记录行：{ file_path, media_type, title, ... }，空则不显示 */
   row: { type: Object, default: null },
+  /** 同一批可切换的记录（媒体库已加载列表 / 记录页当前页）；缺省或不足两条不显示切换 */
+  rows: { type: Array, default: () => [] },
 });
 
-const emit = defineEmits(["update:show"]);
+const emit = defineEmits(["update:show", "update:row"]);
 
 const failed = ref(false);
 const undecodable = ref(false);
@@ -48,6 +50,38 @@ const canRender = computed(
   () => canPreview(props.row) && !failed.value && !undecodable.value
 );
 
+/* —— 同批切换：媒体墙/记录页点开一格后，← → 直接翻下一件，不用关掉再点 ——
+   只在能预览的行里走（缺文件的、类型不认识的不占停留位）。 */
+const navRows = computed(() => (props.rows || []).filter((item) => canPreview(item)));
+const currentIndex = computed(() => {
+  const list = navRows.value;
+  if (!list.length || !props.row) return -1;
+  const id = props.row.id;
+  const path = props.row.file_path;
+  const byId = list.findIndex((item) => item.id === id
+    && (path === undefined || item.file_path === path));
+  if (byId >= 0) return byId;
+  return list.findIndex((item) => item.file_path === path);
+});
+const canStep = computed(() => navRows.value.length > 1 && currentIndex.value >= 0);
+
+function step(delta) {
+  if (!canStep.value) return;
+  const list = navRows.value;
+  const next = list[(currentIndex.value + delta + list.length) % list.length];
+  if (next && next !== props.row) emit("update:row", next);
+}
+
+function onKeydown(event) {
+  if (!props.show) return;
+  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+  const target = event.target;
+  const tagName = target?.tagName ? String(target.tagName).toLowerCase() : "";
+  if (tagName === "input" || tagName === "textarea" || target?.isContentEditable) return;
+  event.preventDefault();
+  step(event.key === "ArrowLeft" ? -1 : 1);
+}
+
 const hint = computed(() => {
   if (failed.value) return "文件读不出来，可能已被移动或删除";
   if (undecodable.value) {
@@ -61,6 +95,7 @@ const hint = computed(() => {
 watch(
   () => props.row?.id,
   () => {
+    releaseMedia();
     failed.value = false;
     undecodable.value = false;
     clearFrameProbe();
@@ -161,17 +196,22 @@ function releaseMedia() {
 // 弹窗打开时把原生浏览器视图挪走，关掉再摆回来
 watch(
   () => props.show,
-  (open) => {
-    if (open) pushOverlay();
-    else {
+  (open, prev) => {
+    if (open) {
+      pushOverlay();
+      window.addEventListener("keydown", onKeydown);
+    } else if (prev) {
       popOverlay();
       releaseMedia();
+      window.removeEventListener("keydown", onKeydown);
     }
-  }
+  },
+  { immediate: true }
 );
 
 // 弹窗还开着就被卸载时补一次 pop，否则遮罩计数只增不减（见 stores/ui.js）
 onBeforeUnmount(() => {
+  window.removeEventListener("keydown", onKeydown);
   if (props.show) popOverlay();
   releaseMedia();
 });
@@ -184,9 +224,33 @@ onBeforeUnmount(() => {
     data-test="preview-modal" @update:show="close"
   >
     <template #header>
-      <div class="flex items-center gap-2">
+      <div class="flex w-full min-w-0 items-center gap-2">
         <AppIcon name="image" :size="16" />
-        <span class="clip">{{ row?.title || "预览" }}</span>
+        <span class="clip min-w-0 flex-1">{{ row?.title || "预览" }}</span>
+        <n-button
+          v-if="row?.file_path" quaternary circle size="tiny"
+          title="打开所在文件夹" aria-label="打开所在文件夹"
+          data-test="preview-open-dir" @click="openPath(row.file_path)"
+        >
+          <template #icon><AppIcon name="openFolder" :size="14" /></template>
+        </n-button>
+        <template v-if="canStep">
+          <n-button
+            quaternary circle size="tiny" title="上一件（←）"
+            aria-label="上一件" data-test="preview-prev" @click="step(-1)"
+          >
+            <template #icon><AppIcon name="back" :size="14" /></template>
+          </n-button>
+          <span class="num t-aux t-dim" data-test="preview-counter">
+            {{ currentIndex + 1 }} / {{ navRows.length }}
+          </span>
+          <n-button
+            quaternary circle size="tiny" title="下一件（→）"
+            aria-label="下一件" data-test="preview-next" @click="step(1)"
+          >
+            <template #icon><AppIcon name="chevronRight" :size="14" /></template>
+          </n-button>
+        </template>
       </div>
     </template>
     <div class="preview-body mat-well">
@@ -235,7 +299,7 @@ onBeforeUnmount(() => {
      所以井的 max-height 含内距与边框，而媒体的 max-height 含它自己全部 —— 两处
      都写同一个 70vh 时，竖屏封面必然比格子高 18px，`overflow: auto` 就每次都出
      滚动条（用户报的那条就是这个，不是内容真的放不下）。 */
-  --well-h: 70vh;
+  --well-h: 72vh;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -243,6 +307,8 @@ onBeforeUnmount(() => {
   max-height: var(--well-h);
   overflow: auto;
   padding: var(--sp-sm);
+  border-radius: calc(var(--r-md) + 2px);
+  background: var(--media-bg);
 }
 .preview-media {
   max-width: 100%;
@@ -250,6 +316,7 @@ onBeforeUnmount(() => {
   max-height: calc(var(--well-h) - var(--sp-sm) * 2 - 2px);
   border-radius: var(--r-md);
   background: var(--media-bg);
+  box-shadow: 0 12px 40px var(--well-depth);
 }
 .preview-audio {
   width: 100%;

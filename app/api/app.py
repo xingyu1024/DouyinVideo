@@ -9,6 +9,7 @@ import subprocess
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
@@ -514,6 +515,7 @@ class ApiApp:
         不加锁：并发最多是各自重算一遍，赋值本身是原子的。
         """
         self._save_roots_cache = None
+        _resolved_root.cache_clear()
         # 改名 / 改保存位置之后，救回来的旧路径也跟着变陈：解析缓存一起清。
         # 自动跟随抖音昵称那条路在服务层，不经过这里，由 5 秒 TTL 兜底。
         if self._path_resolver is not None:
@@ -553,7 +555,7 @@ class ApiApp:
             roots = self._save_roots()
 
         def allowed(path: Path) -> bool:
-            if not any(_within(path, root) for root in roots):
+            if not _within_any(path, roots):
                 return False
             return not require_preview or previewable(path)
 
@@ -656,8 +658,9 @@ class ApiApp:
         （`RECORD_AUTHOR_LIMIT`），界面拿两者一比就知道有没有被截断，
         有差额就补一句「还有 N 位未列出」。老内核没这个键 → 界面按"没截断"处理。
         """
-        return {"authors": self.db.list_record_authors(),
-                "author_total": self.db.record_author_total(),
+        authors, author_total = self.db.record_author_summary()
+        return {"authors": authors,
+                "author_total": author_total,
                 "types": self.db.record_type_counts()}
 
     def runs_payload(self, limit: int = 50, page: int = 1,
@@ -1158,7 +1161,7 @@ class ApiApp:
             # 程序**的接口（select=False 时用系统默认程序打开文件），没有护栏时，
             # 任何拿到 token 的请求都能 os.startfile("C:\\Windows\\System32\\calc.exe")。
             roots = self._open_roots()
-            if not any(_within(path, root) for root in roots):
+            if not _within_any(path, roots):
                 return {"ok": False, "error": "不允许打开数据根以外的路径"}
             if not select and not previewable(path):
                 # select=False 是把文件交给系统默认程序，等于真的启动外部程序，
@@ -1179,7 +1182,7 @@ class ApiApp:
                     final = hit[1]
             if final is None:
                 return {"ok": False, "error": f"路径不存在：{path}"}
-            if not any(_within(final, root) for root in roots):
+            if not _within_any(final, roots):
                 return {"ok": False, "error": "不允许打开数据根以外的路径"}
             if not select and not previewable(final):
                 return {"ok": False, "error": "只有作品文件（视频/图片/音频）能直接打开"}
@@ -1306,6 +1309,46 @@ class ApiApp:
 
 
 
+def _resolve_fast(path: Path) -> Optional[Path]:
+    """解析真实路径（跟随符号链接），尽量只做一次系统调用。
+
+    为什么不用 `Path.resolve()`：Windows 上它为了把 `\\\\?\\` 前缀还原成普通
+    路径，会对同一个文件调用**两次** `nt._getfinalpathname`（每次约 0.27ms）。
+    媒体库一页 60 行、每行都要过根目录护栏，单这一项就占掉整条请求的大头。
+    直接取一次 final path（返回 `\\\\?\\` 形式，去前缀与 resolve 结果一致），
+    拿不到（非 Windows、文件不存在、权限异常）再退回标准 resolve。
+    解析失败返回 None，调用方按越界处理。
+    """
+    if os.name == "nt":
+        try:
+            import nt
+            raw = nt._getfinalpathname(str(path))
+        except (ImportError, AttributeError, OSError, ValueError):
+            pass
+        else:
+            if raw.startswith("\\\\?\\UNC\\"):
+                raw = "\\\\" + raw[8:]
+            elif raw.startswith("\\\\?\\"):
+                raw = raw[4:]
+            return Path(raw)
+    try:
+        return Path(path).resolve()
+    except OSError:
+        return None
+
+
+@lru_cache(maxsize=256)
+def _resolved_root(text: str) -> Optional[Path]:
+    """根目录的解析结果缓存。
+
+    根目录每次请求都要用；Windows 上解析一次约 0.3~0.5ms，而媒体库一页 60 行
+    每行都要比对根 —— 不缓存的话同一批根会被反复解析上百次。根的集合只在改
+    设置/改主播目录时变化（写入侧会调 `invalidate_save_roots()` 清掉这份缓存），
+    缓存它不会让"刚改完目录"读到旧根。解析失败返回 None，调用方按越界处理。
+    """
+    return _resolve_fast(Path(text))
+
+
 def _within(path: Path, root: Path) -> bool:
     """path 是否落在 root 之内（含 root 自身）。
 
@@ -1314,7 +1357,22 @@ def _within(path: Path, root: Path) -> bool:
     （静态资源、媒体文件、日志内容）共用这一个判断，别再各写一份。
     解析失败（权限/路径过长等）一律按越界处理。
     """
-    try:
-        return Path(path).resolve().is_relative_to(Path(root).resolve())
-    except OSError:
+    resolved = _resolve_fast(Path(path))
+    base = _resolved_root(str(root))
+    return resolved is not None and base is not None and resolved.is_relative_to(base)
+
+
+def _within_any(path: Path, roots: List[Path]) -> bool:
+    """`any(_within(path, root) for root in roots)`，但待判路径只 resolve 一次。
+
+    媒体记录一页 60 行、每行都要过根目录白名单；逐个根调用 `_within` 会把同一
+    条路径反复 resolve（根越多越贵）。根走 `_resolved_root` 缓存，路径只解析一次。
+    """
+    resolved = _resolve_fast(Path(path))
+    if resolved is None:
         return False
+    for root in roots:
+        base = _resolved_root(str(root))
+        if base is not None and resolved.is_relative_to(base):
+            return True
+    return False

@@ -63,6 +63,13 @@ const LINK_ALPHA = 0.5;
 /** 指针那几根线再轻一点。 */
 const GRAB_ALPHA = 0.55;
 const TAU = Math.PI * 2;
+/** 连线按透明度分档批量描边：原来每根线一次 beginPath/stroke（一帧几百次调用），
+ *  分 5 档后一帧最多 5 次 stroke；中点取档位代表值，肉眼分不出差别。 */
+const LINK_LEVELS = 5;
+const GRAB_LEVELS = 4;
+/** 滚动时暂停多久（毫秒）。滚动本身在合成/主线程上已经很忙，背景层让路；
+ *  停手后自动恢复，用户感觉不到它停过。 */
+const SCROLL_PAUSE_MS = 180;
 
 /** 画布设备像素的上限（约 2MP）。4K + HiDPI 的铺满式画布有上千万像素，
  *  每帧 `clearRect` + 重画的代价随面积线性涨，而这一层只有稀而软的点与线。
@@ -90,6 +97,9 @@ let ink = "";
 let dots = [];
 const size = { w: 0, h: 0 };
 const pointer = { x: 0, y: 0, on: false };
+/** 滚动暂停到哪个时间点（performance.now 基准）与恢复定时器。 */
+let pausedUntil = 0;
+let pauseTimer = 0;
 
 /** canvas 只认具体的颜色串，令牌里的 `var(--x)` 要现读成计算值。
  *  兜底写 `transparent` 而不是某个具体色值：令牌真读不到时该画的是"什么都没画"，
@@ -171,6 +181,11 @@ function paint() {
   ctx.strokeStyle = ink;
   ctx.fillStyle = ink;
 
+  /* 同档透明度的线合进一条 Path2D，一次 stroke 画完：
+     原来每根线都要 beginPath + moveTo + lineTo + stroke，几百根线就是几百次
+     画布调用；现在一帧最多 LINK_LEVELS + GRAB_LEVELS 次描边。 */
+  const linkPaths = new Array(LINK_LEVELS).fill(null);
+  const grabPaths = pointer.on ? new Array(GRAB_LEVELS).fill(null) : null;
   for (let i = 0; i < dots.length; i += 1) {
     const a = dots[i];
     for (let j = i + 1; j < dots.length; j += 1) {
@@ -179,11 +194,11 @@ function paint() {
       const dy = a.y - b.y;
       const d2 = dx * dx + dy * dy;
       if (d2 > link2) continue;
-      ctx.globalAlpha = (1 - Math.sqrt(d2) / props.link) * LINK_ALPHA;
-      ctx.beginPath();
-      ctx.moveTo(a.x, a.y);
-      ctx.lineTo(b.x, b.y);
-      ctx.stroke();
+      const t = 1 - Math.sqrt(d2) / props.link;
+      const level = Math.min(LINK_LEVELS - 1, Math.floor(t * LINK_LEVELS));
+      const path = linkPaths[level] || (linkPaths[level] = new Path2D());
+      path.moveTo(a.x, a.y);
+      path.lineTo(b.x, b.y);
     }
     if (pointer.on) {
       // 写成 if 而不是 `continue`：这里的 continue 落在**外层**那个 i 循环上，
@@ -193,21 +208,37 @@ function paint() {
       const dy = a.y - pointer.y;
       const d2 = dx * dx + dy * dy;
       if (d2 <= grab2) {
-        ctx.globalAlpha = (1 - Math.sqrt(d2) / props.grab) * GRAB_ALPHA;
-        ctx.beginPath();
-        ctx.moveTo(a.x, a.y);
-        ctx.lineTo(pointer.x, pointer.y);
-        ctx.stroke();
+        const t = 1 - Math.sqrt(d2) / props.grab;
+        const level = Math.min(GRAB_LEVELS - 1, Math.floor(t * GRAB_LEVELS));
+        const path = grabPaths[level] || (grabPaths[level] = new Path2D());
+        path.moveTo(a.x, a.y);
+        path.lineTo(pointer.x, pointer.y);
       }
     }
   }
 
-  ctx.globalAlpha = 1;
-  for (const d of dots) {
-    ctx.beginPath();
-    ctx.arc(d.x, d.y, d.r, 0, TAU);
-    ctx.fill();
+  for (let level = 0; level < LINK_LEVELS; level += 1) {
+    const path = linkPaths[level];
+    if (!path) continue;
+    ctx.globalAlpha = ((level + 0.5) / LINK_LEVELS) * LINK_ALPHA;
+    ctx.stroke(path);
   }
+  if (grabPaths) {
+    for (let level = 0; level < GRAB_LEVELS; level += 1) {
+      const path = grabPaths[level];
+      if (!path) continue;
+      ctx.globalAlpha = ((level + 0.5) / GRAB_LEVELS) * GRAB_ALPHA;
+      ctx.stroke(path);
+    }
+  }
+
+  ctx.globalAlpha = 1;
+  ctx.beginPath();
+  for (const d of dots) {
+    ctx.moveTo(d.x + d.r, d.y);
+    ctx.arc(d.x, d.y, d.r, 0, TAU);
+  }
+  ctx.fill();
 }
 
 function frame(now) {
@@ -224,6 +255,7 @@ function frame(now) {
 
 function start() {
   if (raf !== null || reducedMotion.value || document.hidden) return;
+  if (performance.now() < pausedUntil) return;
   if (!ctx) ctx = canvasRef.value?.getContext("2d") || null;
   if (!ctx) return;
   last = 0;
@@ -236,6 +268,28 @@ function stop() {
   raf = null;
 }
 
+/** 滚动期间让路：停 rAF，停手 SCROLL_PAUSE_MS 后自动接上。 */
+function pauseFor(ms = SCROLL_PAUSE_MS) {
+  if (reducedMotion.value || document.hidden) return;
+  const until = performance.now() + ms;
+  if (until > pausedUntil) pausedUntil = until;
+  if (raf !== null) stop();
+  if (pauseTimer) clearTimeout(pauseTimer);
+  pauseTimer = setTimeout(() => {
+    pauseTimer = 0;
+    const left = pausedUntil - performance.now();
+    if (left > 0) {
+      pauseFor(left);
+      return;
+    }
+    start();
+  }, Math.max(16, ms));
+}
+
+function onScroll() {
+  pauseFor(SCROLL_PAUSE_MS);
+}
+
 /** 一帧都不跑的那些情形（减动效 / 窗口不可见）下，画面得是"当前状态的静帧"。 */
 function syncStill() {
   stop();
@@ -244,8 +298,12 @@ function syncStill() {
 }
 
 function onVisibility() {
-  if (document.hidden) stop();
-  else start();
+  if (document.hidden) {
+    stop();
+  } else {
+    pausedUntil = 0;
+    start();
+  }
 }
 
 function onPointerMove(event) {
@@ -281,6 +339,8 @@ onMounted(() => {
   window.addEventListener("pointermove", onPointerMove, { passive: true });
   document.addEventListener("pointerout", onPointerOut);
   document.addEventListener("visibilitychange", onVisibility);
+  // capture 才能收到任意滚动容器的 scroll（scroll 不冒泡）；passive 不拖滚动。
+  window.addEventListener("scroll", onScroll, { capture: true, passive: true });
   themeWatch = mo;
   resize();
   if (reducedMotion.value) syncStill();
@@ -289,6 +349,10 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   stop();
+  if (pauseTimer) {
+    clearTimeout(pauseTimer);
+    pauseTimer = 0;
+  }
   ro?.disconnect();
   ro = null;
   themeWatch?.disconnect();
@@ -297,6 +361,7 @@ onBeforeUnmount(() => {
   window.removeEventListener("pointermove", onPointerMove);
   document.removeEventListener("pointerout", onPointerOut);
   document.removeEventListener("visibilitychange", onVisibility);
+  window.removeEventListener("scroll", onScroll, { capture: true });
   dots = [];
 });
 </script>

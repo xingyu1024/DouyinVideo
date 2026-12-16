@@ -21,20 +21,22 @@
  *   · **识别不出就停下提示，绝不兜底猜模式**（曾写 `mode || "single"`，
  *     把"识别失败"变成"必然失败的任务"）。
  */
-import { computed, onBeforeUnmount, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import { NButton, NInput } from "naive-ui";
 import AppIcon from "../components/AppIcon.vue";
 import GlowingInput from "../components/inspira/GlowingInput.vue";
 import QueueHint from "../components/QueueHint.vue";
 import ShimmerButton from "../components/inspira/ShimmerButton.vue";
 import {
-  KIND_ACTION, KIND_MODE, diagnose, openBrowser, recognize, resolveUrl, startTask, task,
+  KIND_ACTION, KIND_MODE, diagnose, openBrowser, recognize, resolveUrl, session, startTask, task,
 } from "../api";
 
 const url = ref("");
+const urlInput = ref(null);
 const info = ref(null);
 const failure = ref(null);
 const busy = ref(false);
+const dragging = ref(false);
 let timer = null;
 
 const canStart = computed(() => url.value.trim().length > 0 && !busy.value);
@@ -45,9 +47,59 @@ const actionText = computed(() => info.value?.action || "开始下载");
 const canRegister = computed(() => !busy.value && info.value?.ok
   && info.value?.kind === "home");
 
+/** 本地引擎状态位：任务跑起来时切成「下载中 · N%」（原型同款，青色 live 点），
+    没跑就只说引擎通没通。进度优先取当前这一步，其次取整批。 */
+const engine = computed(() => {
+  if (task.running) {
+    const src = (task.step.total || 0) > 0 ? task.step : task.progress;
+    const pct = (src.total || 0) > 0
+      ? Math.min(100, Math.round((src.completed / src.total) * 100))
+      : null;
+    return { live: true, text: pct === null ? "下载中" : `下载中 · ${pct}%` };
+  }
+  return {
+    live: false,
+    text: session.connected ? "本地引擎 · 就绪" : "本地引擎 · 未连接",
+  };
+});
+
 async function registerOnly() {
   if (!canRegister.value) return;
   await run("author", info.value.url);
+}
+
+/* —— 拖入链接：把浏览器/聊天窗口里拖过来的链接当成粘贴处理 ——
+   只接文本/URI，不接文件（文件拖进来不启动任何外部程序）。 */
+function hasTextPayload(event) {
+  const types = Array.from(event.dataTransfer?.types || []);
+  return types.includes("text/plain") || types.includes("text/uri-list");
+}
+
+function onDragOver(event) {
+  if (!hasTextPayload(event)) return;
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+  dragging.value = true;
+}
+
+function onDragLeave(event) {
+  // 只有真的离开整个发射台才收掉高亮（在子元素之间移动会反复触发 dragleave）
+  if (!event.currentTarget.contains(event.relatedTarget)) dragging.value = false;
+}
+
+function onDrop(event) {
+  event.preventDefault();
+  dragging.value = false;
+  const raw = event.dataTransfer?.getData("text/uri-list")
+    || event.dataTransfer?.getData("text/plain")
+    || "";
+  const text = raw.split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line && !line.startsWith("#")) || "";
+  if (!text) return;
+  url.value = text;
+  onInput();
+  nextTick(() => urlInput.value?.focus());
 }
 
 /** 输入即识别：先用本地规则给即时反馈，短链再异步让内核展开一次。 */
@@ -136,20 +188,33 @@ function act() {
   }
 }
 
+onMounted(() => {
+  // 进主页就能直接粘贴 / 打字，不用先点一下输入框（发射台是这一页唯一要做的事）
+  nextTick(() => urlInput.value?.focus());
+});
+
 onBeforeUnmount(() => clearTimeout(timer));
 </script>
 
 <template>
-  <div class="home" data-page="home">
+  <div
+    class="home" data-page="home"
+    @dragover="onDragOver" @dragleave="onDragLeave" @drop="onDrop"
+  >
+    <div class="home-stack">
     <!-- margin:auto 而不是 justify-content:center —— 前者在内容比容器高时
          不会把上半截顶到滚动区外面去，窗口压到很矮也切不到输入框。 -->
-    <section class="launcher" data-test="home-command">
-      <div class="hero" aria-hidden="true">
+    <section class="launcher" :class="{ 'is-drop': dragging }" data-test="home-command">
+      <div class="hero">
         <div class="hero-mark"><AppIcon name="play" :size="20" /></div>
         <div class="hero-copy">
           <span class="hero-title">抖音作品下载器</span>
           <span class="hero-sub">粘贴作品或主播主页链接，一次收好</span>
         </div>
+        <span class="engine-chip" :class="{ live: engine.live }" data-test="home-engine-chip">
+          <i class="engine-dot" :class="{ on: session.connected, live: engine.live }" />
+          {{ engine.text }}
+        </span>
       </div>
       <!-- 融合式命令条：GlowingInput 是整条栏的外壳，内层那口内凹井就是「命令槽」。
            输入框铺在井里、红主按钮内嵌在右端——三者同高同圆角，不再像三个控件并排。
@@ -158,11 +223,13 @@ onBeforeUnmount(() => clearTimeout(timer));
         <div class="bar">
           <AppIcon name="link" :size="16" class="bar-icon" />
           <n-input
+            ref="urlInput"
             v-model:value="url"
             :bordered="false"
             size="large"
             clearable
             placeholder="粘贴作品或主播主页链接，也可以直接粘整段分享文案"
+            aria-label="抖音作品或主播主页链接"
             data-test="home-url"
             class="bar-input"
             @input="onInput"
@@ -235,11 +302,20 @@ onBeforeUnmount(() => clearTimeout(timer));
         </n-button>
       </div>
 
+      <!-- 输入提示：支持的链接类型与粘贴快捷键，安静地放在命令条下面 -->
+      <div class="bar-hints">
+        <span class="hint-left"><i class="hint-dot" aria-hidden="true" />支持 作品链接 · 主播主页 · 合集 · 整段分享文案</span>
+        <span class="hint-kbd">Ctrl + V 直接粘贴</span>
+      </div>
+
       <!-- 事前排队预告：与主页清单共用 QueueHint，点「开始下载」之前就能看见。
            单独占一行而不是挤进 .under-row —— 那一行左边要留给「已识别：X」，
            抢掉它用户就看不见自己粘的是什么了。 -->
       <QueueHint v-if="task.running" data-test="home-queue-hint" />
     </section>
+
+    <p class="home-foot">所有作品只保存在本地 · 自动识别链接类型 · 自动去重</p>
+    </div>
   </div>
 </template>
 
@@ -252,73 +328,91 @@ onBeforeUnmount(() => clearTimeout(timer));
   display: flex;
   height: 100%;
   min-height: 0;
-  padding: var(--sp-xl);
+  padding: 28px 30px;
   overflow-y: auto;
 }
-/* 上下都 auto = 垂直水平同时居中；内容比窗口高时它退化成"从顶部开始排"，
-   不会像 justify-content:center 那样把第一行顶到滚动区上面。
-   融合式命令条把层级反过来讲：发射台本身是「抬起面板」（bg-surface + 顶部内高光），
-   命令栏才是「内凹井」——井嵌在面板里，比原来"井里再套一口浅井"读得清。 */
-.launcher {
+.home-stack {
   position: relative;
   width: 100%;
   max-width: 700px;
   margin: auto;
-  padding: 28px var(--sp-xl) var(--sp-xl);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+/* 上下都 auto = 垂直水平同时居中；内容比窗口高时它退化成"从顶部开始排"，
+   不会像 justify-content:center 那样把第一行顶到滚动区上面。
+   融合式命令条把层级反过来讲：发射台本身是「抬起面板」（玻璃面 + 顶部内高光），
+   命令栏才是「内凹井」——井嵌在面板里，比原来"井里再套一口浅井"读得清。 */
+.launcher {
+  position: relative;
+  width: 100%;
+  padding: 24px 26px 22px;
   display: flex;
   flex-direction: column;
   gap: var(--sp-lg);
-  background:
-    linear-gradient(
-      152deg,
-      color-mix(in srgb, var(--bg-elevated) 92%, var(--brand) 8%) 0%,
-      var(--bg-surface) 58%
-    );
-  border: 1px solid color-mix(in srgb, var(--line-strong) 76%, var(--brand) 24%);
-  border-radius: calc(var(--r-lg) + 4px);
+  border: 1px solid color-mix(in srgb, var(--brand) 26%, var(--line-strong));
+  border-radius: calc(var(--r-lg) + 2px);
+  background: var(--glass);
+  background-color: var(--surface-glass);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
   box-shadow:
     inset 0 1px 0 var(--edge-top),
     var(--panel-shadow),
-    0 0 90px color-mix(in srgb, var(--brand) 9%, transparent);
+    0 0 80px color-mix(in srgb, var(--brand) 10%, transparent);
   overflow: hidden;
 }
+/* 一圈很淡的品牌红 → 辅助青描边：只做边，不往卡片里漏色。 */
 .launcher::before {
   content: "";
   position: absolute;
-  inset: 0 34px auto;
-  height: 1px;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
   background: linear-gradient(
-    90deg,
-    transparent,
-    color-mix(in srgb, var(--brand) 72%, transparent),
-    transparent
+    118deg,
+    color-mix(in srgb, var(--brand) 55%, transparent),
+    transparent 36%,
+    transparent 66%,
+    color-mix(in srgb, var(--alt) 32%, transparent)
   );
+  -webkit-mask:
+    linear-gradient(var(--on-brand) 0 0) content-box,
+    linear-gradient(var(--on-brand) 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
   pointer-events: none;
+}
+.launcher > * {
+  position: relative;
+  z-index: 1;
 }
 .hero {
   display: flex;
   align-items: center;
-  gap: var(--sp-md);
+  gap: 14px;
   min-width: 0;
 }
 .hero-mark {
-  width: 44px;
-  height: 44px;
+  width: 48px;
+  height: 48px;
   flex: none;
   display: grid;
   place-items: center;
-  border-radius: calc(var(--r-md) + 4px);
+  border-radius: 14px;
   color: var(--on-brand);
-  background: linear-gradient(135deg, var(--brand-hover), var(--brand-active));
+  background: linear-gradient(140deg, var(--brand-hover), var(--brand-active) 72%);
   box-shadow:
     inset 0 1px 0 color-mix(in srgb, var(--on-brand) 30%, transparent),
-    0 10px 28px color-mix(in srgb, var(--brand) 36%, transparent);
+    0 10px 24px -8px var(--glow-brand);
 }
 .hero-copy {
   display: flex;
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+  flex: 1;
 }
 .hero-title {
   font-size: var(--fs-h3);
@@ -331,6 +425,47 @@ onBeforeUnmount(() => clearTimeout(timer));
   font-size: var(--fs-aux);
   line-height: var(--lh-aux);
   color: var(--text-2);
+}
+.engine-chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--bg-surface) 55%, transparent);
+  color: var(--text-2);
+  font-size: var(--fs-note);
+  line-height: 1;
+  white-space: nowrap;
+}
+.engine-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-3);
+  flex: none;
+}
+.engine-dot.on {
+  background: var(--ok);
+  box-shadow: 0 0 0 3px var(--ok-soft);
+}
+/* 跑起来时：胶囊切品牌浅底，点换成辅助青（与顶栏状态灯同一套语言）。
+   常驻动画预算已满（走带条 + 流水线），这里只换色不呼吸。 */
+.engine-chip.live {
+  border-color: color-mix(in srgb, var(--brand) 32%, transparent);
+  background: var(--brand-soft);
+  color: var(--brand-text);
+}
+.engine-dot.live {
+  background: var(--alt);
+  box-shadow: 0 0 0 3px var(--alt-soft);
+}
+.launcher.is-drop {
+  border-color: var(--brand);
+  box-shadow: 0 0 0 1px var(--brand-soft), 0 0 24px var(--glow-brand);
 }
 /* 命令栏独占一行、宽度铺满（column flex 默认 stretch），所以这里**不能**给
    flex: 1 1 <basis>——那是纵向主轴，basis 会变成高度把栏拉成 320px 高。
@@ -411,5 +546,74 @@ onBeforeUnmount(() => clearTimeout(timer));
 }
 .reg-btn {
   flex: none;
+}
+.bar-hints {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-md);
+  min-width: 0;
+  color: var(--text-3);
+  font-size: var(--fs-note);
+  line-height: var(--lh-note);
+}
+.hint-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hint-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--alt);
+  box-shadow: 0 0 8px var(--glow-alt);
+  flex: none;
+}
+.hint-kbd {
+  flex: none;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--bg-surface) 55%, transparent);
+  color: var(--text-2);
+  font-family: var(--font-display);
+  font-size: var(--fs-note);
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.home-foot {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 14px);
+  margin: 0;
+  text-align: center;
+  color: var(--text-3);
+  font-size: var(--fs-note);
+  line-height: var(--lh-note);
+}
+@media (max-width: 720px) {
+  .home {
+    padding: 20px 16px;
+  }
+  .launcher {
+    padding: 20px 16px 18px;
+  }
+  .engine-chip {
+    display: none;
+  }
+  .bar-hints {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .home-foot {
+    position: static;
+  }
 }
 </style>

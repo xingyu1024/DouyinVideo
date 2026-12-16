@@ -661,6 +661,7 @@ def extra_scenes(page: Any, out_dir: Path) -> List[str]:
         ("nav-group-1", "settings-collect", "采集策略"),
         ("nav-group-2", "settings-concurrent", "并发网络"),
         ("nav-group-3", "settings-path", "路径浏览器"),
+        ("nav-group-4", "settings-log", "日志"),
         ("nav-naming", "settings-naming", "文件名模板"),
         ("nav-appearance", "settings-appearance", "外观"),
     ):

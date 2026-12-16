@@ -76,11 +76,19 @@ watch(holder, (el, prev) => {
   if (el) observer?.observe(el);
 });
 
+/** Esc 收起停靠面板；模态/抽屉开着时（overlayOpen）让它们先处理 Esc。 */
+function onKeydown(event) {
+  if (event.key !== "Escape" || !browser.open || overlayOpen.value) return;
+  event.preventDefault();
+  closeBrowser();
+}
+
 onMounted(() => {
   observer = new ResizeObserver(sync);
   if (holder.value) observer.observe(holder.value);
   window.addEventListener("resize", sync);
   window.addEventListener("scroll", sync, true);
+  window.addEventListener("keydown", onKeydown);
   if (browser.open) nextTick(sync);
   else parkBrowserView();
 });
@@ -89,6 +97,7 @@ onBeforeUnmount(() => {
   observer?.disconnect();
   window.removeEventListener("resize", sync);
   window.removeEventListener("scroll", sync, true);
+  window.removeEventListener("keydown", onKeydown);
   parkBrowserView();
 });
 </script>

@@ -843,8 +843,8 @@ def test_ui_wiring():
           and 'data-test="update-percent"' in UPDATE_DIALOG_VUE
           and 'data-test="update-modal"' in UPDATE_DIALOG_VUE)
     check("弹框挂在 AppShell 上（不属于任何一页，人在哪都点得到）",
-          "<UpdateDialog />" in APP_SHELL_VUE
-          and 'import UpdateDialog from "../components/UpdateDialog.vue";' in APP_SHELL_VUE)
+          "<UpdateDialog" in APP_SHELL_VUE
+          and 'import("../components/UpdateDialog.vue")' in APP_SHELL_VUE)
     check("侧栏那颗灯只在真有新版时出现，点击才开弹框",
           'v-if="hasNews"' in APP_SHELL_VUE
           and 'data-test="update-chip"' in APP_SHELL_VUE

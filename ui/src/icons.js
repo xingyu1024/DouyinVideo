@@ -20,9 +20,7 @@ import {
   CopyOutline,
   CreateOutline,
   DocumentsOutline,
-  DownloadOutline,
   EyeOutline,
-  FlashOutline,
   FolderOpenOutline,
   FolderOutline,
   FunnelOutline,
@@ -61,7 +59,6 @@ export const icons = {
   gallery: GridOutline,
   // 动作
   download: CloudDownloadOutline,
-  downloadFile: DownloadOutline,
   play: PlayOutline,
   search: SearchOutline,
   refresh: RefreshOutline,
@@ -82,7 +79,6 @@ export const icons = {
   // 写 name="time" 的地方会静默回退成 info 图标，见 AppIcon 的兜底）
   time: TimeOutline,
   key: KeyOutline,
-  plug: FlashOutline,
   check: CheckmarkOutline,
   warning: WarningOutline,
   info: InformationCircleOutline,

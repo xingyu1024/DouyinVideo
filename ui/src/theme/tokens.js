@@ -28,7 +28,7 @@
 export const brand = {
   base: "#FE2C55",
   hover: "#FF4A6B",
-  active: "#D81E44",
+  active: "#E4153F",
   /** 辅助青在 v2 里语义收窄：**只表「正在运行」**（走带条、进度脊、live 指示）。
    *  成功回到功能绿，不再由青色兼做点缀。 */
   alt: "#25F4EE",
@@ -49,7 +49,7 @@ const brandText = { dark: brand.hover, light: brand.active };
  * 浅色必须压暗（否则当文字用等于看不见，尤其 warn 的黄）。
  */
 export const semantic = {
-  dark: { success: "#32D74B", warning: "#FFD60A", error: "#FF453A", info: "#3D9AE8" },
+  dark: { success: "#3DDC97", warning: "#FFB547", error: "#FF6B6B", info: "#5AA7FF" },
   light: { success: "#16752C", warning: "#8A6100", error: "#C7362C", info: "#0A66C2" },
 };
 
@@ -88,30 +88,30 @@ export const fixed = {
  */
 export const glow = {
   dark: {
-    glowBrand: "rgba(254, 44, 85, 0.30)",
-    glowAlt: "rgba(37, 244, 238, 0.18)",
-    ambientA: "rgba(254, 44, 85, 0.16)",
-    ambientB: "rgba(61, 154, 232, 0.12)",
+    glowBrand: "rgba(255, 45, 85, 0.34)",
+    glowAlt: "rgba(37, 244, 238, 0.16)",
+    ambientA: "rgba(255, 45, 85, 0.12)",
+    ambientB: "rgba(37, 244, 238, 0.055)",
     // 背景粒子与连线：冷调，跟石墨底同色相，比纯白线更不刺眼。
     // 比原来那条网格线重（0.045 → 0.16）：网格是 1px 的线、铺满整屏，
     // 粒子是零点几像素的点、还稀，同一个透明度下后者根本看不见。
-    particle: "rgba(170, 186, 222, 0.16)",
-    beamFrom: "#FE2C55",
+    particle: "rgba(170, 186, 222, 0.14)",
+    beamFrom: "#FF2D55",
     beamTo: "#25F4EE",
     sheen: "rgba(255, 255, 255, 0.40)",
-    vignette: "rgba(0, 0, 0, 0.50)",
+    vignette: "rgba(0, 0, 0, 0.46)",
   },
   light: {
-    glowBrand: "rgba(254, 44, 85, 0.10)",
+    glowBrand: "rgba(228, 23, 63, 0.12)",
     glowAlt: "rgba(0, 124, 121, 0.07)",
-    ambientA: "rgba(254, 44, 85, 0.09)",
-    ambientB: "rgba(10, 102, 194, 0.08)",
-    particle: "rgba(20, 26, 48, 0.13)",
-    beamFrom: "#D81E44",
+    ambientA: "rgba(228, 23, 63, 0.075)",
+    ambientB: "rgba(11, 152, 161, 0.055)",
+    particle: "rgba(20, 26, 48, 0.11)",
+    beamFrom: "#E4153F",
     beamTo: "#007C79",
     // 白底上的「扫光」必须翻成一道暗影，白光等于没画
     sheen: "rgba(20, 26, 48, 0.10)",
-    vignette: "rgba(20, 26, 48, 0.10)",
+    vignette: "rgba(20, 26, 48, 0.08)",
   },
 };
 
@@ -126,28 +126,40 @@ export const glow = {
  */
 const materials = {
   dark: {
-    bgBase: "#090B12",
-    bgSurface: "#121722",
-    bgElevated: "#1B2231",
-    bgWell: "#070910",
-    edgeTop: "rgba(255, 255, 255, 0.09)",
-    wellDepth: "rgba(0, 0, 0, 0.58)",
-    bgHover: "rgba(140, 165, 220, 0.10)",
-    bgActive: "rgba(140, 165, 220, 0.16)",
+    bgBase: "#080B15",
+    bgSurface: "#111628",
+    bgElevated: "#171D33",
+    bgWell: "#0B0F1D",
+    edgeTop: "rgba(255, 255, 255, 0.07)",
+    wellDepth: "rgba(0, 0, 0, 0.55)",
+    bgHover: "rgba(255, 255, 255, 0.035)",
+    bgActive: "rgba(255, 255, 255, 0.07)",
     // 中性弱填充：头像占位、进度轨道这类"没有交互、只是垫一层"的底
-    fillSoft: "rgba(140, 165, 220, 0.12)",
-    text1: "#F5F7FD",
-    text2: "#A9B4CA",
-    text3: "#7F8CA6",
-    line: "rgba(150, 170, 210, 0.14)",
-    lineStrong: "rgba(150, 170, 210, 0.28)",
-    scrollbar: "rgba(150, 170, 210, 0.24)",
-    scrollbarHover: "rgba(150, 170, 210, 0.40)",
+    fillSoft: "rgba(255, 255, 255, 0.08)",
+    text1: "#F4F6FC",
+    text2: "#B3BBD2",
+    text3: "#7C85A0",
+    line: "rgba(255, 255, 255, 0.072)",
+    lineStrong: "rgba(255, 255, 255, 0.135)",
+    scrollbar: "rgba(255, 255, 255, 0.16)",
+    scrollbarHover: "rgba(255, 255, 255, 0.30)",
     // 输入类控件落进井里：底色比面板暗一档，"可输入"一眼可辨
-    inputBg: "#0B0F18",
+    inputBg: "#0B0F1D",
     onBrand: "#FFFFFF",
-    panelShadow: "0 24px 64px rgba(0, 0, 0, 0.46)",
-    cardShadow: "0 10px 28px rgba(0, 0, 0, 0.30)",
+    panelShadow: "0 22px 60px rgba(0, 0, 0, 0.42)",
+    cardShadow: "0 10px 28px rgba(0, 0, 0, 0.26)",
+    // 玻璃与顶栏/图标轨：半透明底 + 模糊，让背景的星图透一点上来
+    glass: "linear-gradient(180deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.022))",
+    surfaceGlass: "rgba(17, 22, 40, 0.78)",
+    topbar: "rgba(8, 11, 21, 0.72)",
+    rail: "rgba(9, 12, 23, 0.62)",
+    cardOutline: "rgba(255, 255, 255, 0.08)",
+    track: "rgba(255, 255, 255, 0.08)",
+    tintA: "rgba(255, 45, 85, 0.16)",
+    tintB: "rgba(37, 244, 238, 0.08)",
+    tintC: "rgba(124, 92, 255, 0.12)",
+    star: "rgba(255, 255, 255, 0.72)",
+    starLine: "rgba(255, 255, 255, 0.09)",
   },
   /**
    * 浅色不是把深色取反。白底上「抬升」只能靠投影，「内凹」只能靠更冷的灰，
@@ -155,26 +167,37 @@ const materials = {
    *   surface 纯白 / elevated 极冷灰（表头、选中行）/ well 比 surface 暗两档。
    */
   light: {
-    bgBase: "#EEF1F8",
+    bgBase: "#F1F3FA",
     bgSurface: "#FFFFFF",
-    bgElevated: "#F5F8FD",
-    bgWell: "#E9EDF6",
-    edgeTop: "rgba(255, 255, 255, 0.95)",
-    wellDepth: "rgba(20, 26, 48, 0.08)",
-    bgHover: "rgba(20, 30, 60, 0.05)",
-    bgActive: "rgba(20, 30, 60, 0.09)",
-    fillSoft: "rgba(20, 30, 60, 0.06)",
-    text1: "#101422",
-    text2: "#46516B",
-    text3: "#5F6A82",
-    line: "rgba(20, 30, 60, 0.11)",
-    lineStrong: "rgba(20, 30, 60, 0.22)",
-    scrollbar: "rgba(20, 30, 60, 0.24)",
+    bgElevated: "#FAFBFE",
+    bgWell: "#F2F4FA",
+    edgeTop: "rgba(255, 255, 255, 0.92)",
+    wellDepth: "rgba(20, 30, 64, 0.07)",
+    bgHover: "rgba(17, 21, 40, 0.035)",
+    bgActive: "rgba(17, 21, 40, 0.065)",
+    fillSoft: "rgba(17, 21, 40, 0.06)",
+    text1: "#111528",
+    text2: "#4D5674",
+    text3: "#6B7590",
+    line: "#E3E7F1",
+    lineStrong: "#CFD6E6",
+    scrollbar: "rgba(20, 30, 60, 0.22)",
     scrollbarHover: "rgba(20, 30, 60, 0.34)",
     inputBg: "#FFFFFF",
     onBrand: "#FFFFFF",
-    panelShadow: "0 24px 64px rgba(20, 30, 60, 0.12)",
-    cardShadow: "0 10px 28px rgba(20, 30, 60, 0.08)",
+    panelShadow: "0 18px 48px rgba(20, 30, 64, 0.085)",
+    cardShadow: "0 8px 24px rgba(20, 30, 64, 0.055)",
+    glass: "linear-gradient(180deg, rgba(255, 255, 255, 0.92), rgba(255, 255, 255, 0.72))",
+    surfaceGlass: "rgba(255, 255, 255, 0.86)",
+    topbar: "rgba(255, 255, 255, 0.78)",
+    rail: "rgba(255, 255, 255, 0.74)",
+    cardOutline: "#E2E7F1",
+    track: "#E4E8F2",
+    tintA: "rgba(228, 23, 63, 0.08)",
+    tintB: "rgba(11, 152, 161, 0.08)",
+    tintC: "rgba(100, 85, 217, 0.07)",
+    star: "rgba(70, 82, 120, 0.52)",
+    starLine: "rgba(70, 82, 120, 0.11)",
   },
 };
 
@@ -182,11 +205,11 @@ const materials = {
 const brandSoft = {
   dark: {
     brandSoft: "rgba(254, 44, 85, 0.14)",
-    brandAltSoft: "rgba(37, 244, 238, 0.12)",
-    successSoft: "rgba(50, 215, 75, 0.12)",
-    warningSoft: "rgba(255, 214, 10, 0.12)",
-    errorSoft: "rgba(255, 69, 58, 0.12)",
-    infoSoft: "rgba(61, 154, 232, 0.12)",
+    brandAltSoft: "rgba(37, 244, 238, 0.11)",
+    successSoft: "rgba(61, 220, 151, 0.12)",
+    warningSoft: "rgba(255, 181, 71, 0.13)",
+    errorSoft: "rgba(255, 107, 107, 0.13)",
+    infoSoft: "rgba(90, 167, 255, 0.12)",
   },
   light: {
     brandSoft: "rgba(254, 44, 85, 0.10)",
@@ -235,7 +258,7 @@ export const themes = { dark, light };
 export const font = {
   display:
     'Bahnschrift, "DIN Alternate", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif',
-  family: '"Microsoft YaHei", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif',
+  family: '"Microsoft YaHei UI", "Microsoft YaHei", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif',
   mono: '"Cascadia Mono", Consolas, "Courier New", ui-monospace, monospace',
   size: { h1: "30px", h2: "22px", h3: "16px", body: "14px", aux: "13px", note: "12px" },
   line: { h1: "38px", h2: "30px", h3: "24px", body: "20px", aux: "18px", note: "18px" },
@@ -258,7 +281,7 @@ export const density = {
 };
 
 /** 圆角：标签 6 / 控件 10 / 面板 14 / 胶囊 999。面板更圆，工具更现代。 */
-export const radius = { none: "0px", sm: "6px", md: "10px", lg: "14px", pill: "999px" };
+export const radius = { none: "0px", sm: "7px", md: "10px", lg: "16px", pill: "999px" };
 
 /**
  * 阴影：深色用投影做浮层，层级仍主要靠材质四档。

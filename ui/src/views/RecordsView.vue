@@ -5,8 +5,9 @@
  * 数据在 P2 阶段就落库了，但界面一直没有入口：用户看不到"下过什么、每次跑了多久"。
  * 从任务历史可以跳到该次任务的作品明细 —— 排查"这一批到底下了几个"靠它。
  *
- * 分页是**服务端**的：这两张表只会越来越长，一次拉全量迟早会卡。
- * 每页条数与总页数都由服务端算好，界面只负责翻页和删除。
+ * 取数是**服务端分页 + 前端无限滚动**：两张表只会越来越长，一次拉全量迟早会卡；
+ * 界面每次追加一批（store 的 page/page_size 口径），滚到接近底部自动取下一页，
+ * 不再有页码与分页条。筛选/排序一变仍由 store 回到第 1 页重来。
  *
  * 删除一律只删记录，磁盘文件不动 —— 项目既定约定，提示文案必须讲清楚。
  *
@@ -17,12 +18,9 @@
  *   · 作品记录加了封面视图：作品本来就是影像，表格只能告诉它多大，
  *     网格能直接看出它拍的是什么。默认仍是表格（老用户的手感不动）。
  */
-import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { NButton, NDataTable, NSelect, NTabPane, NTabs, NTooltip } from "naive-ui";
+import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { NButton, NSelect, NTabPane, NTabs, NTooltip } from "naive-ui";
 import AppIcon from "../components/AppIcon.vue";
-import MediaGrid from "../components/MediaGrid.vue";
-import MediaPreview from "../components/MediaPreview.vue";
-import Pager from "../components/Pager.vue";
 import GlowBorder from "../components/inspira/GlowBorder.vue";
 import NumberTicker from "../components/inspira/NumberTicker.vue";
 import TextShimmer from "../components/inspira/TextShimmer.vue";
@@ -36,6 +34,8 @@ import {
   deleteRecord,
   deleteRun,
   fmt,
+  loadMoreRecords,
+  loadMoreRuns,
   MEDIA_KINDS,
   notify,
   openPath,
@@ -47,11 +47,18 @@ import {
   taskTypeLabel,
 } from "../api";
 
+// 默认停在「任务历史」：作品表格、封面网格与预览弹窗都按需加载，切到对应视图才拉 chunk。
+const DataTableHost = defineAsyncComponent(() => import("../components/DataTableHost.vue"));
+const MediaGrid = defineAsyncComponent(() => import("../components/MediaGrid.vue"));
+const MediaPreview = defineAsyncComponent(() => import("../components/MediaPreview.vue"));
+
 const tab = ref("runs");
 
 /* —— 作品预览弹窗：与主页「最近下载」共用同一个组件 —— */
 const previewShow = ref(false);
 const previewRow = ref(null);
+const previewMounted = ref(false);
+watch(previewShow, (open) => { if (open) previewMounted.value = true; });
 
 function openPreview(row) {
   previewRow.value = row;
@@ -59,16 +66,9 @@ function openPreview(row) {
 }
 
 async function openDetail(row) {
-  await refreshRecords({ page: 1, run_id: row.id });
+  await refreshRecordsView({ page: 1, run_id: row.id });
   tab.value = "records";
 }
-
-const PAGE_SIZES = [
-  { label: "10 条 / 页", value: 10 },
-  { label: "20 条 / 页", value: 20 },
-  { label: "50 条 / 页", value: 50 },
-  { label: "100 条 / 页", value: 100 },
-];
 
 const TRIGGER_LABELS = { manual: "界面", cli: "命令行" };
 
@@ -118,7 +118,7 @@ function iconButton(icon, tip, onClick, testId, disabled = false) {
           NButton,
           {
             quaternary: true, circle: true, size: "tiny",
-            disabled, onClick, "data-test": testId,
+            disabled, onClick, "data-test": testId, "aria-label": tip,
           },
           { icon: () => h(AppIcon, { name: icon, size: 14 }) }
         ),
@@ -140,7 +140,7 @@ function rowOps(...buttons) {
 }
 
 function clearRunFilter() {
-  refreshRecords({ page: 1, run_id: 0 });
+  refreshRecordsView({ page: 1, run_id: 0 });
 }
 
 const filtered = computed(() => Boolean(data.records.run_id));
@@ -217,7 +217,7 @@ const typeLabel = computed(
 async function onTypeFilter(value) {
   typeKind.value = value || "all";
   const kind = MEDIA_KINDS.find((k) => k.value === typeKind.value) || MEDIA_KINDS[0];
-  await refreshRecords({ page: 1, media_type: kind.types.join(",") });
+  await refreshRecordsView({ page: 1, media_type: kind.types.join(",") });
 }
 
 function clearTypeFilter() {
@@ -233,37 +233,33 @@ const sortValue = computed(
 );
 
 async function onAuthorFilter(value) {
-  await refreshRecords({ page: 1, ...decodeAuthor(value) });
+  await refreshRecordsView({ page: 1, ...decodeAuthor(value) });
 }
 
 async function onSortChange(value) {
-  await refreshRecords({ page: 1, sort: value });
+  await refreshRecordsView({ page: 1, sort: value });
 }
 
 function clearAuthorFilter() {
-  refreshRecords({ page: 1, author_uid: "", author_name: "" });
+  refreshRecordsView({ page: 1, author_uid: "", author_name: "" });
 }
 
-async function onRecordsPage(page) {
-  await refreshRecords({ page });
-}
+const refreshing = ref(false);
 
-async function onRunsPage(page) {
-  await refreshRuns({ page });
-}
-
-async function onPageSize(value) {
-  await Promise.all([
-    refreshRecords({ page: 1, page_size: value }),
-    refreshRuns({ page: 1, page_size: value }),
-  ]);
-}
-
+/** 刷新 = 两张表都回第 1 页重来（无限滚动后 slice.page 是已加载页，不能沿用）。 */
 async function reloadAll() {
-  await Promise.all([
-    refreshRuns({ page: data.runs.page }),
-    refreshRecords({ page: data.records.page }),
-  ]);
+  if (refreshing.value) return;
+  refreshing.value = true;
+  try {
+    resetListScroll();
+    await Promise.all([
+      refreshRuns({ page: 1 }),
+      refreshRecords({ page: 1 }),
+      refreshRecordFilters(),
+    ]);
+  } finally {
+    refreshing.value = false;
+  }
 }
 
 async function onDeleteRecord(row) {
@@ -297,7 +293,6 @@ async function askClearRecords() {
   );
   if (!ok) return;
   await clearRecords();
-  await refreshRuns({ page: data.runs.page });
 }
 
 async function askClearRuns() {
@@ -309,7 +304,7 @@ async function askClearRuns() {
   );
   if (!ok) return;
   await clearRuns();
-  await refreshRecords({ page: data.records.page });
+  await refreshRecordsView({ page: 1 });
 }
 
 /* ================================================================== 任务历史
@@ -393,6 +388,13 @@ const VIEWS = [
 ];
 const view = ref("table");
 
+/** 数据集身份：换筛选/换排序才变。无限滚动追加行不改身份，MediaGrid 的
+ *  失败档案与在飞缩略图因此不会被每一批新行清空。 */
+const recordsDatasetKey = computed(() => [
+  data.records.run_id, data.records.author_uid, data.records.author_name,
+  data.records.media_type, data.records.order, data.records.dir,
+].join("|"));
+
 /**
  * 表体的高度上限 —— 照清单页同一个法子量，不是 `flex-height` 撑满，
  * 也不是 `100vh` 减一串猜出来的常数（理由见 `docs/界面.md` §4 与清单页那段注释：
@@ -405,6 +407,7 @@ const pageEl = ref(null);
 const headEl = ref(null);
 const opsEl = ref(null);
 const cardEl = ref(null);
+const gridCardEl = ref(null);
 const footEl = ref(null);
 const tableMax = ref(320);
 let resizeWatch = null;
@@ -451,16 +454,279 @@ function measureTableMax() {
 
 function watchLayout() {
   if (resizeWatch) resizeWatch.disconnect();
-  resizeWatch = new ResizeObserver(measureTableMax);
-  for (const el of [pageEl, headEl, opsEl, cardEl, footEl]) {
+  resizeWatch = new ResizeObserver(() => {
+    measureTableMax();
+    measureGridWindow();
+  });
+  for (const el of [pageEl, headEl, opsEl, cardEl, gridCardEl, footEl]) {
     if (el.value) resizeWatch.observe(el.value);
   }
-  nextTick(measureTableMax);
+  nextTick(() => {
+    measureTableMax();
+    measureGridWindow();
+  });
+}
+
+/* ---------------------------------------------------------- 封面虚拟窗口
+   无限滚动把 rows 越攒越多，但墙上只挂"可视区 ±2 行"：上下各一根撑杆撑住
+   整面墙的高度，滚动条长度与手感跟全量铺开时一致，DOM 与 MediaGrid 的缩略图
+   对账却只面对一屏 —— 与媒体库（MediaView）同一条做法。三个数全靠量：
+   `gridCols` 读 grid-template-columns，`gridRowStride` 量第一格高 + 行距，
+   `gridViewH` 读卡片可视高；格子高只由列宽决定，所以量一次就稳。 */
+const gridScrollTop = ref(0);
+const gridViewH = ref(0);
+const gridCols = ref(1);
+const gridRowStride = ref(0);
+const gridRowGap = ref(0);
+const GRID_OVERSCAN = 2;
+let lastGridRow = -1;
+
+const gridTotalRows = computed(() =>
+  Math.ceil(data.records.rows.length / Math.max(1, gridCols.value))
+);
+const gridStartRow = computed(() => {
+  if (!gridRowStride.value) return 0;
+  const raw = Math.max(0, Math.floor(gridScrollTop.value / gridRowStride.value) - GRID_OVERSCAN);
+  // 行数变少（清空/筛选收窄）时把起点夹回内容范围，否则窗口会切到空气里
+  return Math.min(raw, Math.max(0, gridTotalRows.value - 1));
+});
+const gridEndRow = computed(() => {
+  if (!gridRowStride.value) return gridTotalRows.value;
+  const span = Math.ceil(gridViewH.value / gridRowStride.value) + GRID_OVERSCAN * 2 + 1;
+  return Math.min(gridTotalRows.value, gridStartRow.value + span);
+});
+/** 交给 MediaGrid 的那一小段：整行切，否则窗口一挪首行会从第二列开始排。 */
+const gridWindowRows = computed(() => {
+  const list = data.records.rows;
+  if (!list.length || !gridRowStride.value) return list;
+  const cols = Math.max(1, gridCols.value);
+  return list.slice(gridStartRow.value * cols, gridEndRow.value * cols);
+});
+const gridTopStrut = computed(() => gridStartRow.value * gridRowStride.value);
+const gridBottomStrut = computed(() =>
+  Math.max(0, (gridTotalRows.value - gridEndRow.value) * gridRowStride.value + gridRowGap.value)
+);
+
+function measureGridWindow() {
+  const card = gridCardEl.value;
+  if (!card || !card.clientHeight) return;
+  gridViewH.value = card.clientHeight;
+  const grid = card.querySelector(".media-grid");
+  if (!grid) return;
+  const template = getComputedStyle(grid).gridTemplateColumns;
+  const n = template.split(" ").filter(Boolean).length;
+  if (n > 0 && n !== gridCols.value) gridCols.value = n;
+  const tile = grid.querySelector("[data-tile]");
+  if (tile) {
+    const gap = parseFloat(getComputedStyle(grid).rowGap) || 0;
+    gridRowGap.value = gap;
+    const stride = tile.getBoundingClientRect().height + gap;
+    if (Math.abs(stride - gridRowStride.value) > 0.5) gridRowStride.value = stride;
+  }
+  if (gridRowStride.value > 0) {
+    const row = Math.floor(card.scrollTop / gridRowStride.value);
+    lastGridRow = row;
+    const snapped = row * gridRowStride.value;
+    if (snapped !== gridScrollTop.value) gridScrollTop.value = snapped;
+  }
+}
+
+function syncGridScroll() {
+  const card = gridCardEl.value;
+  if (!card) return;
+  const stride = gridRowStride.value;
+  if (stride > 0) {
+    const row = Math.floor(card.scrollTop / stride);
+    if (row !== lastGridRow) {
+      lastGridRow = row;
+      gridScrollTop.value = row * stride;
+    }
+  } else if (gridScrollTop.value !== card.scrollTop) {
+    gridScrollTop.value = card.scrollTop;
+  }
+}
+
+function resetGridWindowTop() {
+  gridScrollTop.value = 0;
+  lastGridRow = 0;
+}
+
+/* ---------------------------------------------------------- 无限滚动
+   任务历史在 `.tl-card` 里滚，作品记录在表格体（虚拟列表的 `.v-vl`，非虚拟时
+   退回 `.n-scrollbar-container`）或封面网格的 `.grid-card` 里滚。三者都是本页
+   后代，所以只在 `.page` 上挂一个捕获阶段的 scroll 监听，并在 rAF 里合并处理
+   （滚动事件一帧能来好几次，没必要每次都量一遍 DOM）。
+   判据两条：离底 <=160px 触发下一页；容器还没撑出滚动条时也触发（否则用户没处滚）。 */
+const MORE_MARGIN = 160;
+const RETRY_COOLDOWN_MS = 1200;
+const loadingRuns = ref(false);
+const loadingRecords = ref(false);
+let loadRetryAfter = 0;
+
+function nearBottom(el) {
+  return Boolean(el) && el.scrollHeight - el.scrollTop - el.clientHeight <= MORE_MARGIN;
+}
+
+function runsBox() {
+  return pageEl.value ? pageEl.value.querySelector(".tl-card") : null;
+}
+
+/** 表格体滚动容器：开启虚拟滚动后是 `.v-vl`，没有虚拟滚动时是 Naive 的
+ *  `.n-scrollbar-container`；两种都认，免得依赖某一种内部结构。 */
+function tableBox() {
+  const root = pageEl.value;
+  if (!root) return null;
+  const table = root.querySelector('[data-test="records-table"]');
+  if (!table) return null;
+  return table.querySelector(".v-vl") || table.querySelector(".n-scrollbar-container");
+}
+
+function recordsBox() {
+  if (!pageEl.value) return null;
+  if (view.value === "table") return tableBox();
+  return pageEl.value.querySelector(".grid-card");
+}
+
+/** 换筛选/排序/从任务跳进来：先把记录列表滚回顶部再重取第 1 页。
+ *  否则用户原本停在底部，新结果一回来就"贴底"触发无限滚动，一口气把新条件
+ *  下面的所有页全拉下来。 */
+async function refreshRecordsView(patch = {}) {
+  const box = recordsBox();
+  if (box) box.scrollTop = 0;
+  resetGridWindowTop();
+  return refreshRecords(patch);
+}
+
+async function fillRuns() {
+  if (loadingRuns.value || tab.value !== "runs") return;
+  if (performance.now() < loadRetryAfter) return;
+  if (!nearBottom(runsBox())) return;
+  loadingRuns.value = true;
+  try {
+    while (data.runs.page < data.runs.pages) {
+      const el = runsBox();
+      if (!el || !nearBottom(el)) break;
+      const before = data.runs.page;
+      await loadMoreRuns();
+      await nextTick();
+      if (data.runs.page <= before) {
+        // 失败 / 被更新的刷新顶掉：别在触底处每帧重试
+        loadRetryAfter = performance.now() + RETRY_COOLDOWN_MS;
+        break;
+      }
+    }
+  } finally {
+    loadingRuns.value = false;
+  }
+}
+
+/** 封面网格是异步组件：切到封面视图的头一两帧 `.grid-card` 里还没格子，
+ *  此时量 scrollHeight 会误判成"没撑满"，一进封面就自动多拉一页。等格子真的
+ *  落进 DOM 再量（最多等 30 帧，超时就当没准备好）。 */
+async function waitForGridItems() {
+  for (let i = 0; i < 30; i += 1) {
+    const card = pageEl.value ? pageEl.value.querySelector(".grid-card") : null;
+    if (!card) return false;
+    if (!data.records.rows.length || card.querySelector('[data-test="grid-item"]')) {
+      return true;
+    }
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+  }
+  return false;
+}
+
+async function fillRecords() {
+  if (loadingRecords.value || tab.value !== "records") return;
+  if (performance.now() < loadRetryAfter) return;
+  loadingRecords.value = true;
+  try {
+    if (view.value === "grid") {
+      if (!(await waitForGridItems())) return;
+      if (!gridRowStride.value) measureGridWindow();
+      if (tab.value !== "records" || view.value !== "grid") return;
+    }
+    if (!nearBottom(recordsBox())) return;
+    while (data.records.page < data.records.pages) {
+      const el = recordsBox();
+      if (!el || !nearBottom(el)) break;
+      const before = data.records.page;
+      await loadMoreRecords();
+      await nextTick();
+      if (data.records.page <= before) {
+        loadRetryAfter = performance.now() + RETRY_COOLDOWN_MS;
+        break;
+      }
+    }
+  } finally {
+    loadingRecords.value = false;
+  }
+}
+
+let scrollRaf = 0;
+let scrollTarget = "";
+
+function onPageScroll(event) {
+  const el = event.target;
+  if (!(el instanceof HTMLElement)) return;
+  if (el.classList.contains("grid-card")) scrollTarget = "grid";
+  else if (el.classList.contains("tl-card")) scrollTarget = "runs";
+  else if (el.closest('[data-test="records-table"]')
+           && (el.classList.contains("v-vl") || el.classList.contains("n-scrollbar-container"))) {
+    scrollTarget = "table";
+  } else return;
+  if (scrollRaf) return;
+  scrollRaf = requestAnimationFrame(() => {
+    scrollRaf = 0;
+    const kind = scrollTarget;
+    scrollTarget = "";
+    if (kind === "grid") {
+      syncGridScroll();
+      fillRecords();
+    } else if (kind === "runs") {
+      fillRuns();
+    } else if (kind === "table") {
+      fillRecords();
+    }
+  });
+}
+
+function resetListScroll() {
+  const root = pageEl.value;
+  if (!root) return;
+  const boxes = [root.querySelector(".tl-card"), root.querySelector(".grid-card"), tableBox()];
+  for (const el of boxes) if (el) el.scrollTop = 0;
+  resetGridWindowTop();
+}
+
+function onTableReady() {
+  nextTick(() => {
+    measureTableMax();
+    fillRecords();
+  });
 }
 
 /* 数据这一路也要盯一次：ResizeObserver 管的是"盒子变了"，管不到"内容变了但盒子
-   没变"那一档 —— 翻页时行数一样多、卡片高度一寸没动，可表格体上限该重算了。 */
-watch(() => data.records.rows, () => nextTick(measureTableMax));
+   没变"那一档；追加/筛选重置后顺手补一次"容器还没撑满就继续取"的判据。
+   表格体上限只由卡片盒子决定，行数变多不会改它 —— 不必每批重算（那会在滚动
+   加载的路径上反复量 rect 逼重排）。 */
+watch(
+  () => data.records.rows,
+  async () => {
+    await nextTick();
+    if (!data.records.rows.length) resetGridWindowTop();
+    if (tab.value === "records") fillRecords();
+  }
+);
+watch(
+  () => data.runs.rows,
+  async () => {
+    await nextTick();
+    if (tab.value === "runs") fillRuns();
+  }
+);
+watch(gridCols, () => {
+  if (view.value === "grid") nextTick(measureGridWindow);
+});
 
 /* 卡片是 `v-if` 挂的：进页面时默认停在「任务历史」，这块卡片那一帧还没进 DOM，
    `watchLayout` 那次接线就落空了（`el.value` 是 null，直接跳过）。所以 ref 一有值
@@ -471,7 +737,32 @@ watch(() => data.records.rows, () => nextTick(measureTableMax));
 watch(cardEl, (el) => {
   if (el) nextTick(watchLayout);
 });
-watch(tab, () => nextTick(watchLayout));
+watch(gridCardEl, (el) => {
+  if (!el) return;
+  nextTick(() => {
+    watchLayout();
+    measureGridWindow();
+  });
+});
+watch(tab, async () => {
+  await nextTick();
+  watchLayout();
+  if (tab.value === "runs") fillRuns();
+  else fillRecords();
+});
+watch(view, async () => {
+  await nextTick();
+  if (view.value === "table") {
+    measureTableMax();
+  } else {
+    // 封面是新建的 DOM 节点（scrollTop 从 0 开始），窗口几何重新量一遍
+    resetGridWindowTop();
+    gridRowStride.value = 0;
+    gridCols.value = 1;
+    measureGridWindow();
+  }
+  fillRecords();
+});
 
 /* 封面视图的懒挂载、缺文件三态、点击分流都不在这儿了 ——
    整块搬进 components/MediaGrid.vue，与「媒体库」页共用一份。
@@ -606,20 +897,22 @@ const recordsTabLabel = computed(() =>
 );
 
 /**
- * 本页体积。页头那条读数要回答的是"眼下这一屏搬了多少东西"，不是"库里一共多少"
- * —— 后者得再开一个聚合查询，而记录页每翻一次页就要重取一次，不值当。
- * 十行相加是这个页面已经拿到的数据，不额外发请求。
+ * 已加载作品的总字节数。页头读数要回答的是"眼下已经搬进列表的东西有多大"，
+ * 不是"库里一共多少" —— 后者得再开一个聚合查询，而记录页每加载一批就要重取一次。
+ * 已加载行相加是这个页面已经拿到的数据，不额外发请求。
  */
-const pageBytes = computed(() =>
+const loadedBytes = computed(() =>
   data.records.rows.reduce((sum, row) => sum + (Number(row.file_size) || 0), 0)
 );
 
-onMounted(() => {
-  refreshRuns({ page: 1 });
-  refreshRecords({ page: 1 });
-  // 主播下拉的选项跟翻页无关，进页面取一次就够（删/清空后 store 会自己再取）
+onMounted(async () => {
+  // 主播下拉的选项与已加载多少条无关，进页面取一次就够（删/清空后 store 会自己再取）
   refreshRecordFilters();
   watchLayout();
+  await Promise.all([refreshRuns({ page: 1 }), refreshRecords({ page: 1 })]);
+  await nextTick();
+  measureTableMax();
+  fillRuns();
 });
 
 onBeforeUnmount(() => {
@@ -629,7 +922,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="page" ref="pageEl" data-page="records">
+  <div class="page" ref="pageEl" data-page="records" @scroll.capture.passive="onPageScroll">
     <div class="head" ref="headEl">
       <div class="head-id">
         <h1 class="t-h1"><TextShimmer>下载记录</TextShimmer></h1>
@@ -650,17 +943,15 @@ onBeforeUnmount(() => {
             <i>{{ anyFilter ? "筛出" : "作品" }}</i>
           </span>
           <span class="rv">
-            <b class="rv-num num">{{ fmt.fmtBytes(pageBytes) }}</b>
-            <i>本页</i>
+            <b class="rv-num num">{{ fmt.fmtBytes(loadedBytes) }}</b>
+            <i>已加载</i>
           </span>
         </div>
 
-        <n-select
-          :value="data.records.page_size" size="small" style="width: 116px"
-          :options="PAGE_SIZES" data-test="page-size" @update:value="onPageSize"
-        />
         <n-button
-          quaternary size="small" circle data-test="records-reload" @click="reloadAll"
+          size="small" circle data-test="records-reload"
+          :loading="refreshing" title="刷新" aria-label="刷新记录"
+          @click="reloadAll"
         >
           <template #icon><AppIcon name="refresh" :size="15" /></template>
         </n-button>
@@ -715,20 +1006,28 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
-            <div class="foot">
-              <n-button
-                v-if="data.runs.count" quaternary size="small" @click="askClearRuns"
-                data-test="runs-clear"
-              >
-                <template #icon><AppIcon name="delete" :size="14" /></template>
-                清空任务历史
-              </n-button>
-              <span v-else class="t-aux t-dim">还没有任务记录</span>
-              <Pager
-                v-if="data.runs.pages > 1"
-                :page="data.runs.page" :pages="data.runs.pages" :count="data.runs.count"
-                @change="onRunsPage"
-              />
+            <div class="foot" data-test="runs-foot">
+              <div class="foot-left">
+                <n-button
+                  v-if="data.runs.count" quaternary size="small" @click="askClearRuns"
+                  data-test="runs-clear"
+                >
+                  <template #icon><AppIcon name="delete" :size="14" /></template>
+                  清空任务历史
+                </n-button>
+                <span v-else class="t-aux t-dim">还没有任务记录</span>
+              </div>
+              <div v-if="data.runs.rows.length" class="foot-right">
+                <span class="foot-note num" data-test="runs-foot-note">
+                  已加载 {{ data.runs.rows.length }} / {{ data.runs.count }} 条
+                </span>
+                <span v-if="loadingRuns" class="t-aux t-dim" data-test="runs-more">正在加载更多…</span>
+                <span
+                  v-else-if="data.runs.page < data.runs.pages"
+                  class="t-aux t-dim" data-test="runs-more"
+                >往下滚加载更多</span>
+                <span v-else class="t-aux t-dim" data-test="runs-more">已全部加载</span>
+              </div>
             </div>
           </div>
 
@@ -884,12 +1183,13 @@ onBeforeUnmount(() => {
 
         <div v-if="view === 'table'" class="table-card" ref="cardEl">
           <GlowBorder :duration="16" :width="1" :opacity="0.2" />
-          <n-data-table
+          <DataTableHost
             :columns="recordColumns" :data="data.records.rows" :bordered="false"
             :single-line="false" :row-key="(row) => row.id" size="small"
             :row-props="rowProps"
             :scroll-x="RECORD_TABLE_X" :max-height="tableMax"
-            data-test="records-table"
+            virtual-scroll :min-row-height="40"
+            data-test="records-table" @ready="onTableReady"
           >
             <template #empty>
               <div class="empty-state" :style="{ minHeight: tableMax + 'px' }"
@@ -899,20 +1199,26 @@ onBeforeUnmount(() => {
                 <div class="empty-desc">{{ RECORDS_EMPTY.desc }}</div>
               </div>
             </template>
-          </n-data-table>
+          </DataTableHost>
         </div>
 
-        <div v-else class="grid-card" data-test="records-grid">
+        <div v-else class="grid-card" ref="gridCardEl" data-test="records-grid">
           <!-- 网格本体与「媒体库」页共用一份（components/MediaGrid.vue）：
                懒加载、缺文件三态、角标文案、点击分流都在那儿，这边只负责
-               多挂三个操作钮。 -->
-          <MediaGrid
-            v-if="data.records.rows.length"
-            :rows="data.records.rows"
-            test-id="grid-item"
-            label="作品"
-            @open="openPreview"
-          >
+               多挂三个操作钮。无限滚动时只把可视区 ±2 行交给它（上下撑杆
+               撑住整面墙高度），DOM 与缩略图对账都不随已加载条数线性涨。 -->
+          <template v-if="data.records.rows.length">
+            <div
+              v-if="gridRowStride" class="v-strut"
+              :style="{ height: gridTopStrut + 'px' }" aria-hidden="true"
+            />
+            <MediaGrid
+              :rows="gridWindowRows"
+              :dataset-key="recordsDatasetKey"
+              test-id="grid-item"
+              label="作品"
+              @open="openPreview"
+            >
             <template #ops="{ row }">
               <n-button
                 quaternary circle size="tiny" :disabled="!canPreview(row)"
@@ -933,7 +1239,12 @@ onBeforeUnmount(() => {
                 <template #icon><AppIcon name="delete" :size="14" /></template>
               </n-button>
             </template>
-          </MediaGrid>
+            </MediaGrid>
+            <div
+              v-if="gridRowStride" class="v-strut"
+              :style="{ height: gridBottomStrut + 'px' }" aria-hidden="true"
+            />
+          </template>
           <div v-else class="empty-state" data-test="records-empty">
             <div class="empty-icon"><AppIcon :name="RECORDS_EMPTY.icon" :size="32" /></div>
             <div class="empty-title">{{ RECORDS_EMPTY.title }}</div>
@@ -953,21 +1264,30 @@ onBeforeUnmount(() => {
             <span v-else class="t-aux t-dim">{{ RECORDS_EMPTY.title }}</span>
           </div>
           <div class="foot-right">
-            <span v-if="data.records.rows.length" class="foot-note num">
-              本页 {{ data.records.rows.length }} 条 · {{ fmt.fmtBytes(pageBytes) }}
+            <span v-if="data.records.rows.length" class="foot-note num" data-test="records-foot-note">
+              已加载 {{ data.records.rows.length }} / {{ data.records.count }} 条 ·
+              {{ fmt.fmtBytes(loadedBytes) }}
             </span>
-            <Pager
-              v-if="data.records.pages > 1"
-              :page="data.records.page" :pages="data.records.pages"
-              :count="data.records.count" @change="onRecordsPage"
-            />
+            <span v-if="loadingRecords" class="t-aux t-dim" data-test="records-more">正在加载更多…</span>
+            <span
+              v-else-if="data.records.rows.length && data.records.page < data.records.pages"
+              class="t-aux t-dim" data-test="records-more"
+            >往下滚加载更多</span>
+            <span
+              v-else-if="data.records.rows.length"
+              class="t-aux t-dim" data-test="records-more"
+            >已全部加载</span>
           </div>
         </div>
       </n-tab-pane>
     </n-tabs>
 
     <!-- 作品预览弹窗：图片/视频/音乐直接在弹窗里播放（与主页共用组件） -->
-    <MediaPreview v-model:show="previewShow" :row="previewRow" />
+    <MediaPreview
+      v-if="previewMounted"
+      v-model:show="previewShow" :row="previewRow" :rows="data.records.rows"
+      @update:row="previewRow = $event"
+    />
   </div>
 </template>
 
@@ -983,7 +1303,7 @@ onBeforeUnmount(() => {
   flex: 1;
   height: 100%;
   min-height: 0;
-  padding: var(--sp-lg) var(--sp-xl) var(--sp-xl);
+  padding: 24px 30px 26px;
   overflow: auto;
 }
 .head {
@@ -1147,7 +1467,7 @@ onBeforeUnmount(() => {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 300px;
+  grid-template-columns: minmax(0, 1fr) 320px;
   gap: var(--sp-md);
 }
 .split.is-solo {
@@ -1168,16 +1488,21 @@ onBeforeUnmount(() => {
   flex: 1 1 auto;
   min-height: 160px;
   padding: var(--sp-sm) var(--sp-md);
-  border: 1px solid var(--line);
+  border: 1px solid var(--card-outline);
   border-radius: var(--r-lg);
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--bg-elevated) 38%, var(--bg-surface)) 0%,
-    var(--bg-surface) 70%
-  );
-  box-shadow: inset 0 1px 0 var(--edge-top), var(--card-shadow);
+  background: var(--glass);
+  background-color: var(--surface-glass);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  box-shadow: inset 0 1px 0 var(--edge-top), var(--panel-shadow);
   overflow-y: auto;
   overflow-x: hidden;
+}
+/* 任务流水行数多了之后，屏外的行跳过布局与绘制（DOM 留着、滚动高度按估值撑住），
+   与媒体库/日志区的 content-visibility 同一条口径。 */
+.tl-card :deep(.tl-row) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 50px;
 }
 .run-card {
   display: flex;
@@ -1245,13 +1570,13 @@ onBeforeUnmount(() => {
   align-self: start;
   min-height: 0;
   padding: var(--pad-panel);
+  border: 1px solid var(--card-outline);
   border-radius: var(--r-lg);
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--bg-elevated) 42%, var(--bg-surface)) 0%,
-    var(--bg-surface) 72%
-  );
-  box-shadow: inset 0 1px 0 var(--edge-top), var(--card-shadow);
+  background: var(--glass);
+  background-color: var(--surface-glass);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  box-shadow: inset 0 1px 0 var(--edge-top), var(--panel-shadow);
   overflow-y: auto;
 }
 .side-head {
@@ -1350,36 +1675,37 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   padding: var(--sp-sm) var(--sp-md);
-  border: 1px solid var(--line);
+  border: 1px solid var(--card-outline);
   border-radius: var(--r-lg);
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--bg-elevated) 38%, var(--bg-surface)) 0%,
-    var(--bg-surface) 70%
-  );
-  box-shadow: inset 0 1px 0 var(--edge-top), var(--card-shadow);
+  background: var(--glass);
+  background-color: var(--surface-glass);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  box-shadow: inset 0 1px 0 var(--edge-top), var(--panel-shadow);
   overflow: hidden;
 }
 .grid-card {
   position: relative;
   flex: 1 1 auto;
   min-height: 200px;
-  padding: var(--sp-md);
-  border: 1px solid var(--line);
-  border-radius: var(--r-lg);
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--bg-elevated) 38%, var(--bg-surface)) 0%,
-    var(--bg-surface) 70%
-  );
-  box-shadow: inset 0 1px 0 var(--edge-top), var(--card-shadow);
+  padding: 2px 2px 12px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
   overflow-y: auto;
   overflow-x: hidden;
+  /* 虚拟窗口换行时上下撑杆会改高度，浏览器滚动锚定会跟窗口的行号换算打架。 */
+  overflow-anchor: none;
+}
+.v-strut {
+  flex: none;
+  pointer-events: none;
 }
 /* 封面网格自己的样式（.tile-grid / .tile* / .is-missing / .clip2）跟着组件
    一起搬到了 components/MediaGrid.vue —— 两个页面共用一份，谁都不许再抄。 */
 
-/* 表尾：左边是清空，右边是页码与本页读数 */
+/* 表尾：左边是清空，右边是已加载读数与加载状态（分页条已退场） */
 .foot {
   display: flex;
   flex-wrap: wrap;
@@ -1404,12 +1730,6 @@ onBeforeUnmount(() => {
   font-size: var(--fs-note);
   line-height: var(--lh-note);
 }
-/* 分页的数字换成 display 字体：与表头、读数条同一套字，翻页时字宽不跳 */
-.foot :deep(.n-pagination-item) {
-  font-family: var(--font-display);
-  font-variant-numeric: tabular-nums;
-}
-
 /* 窄窗：头部、控制带、表尾改成上下堆叠，主从列收成一列 */
 @media (max-width: 1120px) {
   .split {
@@ -1428,7 +1748,7 @@ onBeforeUnmount(() => {
 }
 @media (max-width: 720px) {
   .page {
-    padding: var(--sp-md) var(--sp-md) var(--sp-lg);
+    padding: 18px 16px 22px;
   }
   .head,
   .foot,

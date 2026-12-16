@@ -12,9 +12,9 @@
  *    绿=已下满），失败原因仍挂在编号前那颗小红点上，悬停看全文。
  *
  * 两个"脊"各管一件事，别混：左侧那道表**这一位现在怎么样**（异常/停用/完成），
- * 已下载那一格右侧那道 3px 竖脊表**还差多少**（满格与零格都不画 —— 一个已经
- * 由左脊表了，一个本来就没东西可表）。旧版那根 4px 横条用青色表"满"、黄色表
- * "不满"，而青色在这套皮里只许表「正在运行」，静态的完成度不该借它。
+ * 已下载那一格右侧那道横向进度条表**还差多少**（未满青色、满格绿色；一格没下
+ * 就不画）。青色在这套皮里只表「正在运行」与"还差多少"的未完成水位，满格后
+ * 回到功能绿。
  *
  * 行高不写死：naive 的小号表用 `density` 的 gap 当上下内距（紧凑 8+8、舒适 12+12），
  * 密度档一换整张表跟着变，这里不再声明高度。行里最高的一格不是字（行高 20）而是
@@ -33,7 +33,7 @@
  * 忙时这四个入口的「会排队」由页内那条 `QueueHint` 统一预告（与主页、加入弹窗同一份），
  * 行内按钮的 tooltip 只说这颗钮干什么；点完之后则由 `startTask()` 统一发通知。
  */
-import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   NButton,
   NDataTable,
@@ -43,9 +43,6 @@ import {
   NTooltip,
 } from "naive-ui";
 import AppIcon from "../components/AppIcon.vue";
-import AuthorAddDialog from "../components/AuthorAddDialog.vue";
-import AuthorDetailDrawer from "../components/AuthorDetailDrawer.vue";
-import AuthorEditDialog from "../components/AuthorEditDialog.vue";
 import GlowingInput from "../components/inspira/GlowingInput.vue";
 import QueueHint from "../components/QueueHint.vue";
 import GlowBorder from "../components/inspira/GlowBorder.vue";
@@ -65,13 +62,25 @@ import {
   startTask,
   task,
 } from "../api";
-import { avatarChar, isEmojiChar } from "../utils/format";
+import { avatarChar } from "../utils/format";
+
+// 弹窗与详情抽屉都按需加载：打开「加入主播 / 修改 / 详情」时才拉对应 chunk。
+const AuthorAddDialog = defineAsyncComponent(() => import("../components/AuthorAddDialog.vue"));
+const AuthorDetailDrawer = defineAsyncComponent(() => import("../components/AuthorDetailDrawer.vue"));
+const AuthorEditDialog = defineAsyncComponent(() => import("../components/AuthorEditDialog.vue"));
 
 const editing = ref(null);
 const showEdit = ref(false);
 const showAdd = ref(false);
 const showDetail = ref(false);
 const detailId = ref(null);
+/** 首次打开才挂载（之后常驻以保留关闭动画与状态）。 */
+const editMounted = ref(false);
+const addMounted = ref(false);
+const detailMounted = ref(false);
+watch(showEdit, (open) => { if (open) editMounted.value = true; });
+watch(showAdd, (open) => { if (open) addMounted.value = true; });
+watch(showDetail, (open) => { if (open) detailMounted.value = true; });
 const keyword = ref(data.authors.keyword);
 let searchTimer = null;
 
@@ -88,6 +97,12 @@ function setStatus(value) {
 function onSearch() {
   clearTimeout(searchTimer);
   searchTimer = setTimeout(() => refreshAuthors({ q: keyword.value, page: 1 }), 320);
+}
+
+/** 回车立即搜（不用等 320ms 防抖）。 */
+function searchNow() {
+  clearTimeout(searchTimer);
+  refreshAuthors({ q: keyword.value, page: 1 });
 }
 
 function onSort(value) {
@@ -230,14 +245,6 @@ async function checkOne(row) {
   await startTask("refresh", url, `检查 ${row.nickname || `#${row.id}`} 的更新`);
 }
 
-/**
- * 段控件那一档该点一道什么颜色的脊。
- *
- * 只有两档上色：失败=功能红、停用=中性灰。其余留空 —— 五档各涂一种颜色就
- * 变回方案 §4.2 要推翻的那套"五彩筛选标签"，而「选中」这件事已经由红底表了。
- */
-const SEG_SPINE = { failed: "var(--err)", disabled: "var(--line-strong)" };
-
 /** 行左侧的状态脊。优先级：报错 > 停用 > 下满 > 无事（透明）。 */
 function rowSpine(row) {
   if (row.last_error) return "var(--err)";
@@ -279,6 +286,7 @@ function iconAction(name, label, onClick, danger = false, test = "", disabled = 
             onClick,
             "data-test": test,
             "data-action": name,
+            "aria-label": label,
             class: ["row-act", danger ? "row-act-danger" : ""],
           },
           { icon: () => h(AppIcon, { name, size: 14 }) }
@@ -296,16 +304,28 @@ function iconAction(name, label, onClick, danger = false, test = "", disabled = 
  */
 function renderAvatar(row) {
   const ch = avatarChar(row.nickname, "?");
-  const isEmoji = isEmojiChar(ch);
+  const tone = Math.abs(Number(row.id) || row.nickname?.length || 0) % 5;
   return h(
     "div",
     {
-      class: "avatar",
+      class: ["avatar", `tone-${tone}`],
       "data-test": "row-avatar",
-      style: isEmoji ? undefined : { background: "var(--brand-soft)", color: "var(--brand-text)" },
     },
     ch
   );
+}
+
+/**
+ * 昵称格：头像章与昵称同一格（原型口径）。旧版头像单占一列、表头留一个空格子，
+ * 白吃 46px 还把「编号」推到第二列；并进来之后七列对齐，链接与昵称都松了一档。
+ * 溢出省略用原生 title 兜底，不另包 tooltip。
+ */
+function renderName(row) {
+  const name = row.nickname || "—";
+  return h("div", { class: "name-cell" }, [
+    renderAvatar(row),
+    h("span", { class: "name-text clip", title: name }, name),
+  ]);
 }
 
 function renderIndex(row) {
@@ -389,10 +409,10 @@ function renderCollected(row) {
 }
 
 /**
- * 已下载：数字 + 一道 3px 竖脊。
+ * 已下载：数字 + 一道横向进度条（未满青、满格绿）。
  *
- * 脊只在「下了一些、还没下满」时出现：满格由行首那道绿脊表（画两根是重复），
- * 一格没下则没有东西可表。`--pct` 从底部往上填，读起来像水位而不是进度条。
+ * 进度条只在有作品数时出现：满格转绿（与行首绿脊同一口径），一格没下则停在
+ * 轨道空位。`--pct` 是完成比例，数字与条同排不换行。
  */
 function renderDownloaded(row) {
   const done = Number(row.downloaded_count || 0);
@@ -409,27 +429,30 @@ function renderDownloaded(row) {
       done ? String(done) : "—"
     ),
   ];
-  if (!full && done > 0) {
+  if (total > 0) {
     children.push(
-      h("span", {
-        class: "dl-spine",
-        "aria-hidden": "true",
-        style: { "--pct": `${Math.round(pct * 100)}%` },
-      })
+      h(
+        "span",
+        {
+          class: ["dl-bar", full ? "is-full" : ""],
+          "aria-hidden": "true",
+          style: { "--pct": `${Math.round(pct * 100)}%` },
+        },
+        [h("i")]
+      )
     );
   }
   return h("div", { class: "dl", "data-test": "downloaded-cell" }, children);
 }
 
 const columns = [
-  { title: "", key: "avatar", width: 46, render: renderAvatar },
   { title: "编号", key: "id", width: 64, render: renderIndex },
-  { title: "昵称", key: "nickname", minWidth: 170, ellipsis: { tooltip: true } },
+  { title: "昵称", key: "nickname", minWidth: 210, render: renderName },
   { title: "链接", key: "homepage_url", width: 168, render: renderLink },
   { title: "作品数", key: "total_works", width: 72, align: "right", render: renderWorks },
   { title: "采集数", key: "collected", width: 72, align: "right", render: renderCollected },
   {
-    title: "已下载", key: "downloaded_count", width: 92, align: "right",
+    title: "已下载", key: "downloaded_count", width: 112, align: "right",
     render: renderDownloaded,
   },
   {
@@ -601,7 +624,7 @@ const tableScrollX = columns.reduce(
           <n-input
             v-model:value="keyword" :bordered="false" size="small" clearable
             placeholder="搜索昵称或链接"
-            data-test="authors-search" @input="onSearch"
+            data-test="authors-search" @input="onSearch" @keyup.enter="searchNow"
           >
             <template #prefix><AppIcon name="search" :size="14" /></template>
           </n-input>
@@ -613,21 +636,22 @@ const tableScrollX = columns.reduce(
       </div>
     </div>
 
-    <!-- 筛选是一枚段控件，不是五张各自独立的标签：档位之间是互斥的，
-         控件形状就该说"这一组只能选一个"。井底 + 选中那枚抬起来。 -->
-    <div class="seg" data-test="authors-filters">
+    <!-- 筛选是五枚带计数的筛选片（原型同款）：描边 + 选中项品牌描边/浅底/品牌字，
+         一眼看出当前档位；空档不隐藏，只是计数为 0。 -->
+    <div class="chiprow" data-test="authors-filters">
       <button
         v-for="item in AUTHOR_STATUS" :key="item.value"
-        class="seg-item" :class="{
-          active: data.authors.status === item.value,
+        type="button"
+        class="chip" :class="{
+          on: data.authors.status === item.value,
           empty: (data.authors.counts[item.value] ?? 0) === 0,
         }"
-        :style="{ '--spine': SEG_SPINE[item.value] || 'transparent' }"
         :data-filter="item.value"
+        :aria-pressed="data.authors.status === item.value"
         @click="setStatus(item.value)"
       >
         {{ item.label }}
-        <span class="num seg-count">{{ data.authors.counts[item.value] ?? 0 }}</span>
+        <span class="num chip-count">{{ data.authors.counts[item.value] ?? 0 }}</span>
       </button>
     </div>
 
@@ -664,10 +688,12 @@ const tableScrollX = columns.reduce(
     </div>
 
     <div class="foot" ref="footEl">
-      <span class="t-note t-dim">
-        行首那道色边：绿=已下满 · 红=上次采集报错 · 灰=已停用；
-        已下载右边的竖条是还差多少
-      </span>
+      <div class="legend" aria-label="行首色边图例">
+        <span><i class="lg-dot ok" />已完成：采集数 = 作品数</span>
+        <span><i class="lg-dot warn" />未完整：还有作品未采集</span>
+        <span><i class="lg-dot bad" />失败：上次采集报错</span>
+        <span><i class="lg-dot off" />已停用</span>
+      </div>
       <n-pagination
         v-model:page="page"
         :page-count="data.authors.pages"
@@ -677,9 +703,9 @@ const tableScrollX = columns.reduce(
       />
     </div>
 
-    <AuthorEditDialog v-model:show="showEdit" :record="editing" />
-    <AuthorAddDialog v-model:show="showAdd" />
-    <AuthorDetailDrawer v-model:show="showDetail" :author-id="detailId" />
+    <AuthorEditDialog v-if="editMounted" v-model:show="showEdit" :record="editing" />
+    <AuthorAddDialog v-if="addMounted" v-model:show="showAdd" />
+    <AuthorDetailDrawer v-if="detailMounted" v-model:show="showDetail" :author-id="detailId" />
   </div>
 </template>
 
@@ -697,7 +723,7 @@ const tableScrollX = columns.reduce(
   flex: 1;
   height: 100%;
   min-height: 0;
-  padding: var(--sp-lg) var(--sp-xl) var(--sp-xl);
+  padding: 24px 30px 26px;
   /* 常规窗口下内容放得下，不会走到整页滚动；窗口极矮时留这条兜底，
      免得表尾和分页被裁掉 */
   overflow: auto;
@@ -745,14 +771,90 @@ const tableScrollX = columns.reduce(
   width: 132px;
 }
 
-/* —— 筛选段控件 ——
-   `.seg` / `.seg-item` / `.seg-count` 的形状在 styles/index.css 的 utilities 层：
-   记录页的「表格 / 封面」视图切换是同一个控件，两处各抄一份迟早漂成两套皮。
-   这里只留页面自己的外距与那段说明。 */
-.seg {
+/* —— 筛选片（原型口径）——
+   五枚各自带描边的筛选片 + 计数；选中项品牌描边 + 品牌浅底 + 品牌字。
+   与媒体库的段控件不是同一种形状：那边是"切一档视图"，这边是"收窄清单"，
+   所以不做成同一枚控件。 */
+.chiprow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-sm);
   align-self: flex-start;
 }
-
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: calc(var(--ctl-h) - 2px);
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface-glass);
+  color: var(--text-2);
+  font-family: var(--font-family);
+  font-size: var(--fs-aux);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color var(--mo-fast) var(--ease), background var(--mo-fast) var(--ease),
+    color var(--mo-fast) var(--ease), box-shadow var(--mo-fast) var(--ease);
+}
+.chip:hover {
+  border-color: var(--line-strong);
+  color: var(--text-1);
+}
+.chip.on {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+  color: var(--brand-text);
+  font-weight: var(--fw-semibold);
+  box-shadow: 0 4px 14px -6px var(--glow-brand);
+}
+.chip-count {
+  color: var(--text-3);
+  font-size: var(--fs-note);
+  font-variant-numeric: tabular-nums;
+}
+.chip.on .chip-count {
+  color: var(--brand-text);
+}
+.chip.empty .chip-count {
+  opacity: 0.55;
+}
+/* —— 底注图例：四种行首色边各一枚小圆点 + 一句人话 —— */
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-sm) 14px;
+  font-size: var(--fs-note);
+  line-height: var(--lh-note);
+  color: var(--text-3);
+}
+.legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.lg-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+.lg-dot.ok {
+  background: var(--ok);
+}
+.lg-dot.warn {
+  background: var(--warn);
+}
+.lg-dot.bad {
+  background: var(--err);
+}
+.lg-dot.off {
+  background: var(--text-3);
+}
 /*
   表格用卡片包起来，卡片**铺满**（`flex: 1 1 auto`），表格自己在 max-height 内滚 ——
   否则窗口一收窄，横向滚动条和长长的行会一起顶破页面边界（2026-09-25）。
@@ -768,14 +870,13 @@ const tableScrollX = columns.reduce(
   display: flex;
   flex-direction: column;
   padding: var(--sp-sm) var(--sp-md);
-  border: 1px solid var(--line);
+  border: 1px solid var(--card-outline);
   border-radius: var(--r-lg);
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--bg-elevated) 38%, var(--bg-surface)) 0%,
-    var(--bg-surface) 70%
-  );
-  box-shadow: inset 0 1px 0 var(--edge-top), var(--card-shadow);
+  background: var(--glass);
+  background-color: var(--surface-glass);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  box-shadow: inset 0 1px 0 var(--edge-top), var(--panel-shadow);
   overflow: hidden;
 }
 .table {
@@ -811,22 +912,53 @@ const tableScrollX = columns.reduce(
 
 <style>
 /* —— 头像章 ——
-   22px：与行内那颗 tiny 圆钮同高。再大就把整行顶高一档（紧凑档的行高上限
-   由最高的那一格内容决定），昵称与数字行本来只有 20px 的内容高。 */
+   28px 圆角方章（原型同款），五种低饱和渐变按编号轮换；字用白，和品牌按钮同一套对比。 */
 .avatar {
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  background: linear-gradient(135deg, var(--brand-soft), var(--fill-soft));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand) 24%, var(--line));
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  background: linear-gradient(135deg, var(--brand), var(--brand-active));
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--on-brand) 18%, transparent),
+    0 4px 10px -4px var(--glow-brand);
   display: grid;
   place-items: center;
-  font-size: var(--fs-aux);
+  font-size: var(--fs-note);
   font-weight: var(--fw-semibold);
   line-height: 1;
-  color: var(--text-1);
+  color: var(--on-brand);
   flex: none;
   user-select: none;
+}
+.avatar.tone-1 {
+  background: linear-gradient(135deg, color-mix(in srgb, var(--brand) 62%, var(--info)), var(--brand-active));
+}
+.avatar.tone-2 {
+  background: linear-gradient(135deg, color-mix(in srgb, var(--brand) 58%, var(--alt)), color-mix(in srgb, var(--brand) 80%, var(--bg-well)));
+}
+.avatar.tone-3 {
+  background: linear-gradient(135deg, color-mix(in srgb, var(--brand) 62%, var(--warn)), var(--brand-active));
+}
+.avatar.tone-4 {
+  background: linear-gradient(135deg, color-mix(in srgb, var(--brand) 58%, var(--ok)), color-mix(in srgb, var(--brand) 82%, var(--bg-well)));
+}
+
+/* —— 昵称格：头像章 + 昵称同一格 ——
+   h() 渲染出来的节点拿不到 scoped 的 data-v 属性，所以这条必须放在下面这个
+   非 scoped 的 <style> 块里（与 .avatar / .dl 同一档），放进 scoped 块会静默失效。 */
+.name-cell {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  font-weight: var(--fw-semibold);
+  color: var(--text-1);
+}
+.name-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* —— 状态脊：行左侧 2px，颜色由 rowProps 写在 tr 上的 --spine 继承下来 ——
@@ -836,23 +968,36 @@ const tableScrollX = columns.reduce(
   box-shadow: inset 2px 0 0 var(--spine, transparent);
 }
 
-/* —— 已下载：数字 + 3px 竖脊（水位，从底部往上填） —— */
+/* —— 已下载：数字 + 横向进度条（未满青、满格绿） —— */
 .dl {
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
 }
-.dl-spine {
-  width: 3px;
-  height: 18px;
-  border-radius: 2px;
+.dl .num {
   flex: none;
-  background: linear-gradient(
-    to top,
-    var(--warn) var(--pct, 0%),
-    var(--fill-soft) var(--pct, 0%)
-  );
+  white-space: nowrap;
+}
+.dl-bar {
+  width: 46px;
+  height: 4px;
+  border-radius: var(--r-pill);
+  background: var(--track);
+  overflow: hidden;
+  flex: none;
+}
+.dl-bar i {
+  display: block;
+  width: var(--pct, 0%);
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--alt), color-mix(in srgb, var(--alt) 55%, var(--brand)));
+  box-shadow: 0 0 8px var(--glow-alt);
+}
+.dl-bar.is-full i {
+  background: var(--ok);
+  box-shadow: none;
 }
 
 /* —— 操作图标：加大 hover 可点击区，hover 出背景 —— */

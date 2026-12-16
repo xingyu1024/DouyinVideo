@@ -350,8 +350,19 @@ CREATE INDEX IF NOT EXISTS idx_run_time ON task_run (started_at DESC);
 """
 
 # download_list.author_id 在老库里是 ALTER 补出来的，依赖它的索引必须排在补列之后。
+# download_record 的复合索引同样排在这里：published_at 也是 EXTRA_COLUMNS 补的列，
+# 新库与老库都走这一条（init_schema 会先补列再执行本段），不必在 SCHEMA_SQL 再抄一遍。
+# 覆盖界面默认的「发布时间/下载时间 × 新到旧/旧到新 + 任务/主播/类型筛选」组合，
+# 避免每次翻页都全表扫描 + 临时 B 树排序（记录页/媒体库每翻一页都走这条）。
 POST_MIGRATE_SQL = """
 CREATE INDEX IF NOT EXISTS idx_download_list_author ON download_list (author_id);
+CREATE INDEX IF NOT EXISTS idx_dr_published ON download_record (published_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_dr_downloaded ON download_record (downloaded_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_dr_media_published ON download_record (media_type, published_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_dr_run_published ON download_record (task_run_id, published_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_dr_author_published ON download_record (author_sec_uid, published_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_dr_author_name ON download_record (author_name, published_at DESC, id DESC) WHERE author_sec_uid = '';
+CREATE INDEX IF NOT EXISTS idx_dr_author_pair ON download_record (author_sec_uid, author_name) WHERE author_name <> '';
 """
 
 

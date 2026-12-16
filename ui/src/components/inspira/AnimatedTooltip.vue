@@ -11,24 +11,20 @@
  *   2. **居中不吃 transform**。原件用 `left-1/2 -translate-x-1/2` 居中，又把
  *      `translateX / rotate` 交给 Motion 写进同一个 transform —— 两边只能活
  *      一个。这里居中走 `left:0; right:0; width:max-content; margin-inline:auto`，
- *      把 transform 整条留给偏转与倾斜。横带也因此不必做成滚动容器（滚起来
- *      会把绝对定位的卡裁掉），窄窗时它自己换行。
+ *      偏转走自定义属性 + `transform`，入场/离场走独立的 `translate` / `scale`
+ *      属性，两套互不覆盖。
  *   3. **颜色走令牌，并且去掉那两条彩边**。原件卡底是 emerald 与 sky 两道
  *      渐变 hairline（`via-emerald-500` / `via-sky-500`），方案 §3.2 定了
  *      主色全局唯一、功能色只表语义 —— 装饰用的第三种色相不能进来。改成一道
  *      `--line-strong` 实线；`bg-black` / `text-white` 换成 `--bg-elevated` /
  *      `--text-1`，浅色主题下才不是一块黑斑。
- *   4. **偏转收住，淡出去掉**。原件按指针位置转到 50°，那是给圆头像的夸张
- *      手感，一张写着文件名的卡转到 50° 就读不了了，这里最多 6°。原件还写了
- *      `:exit` 却没有 `AnimatePresence` 包着，那条是死代码；浮卡跟着指针走，
- *      淡出只会拖半拍，这里让它随 hover 直接消失。减动效时卡照样出现（它是
- *      这一格唯一写得出完整标题的地方），只是不弹。
+ *   4. **不引 motion-v**。原件的弹簧入场改成本地 CSS 过渡（Vue 内置 `<Transition>`），
+ *      把 motion-v / motion-dom（打包里 100KB+ 的投影引擎）从整条媒体库首屏里请出去；
+ *      减动效由全局 `html[data-motion="reduced"]` 规则压平，与其它组件同一口径。
  *
  * 用法：宿主给 `position: relative`（本组件已带），卡浮在宿主上方 8px。
  */
-import { Motion } from "motion-v";
-import { computed, ref } from "vue";
-import { reducedMotion } from "../../theme/motion";
+import { computed, onBeforeUnmount, ref } from "vue";
 
 defineProps({
   /** 主行：一般是作品标题。 */
@@ -41,36 +37,47 @@ const hostRef = ref(null);
 const shown = ref(false);
 /** 指针相对宿主中心的偏移（px），用来做那一点偏转。 */
 const offset = ref(0);
+/** 悬停期间盒子只量一次；pointermove 按帧合并写 offset，避免每个鼠标事件都
+ *  读一次布局（getBoundingClientRect）并触发一次组件重渲染。 */
+let hostBox = null;
+let pendingX = 0;
+let raf = 0;
 
-/* 减动效的两路来源（系统 prefers-reduced-motion + 设置里的「减动效」）合成在
-   theme/motion.js 的一枚 ref 上。必须是响应式而不是 setup 里读一次：读一次的话，
-   用户当场在设置页切到「减动效」时，已经挂着的浮卡还会继续弹。 */
+function flush() {
+  raf = 0;
+  if (!hostBox) return;
+  offset.value = pendingX - (hostBox.left + hostBox.width / 2);
+}
 
 function place(event) {
-  const host = hostRef.value;
-  if (!host) return;
-  const box = host.getBoundingClientRect();
-  offset.value = event.clientX - (box.left + box.width / 2);
+  pendingX = event.clientX;
+  if (!raf) raf = requestAnimationFrame(flush);
 }
 
 function enter(event) {
-  place(event);
+  hostBox = hostRef.value ? hostRef.value.getBoundingClientRect() : null;
+  pendingX = event.clientX;
+  offset.value = event.clientX - (hostBox ? hostBox.left + hostBox.width / 2 : 0);
   shown.value = true;
 }
 
-const motionProps = computed(() =>
-  reducedMotion.value.value
-    ? { initial: { opacity: 1 }, animate: { opacity: 1 }, transition: { duration: 0 } }
-    : {
-        initial: { opacity: 0, y: 12, scale: 0.94 },
-        animate: { opacity: 1, y: 0, scale: 1 },
-        transition: { type: "spring", stiffness: 320, damping: 24 },
-      }
-);
+function leave() {
+  shown.value = false;
+  hostBox = null;
+  if (raf) {
+    cancelAnimationFrame(raf);
+    raf = 0;
+  }
+}
+
+onBeforeUnmount(() => {
+  if (raf) cancelAnimationFrame(raf);
+  raf = 0;
+});
 
 const lean = computed(() => ({
-  translateX: `${(offset.value / 100) * 18}px`,
-  rotate: `${(offset.value / 100) * 6}deg`,
+  "--tip-x": `${(offset.value / 100) * 18}px`,
+  "--tip-r": `${(offset.value / 100) * 6}deg`,
 }));
 </script>
 
@@ -80,19 +87,20 @@ const lean = computed(() => ({
     class="tooltip-host"
     @mouseenter="enter"
     @mousemove="place"
-    @mouseleave="shown = false"
+    @mouseleave="leave"
   >
     <slot />
-    <Motion
-      v-if="shown && (label || caption)"
-      class="tooltip-card"
-      :style="lean"
-      v-bind="motionProps"
-      aria-hidden="true"
-    >
-      <span class="tooltip-label clip">{{ label }}</span>
-      <span v-if="caption" class="tooltip-caption clip">{{ caption }}</span>
-    </Motion>
+    <Transition name="tip-pop">
+      <div
+        v-if="shown && (label || caption)"
+        class="tooltip-card"
+        :style="lean"
+        aria-hidden="true"
+      >
+        <span class="tooltip-label clip">{{ label }}</span>
+        <span v-if="caption" class="tooltip-caption clip">{{ caption }}</span>
+      </div>
+    </Transition>
   </div>
 </template>
 
@@ -114,6 +122,7 @@ const lean = computed(() => ({
   max-width: 260px;
   margin-inline: auto;
   transform-origin: 50% 100%;
+  transform: translateX(var(--tip-x, 0px)) rotate(var(--tip-r, 0deg));
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -125,6 +134,26 @@ const lean = computed(() => ({
   box-shadow: var(--sh-heavy), inset 0 1px 0 var(--edge-top);
   pointer-events: none;
   white-space: nowrap;
+}
+/* 入场/离场走独立 translate/scale 属性，与上面的偏转 transform 叠加不冲突 */
+.tip-pop-enter-active,
+.tip-pop-leave-active {
+  transition:
+    opacity var(--mo-fast) var(--ease),
+    translate var(--mo-normal) cubic-bezier(0.2, 1.15, 0.3, 1),
+    scale var(--mo-normal) cubic-bezier(0.2, 1.15, 0.3, 1);
+}
+.tip-pop-enter-from,
+.tip-pop-leave-to {
+  opacity: 0;
+  translate: 0 12px;
+  scale: 0.94;
+}
+.tip-pop-enter-to,
+.tip-pop-leave-from {
+  opacity: 1;
+  translate: 0 0;
+  scale: 1;
 }
 .tooltip-label {
   font-size: var(--fs-aux);

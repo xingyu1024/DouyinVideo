@@ -31,6 +31,7 @@ import ParticlesBackground from "./inspira/ParticlesBackground.vue";
 
 <template>
   <div class="app-bg" aria-hidden="true">
+    <div class="app-bg-tint" />
     <ParticlesBackground />
     <div class="app-bg-vignette" />
   </div>
@@ -43,6 +44,16 @@ import ParticlesBackground from "./inspira/ParticlesBackground.vue";
   z-index: -1;
   pointer-events: none;
   overflow: hidden;
+}
+
+/* 三团极淡的冷暖色雾：只给画面一点纵深，不抢内容。 */
+.app-bg-tint {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(56% 46% at 88% 10%, var(--tint-a), transparent 70%),
+    radial-gradient(46% 42% at 8% 88%, var(--tint-b), transparent 72%),
+    radial-gradient(40% 36% at 56% 102%, var(--tint-c), transparent 74%);
 }
 
 /* 四周收暗：中间完全透明、边缘吃满 --vignette。

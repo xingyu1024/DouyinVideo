@@ -229,9 +229,9 @@ export function buildOverrides(mode = "dark", dens = "compact") {
     Tabs: {
       tabFontSizeMedium: font.size.body,
       tabTextColorLine: t.text2,
-      tabTextColorActiveLine: t.brandText,
+      tabTextColorActiveLine: t.text1,
       tabTextColorHoverLine: t.text1,
-      barColor: t.brandBase,
+      barColor: t.brandAlt,
     },
 
     Progress: {
@@ -240,9 +240,19 @@ export function buildOverrides(mode = "dark", dens = "compact") {
       textColorLineInner: t.text1,
     },
 
+    /* 中号开关放大到原型口径的 42×24（Naive 默认 40×22）：设置页每一行右侧
+       只有这一枚控件，小号 32×18 在整行宽度里显得像粒芝麻。 */
     Switch: {
-      railColorActive: t.brandBase,
-      railColor: t.fillSoft,
+      railColorActive: t.brandAlt,
+      railColor: t.track,
+      buttonColor: t.onBrand,
+      railWidthMedium: "42px",
+      railHeightMedium: "24px",
+      buttonWidthMedium: "18px",
+      buttonHeightMedium: "18px",
+      buttonWidthPressedMedium: "22px",
+      railBorderRadiusMedium: "999px",
+      buttonBorderRadiusMedium: "999px",
     },
 
     Select: {

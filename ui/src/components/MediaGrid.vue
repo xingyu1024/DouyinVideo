@@ -78,6 +78,10 @@ const props = defineProps({
   /** 行 → key。默认用记录 id；媒体库的**循环**里同一件作品会出现第二次，
    *  那时 id 会撞，得由宿主给一个带轮次的 key（`(row) => row.key`）。 */
   rowKey: { type: Function, default: null },
+  /** 数据集身份：值一变就清空失败档案 / 取消在飞任务（换筛选、翻页、换排序）。
+   *  媒体库的虚拟窗口每次跨行都会换掉 `rows[0]`，不能再拿"首行 id 变没变"
+   *  当数据集判据 —— 那会把每次滚动跨行都误判成换数据集，取消整条缩略图队列。 */
+  datasetKey: { type: [String, Number, Boolean], default: null },
 });
 
 const emit = defineEmits(["open"]);
@@ -224,6 +228,28 @@ const painted = ref(new Set());
 let requested = new Set();
 /** 优先级的原点：可见块的中心在第几格（离它越远越晚做）。 */
 let centerIndex = 0;
+/** 这一拍墙上的格子 key → 当前 canvas。reconcile 重建一次，异步回调直接查表，
+ *  不再对整面墙做线性 querySelectorAll（一屏几十格 × 每次缩略图落地一次）。 */
+let canvasIndex = new Map();
+/** 同一帧内落地的缩略图合并成一次 painted 更新：原来每画一格就换一份新 Set，
+ *  一屏几十格落地 = 整面墙重渲染几十次。 */
+let paintQueue = [];
+let paintRaf = 0;
+
+function flushPainted() {
+  paintRaf = 0;
+  if (!paintQueue.length) return;
+  const next = new Set(painted.value);
+  for (const key of paintQueue) next.add(key);
+  paintQueue = [];
+  if (next.size !== painted.value.size) painted.value = next;
+}
+
+function markPainted(key) {
+  if (painted.value.has(key) || paintQueue.includes(key)) return;
+  paintQueue.push(key);
+  if (!paintRaf) paintRaf = requestAnimationFrame(flushPainted);
+}
 
 function measureCanvas(canvas) {
   if (!canvas.clientWidth || !canvas.clientHeight) return null;
@@ -241,20 +267,22 @@ function paint(canvas, bitmap, key) {
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
   canvas.dataset.painted = "1";
-  if (!painted.value.has(key)) {
-    const next = new Set(painted.value);
-    next.add(key);
-    painted.value = next;
-  }
+  markPainted(key);
 }
 
 /** 回调可能在一两秒之后才到，那时这一格可能已经被窗口换掉了 —— 按 key 现查。
  *  不用 `[data-tile="…"]` 选择器：key 里有 `#`（轮次后缀），塞进选择器要么转义
  *  要么截断，而 `dataset.tile` 是原样比较，压根没有这一类问题。 */
 function canvasOf(key) {
+  const hit = canvasIndex.get(key);
+  if (hit && hit.isConnected) return hit;
   const wall = rootEl.value?.querySelectorAll("[data-tile]") || [];
   for (const el of wall) {
-    if (el.dataset.tile === key) return el.querySelector(".tile-media");
+    if (el.dataset.tile === key) {
+      const canvas = el.querySelector(".tile-media");
+      if (canvas) canvasIndex.set(key, canvas);
+      return canvas;
+    }
   }
   return null;
 }
@@ -269,11 +297,13 @@ function reconcileThumbs() {
   const byKey = new Map(props.rows.map((row) => [keyOf(row), row]));
   const wanted = new Set();
   const onWall = new Set();
+  const nextCanvasIndex = new Map();
   wall.forEach((el, index) => {
     const key = el.dataset.tile;
     onWall.add(key);
-    if (!liveIds.value.has(key)) return;
     const canvas = el.querySelector(".tile-media");
+    if (canvas) nextCanvasIndex.set(key, canvas);
+    if (!liveIds.value.has(key)) return;
     const row = byKey.get(key);
     if (!canvas || !row) return;
     const kind = tileKind(row);
@@ -307,6 +337,7 @@ function reconcileThumbs() {
       },
     });
   });
+  canvasIndex = nextCanvasIndex;
   for (const key of requested) if (!wanted.has(key)) cancel(key);
   requested = wanted;
   if (painted.value.size) {
@@ -321,21 +352,57 @@ function resetForNewData() {
   cancelAll();
   forgetFailures();
   requested = new Set();
+  canvasIndex = new Map();
+  if (paintRaf) {
+    cancelAnimationFrame(paintRaf);
+    paintRaf = 0;
+  }
+  paintQueue = [];
 }
 
-/* 首屏那一批的"看过没有"用行数据的第一条判断：`switchFilter` 会把 slice 整份换掉，
-   而无限滚动只是在尾部接一段 —— 头一条没变就不是新数据集，别把失败档案清了。 */
+/* 数据集身份优先用宿主给的 `datasetKey`（媒体库换档/换排序/换主播、记录页翻页与
+   筛选）；没给才退回旧的"首行 id"判据。 */
 let lastHeadId = null;
+let lastDatasetKey = null;
+let hasDatasetKey = false;
 
-watch(liveIds, () => nextTick(reconcileThumbs));
-watch(() => props.rows, () => {
+function maybeResetForDataset() {
+  if (props.datasetKey !== null && props.datasetKey !== undefined) {
+    hasDatasetKey = true;
+    if (props.datasetKey !== lastDatasetKey) {
+      lastDatasetKey = props.datasetKey;
+      resetForNewData();
+    }
+    return;
+  }
+  if (hasDatasetKey) return;
   const head = props.rows[0]?.id;
   if (head !== lastHeadId) resetForNewData();
   lastHeadId = head;
+}
+
+/** 合并同一拍里的多次对账：滚过一行时 rows 变化与 IntersectionObserver 往往前后脚
+ *  到达，以前各跑一次整墙查询 + 预算重建；现在一帧内最多跑一次。 */
+let reconcileQueued = false;
+let tilesDirty = false;
+
+function queueReconcile(needTiles = false) {
+  if (needTiles) tilesDirty = true;
+  if (reconcileQueued) return;
+  reconcileQueued = true;
   nextTick(() => {
-    syncTiles();
+    reconcileQueued = false;
+    const tiles = tilesDirty;
+    tilesDirty = false;
+    if (tiles) syncTiles();
     reconcileThumbs();
   });
+}
+
+watch(liveIds, () => queueReconcile(false));
+watch([() => props.datasetKey, () => props.rows], () => {
+  maybeResetForDataset();
+  queueReconcile(true);
 });
 
 /* 格子尺寸变了要重新对账：缓存键里带着尺寸，所以旧尺寸那批会被 LRU 自然淘汰，
@@ -365,6 +432,12 @@ onBeforeUnmount(() => {
   clearTimeout(sizeTimer);
   sizeWatch?.disconnect();
   sizeWatch = null;
+  if (paintRaf) {
+    cancelAnimationFrame(paintRaf);
+    paintRaf = 0;
+  }
+  paintQueue = [];
+  canvasIndex = new Map();
   // 离场收口：这页的内存几乎都在堆外 —— 位图与解码器缓冲都不归 GC 管，
   // 光把引用扔掉等于没还。留 KEEP_ON_LEAVE 张给二次进入的首屏，池位整份拆掉。
   // 挂在格子上而不是 MediaView 上：Vue 是先跑父的 beforeUnmount 再跑子的，
@@ -445,6 +518,8 @@ function headOf(row) {
         :data-media="row.media_type || ''"
         :data-file-exists="row.file_exists === false ? 'false' : 'true'"
         :title="row.title || ''"
+        role="button"
+        :aria-label="row.title || mediaLabel(row, label)"
         :data-test="testId"
         tabindex="0"
         @click="onOpen(row)"
@@ -489,11 +564,11 @@ function headOf(row) {
 .media-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(var(--tile-min, 188px), 1fr));
-  gap: var(--sp-md);
+  gap: 14px;
   align-content: start;
 }
 .tile-shell {
-  border-radius: var(--r-md);
+  border-radius: 15px;
 }
 /* 紧凑档外面套的是悬停浮卡，它的宿主也得自己长满格子 —— 不写 height: 100%
    时网格行高只按封面算，浮卡那层会比邻居矮一截。 */
@@ -505,20 +580,24 @@ function headOf(row) {
   display: flex;
   flex-direction: column;
   height: 100%;
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  background: linear-gradient(180deg, var(--bg-elevated), var(--bg-surface));
+  border: 1px solid var(--card-outline);
+  border-radius: 15px;
+  background: var(--bg-surface);
+  box-shadow: var(--card-shadow);
   cursor: pointer;
   overflow: hidden;
   transition:
-    border-color var(--mo-fast) var(--ease),
+    border-color var(--mo-normal) var(--ease),
     box-shadow var(--mo-normal) var(--ease),
-    transform var(--mo-normal) var(--ease);
+    transform 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 .tile:hover {
-  border-color: color-mix(in srgb, var(--brand) 42%, var(--line-strong));
-  box-shadow: 0 14px 32px var(--well-depth);
-  transform: translateY(-2px);
+  border-color: var(--line-strong);
+  box-shadow: var(--panel-shadow);
+  transform: translateY(-4px);
+}
+.tile:active {
+  transform: translateY(-2px) scale(0.992);
 }
 .tile:focus-visible {
   outline: 2px solid var(--brand);
@@ -534,13 +613,19 @@ function headOf(row) {
   content: "";
   position: absolute;
   inset: auto 0 0 0;
-  height: 38%;
+  height: 46%;
   background: linear-gradient(
     180deg,
     transparent,
-    color-mix(in srgb, var(--scrim) 78%, transparent)
+    color-mix(in srgb, var(--scrim) 84%, transparent)
   );
+  opacity: 0;
+  transition: opacity 0.28s var(--ease);
   pointer-events: none;
+}
+.tile:hover .tile-stage::after,
+.tile:focus-within .tile-stage::after {
+  opacity: 1;
 }
 /* 紧凑档的封面用竖幅：抖音的作品大多 9:16，16:10 会把上下裁掉一多半，
    一屏看下来每张都只剩"腰"。3:4 是竖幅与横窗之间的折中，也不至于把
@@ -556,6 +641,10 @@ function headOf(row) {
   width: 100%;
   height: 100%;
   display: block;
+  transition: transform 0.65s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.tile:hover .tile-media {
+  transform: scale(1.045);
 }
 .tile-fallback {
   /* 压在 canvas 之上：解码回来之前它盖着，之后由 `tilePainted` 收掉。
@@ -573,17 +662,21 @@ function headOf(row) {
 .tile-tag {
   position: absolute;
   z-index: 1;
-  right: 7px;
-  bottom: 7px;
-  padding: 2px 8px;
-  border: 1px solid color-mix(in srgb, var(--text-1) 12%, transparent);
-  border-radius: var(--r-pill);
-  background: color-mix(in srgb, var(--scrim) 84%, transparent);
-  color: var(--text-1);
+  right: 10px;
+  bottom: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border: 1px solid color-mix(in srgb, var(--on-brand) 14%, transparent);
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--scrim) 72%, transparent);
+  color: var(--on-brand);
   font-size: var(--fs-note);
   line-height: var(--lh-note);
   font-weight: var(--fw-medium);
-  backdrop-filter: blur(6px);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
 }
 /* 操作浮在封面上：默认不占视线，指针或键盘落到这一格才出现 */
 .tile-ops {

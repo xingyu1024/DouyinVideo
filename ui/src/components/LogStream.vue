@@ -8,7 +8,7 @@
  *     会明显掉帧（而且这份组件在任务抽屉与内嵌浏览器面板里可能同时挂两份）；
  *  3. 级别色只用功能色，不参与品牌色的那套语义。
  */
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { NButton, NSelect, NSwitch, NTooltip } from "naive-ui";
 import AppIcon from "./AppIcon.vue";
 import { notify } from "../api";
@@ -38,6 +38,11 @@ const LEVELS = [
 const level = ref("all");
 const follow = ref(true);
 const box = ref(null);
+/** 是否停在底部：用户往上翻看历史时置 false，滚回底部自动恢复。
+ *  只看 follow 开关是不够的 —— 开着"贴底"时用户往上翻，下一条日志一到
+ *  又会把他拽回底部（注释里承诺的"往上翻不拽人"之前没有实现）。
+ *  用 ref 是为了让工具栏在翻离底部时露出「回到底部」。 */
+const atBottom = ref(true);
 
 function normalize(value) {
   const text = String(value || "info").toLowerCase();
@@ -47,11 +52,22 @@ function normalize(value) {
   return "info";
 }
 
-const filtered = computed(() =>
-  level.value === "all"
-    ? props.lines
-    : props.lines.filter((line) => normalize(line.level) === level.value)
-);
+/** 一次遍历同时给出过滤结果与异常计数：原来 filtered / problems 各扫一遍，
+ *  日志高峰每 120ms 就要把 2000 行扫两次。每行带上归一后的级别，模板里也不用
+ *  再对同一行调两次 normalize。 */
+const view = computed(() => {
+  const want = level.value;
+  let problems = 0;
+  const rows = [];
+  for (const line of props.lines) {
+    const lv = normalize(line.level);
+    if (lv !== "info") problems += 1;
+    if (want === "all" || lv === want) rows.push({ line, lv });
+  }
+  return { rows, problems };
+});
+
+const filtered = computed(() => view.value.rows);
 
 /** 真正进 DOM 的那一段（末尾 RENDER_LIMIT 行）。 */
 const shown = computed(() => {
@@ -63,9 +79,38 @@ const shown = computed(() => {
 const hiddenCount = computed(() => filtered.value.length - shown.value.length);
 
 /** 有问题时给一眼可见的计数，省得在一堆 info 里翻。 */
-const problems = computed(
-  () => props.lines.filter((line) => normalize(line.level) !== "info").length
-);
+const problems = computed(() => view.value.problems);
+
+function scrollToBottom() {
+  const el = box.value;
+  if (!el) return;
+  el.scrollTop = el.scrollHeight;
+  atBottom.value = true;
+}
+
+function jumpBottom() {
+  atBottom.value = true;
+  nextTick(scrollToBottom);
+}
+
+function onBoxScroll() {
+  const el = box.value;
+  if (!el) return;
+  atBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight <= 8;
+}
+
+watch(follow, (on) => {
+  if (!on) return;
+  atBottom.value = true;
+  nextTick(scrollToBottom);
+});
+
+watch(level, async () => {
+  atBottom.value = true;
+  if (!follow.value) return;
+  await nextTick();
+  scrollToBottom();
+});
 
 /**
  * 贴底跟随盯的是**末行本身**，不是行数。
@@ -80,16 +125,21 @@ const lastRow = computed(() => shown.value[shown.value.length - 1] || null);
 watch(
   lastRow,
   async () => {
-    if (!follow.value) return;
+    if (!follow.value || !atBottom.value) return;
     await nextTick();
-    if (box.value) box.value.scrollTop = box.value.scrollHeight;
+    scrollToBottom();
   }
 );
+
+onMounted(() => {
+  // 抽屉/面板打开时已经有一批日志：直接停在最新一行，而不是从最老的开始
+  nextTick(scrollToBottom);
+});
 
 async function copyAll() {
   try {
     await navigator.clipboard.writeText(
-      filtered.value.map((l) => `${l.ts} [${normalize(l.level)}] ${l.text}`).join("\n")
+      filtered.value.map(({ line, lv }) => `${line.ts} [${lv}] ${line.text}`).join("\n")
     );
     notify(true, "日志已复制", `共 ${filtered.value.length} 行`);
   } catch {
@@ -117,6 +167,13 @@ async function copyAll() {
         </template>
         开启后新日志会自动滚到最新；往上翻看历史时把它关掉
       </n-tooltip>
+      <n-button
+        v-if="!atBottom" quaternary size="small" data-test="log-bottom"
+        @click="jumpBottom"
+      >
+        <template #icon><AppIcon name="chevronDown" :size="14" /></template>
+        回到底部
+      </n-button>
       <n-button quaternary size="small" @click="copyAll">
         <template #icon><AppIcon name="copy" :size="14" /></template>
         复制
@@ -130,7 +187,7 @@ async function copyAll() {
     <div
       ref="box" class="log-box mat-well" :class="fill ? 'min-h-0 flex-1' : ''"
       :style="fill ? undefined : { height }"
-      data-test="log-stream"
+      data-test="log-stream" @scroll.passive="onBoxScroll"
     >
       <div v-if="!filtered.length" class="grid h-full place-items-center t-aux t-dim">
         暂无日志
@@ -139,12 +196,12 @@ async function copyAll() {
         更早的 {{ hiddenCount }} 行未展开（用「复制」可拿到全部 {{ filtered.length }} 行）
       </div>
       <div
-        v-for="(line, index) in shown" :key="line.id ?? index"
-        class="log-line" :class="`lv-${normalize(line.level)}`"
+        v-for="(item, index) in shown" :key="item.line.id ?? index"
+        class="log-line" :class="`lv-${item.lv}`"
       >
-        <span class="log-ts mono">{{ line.ts }}</span>
-        <span class="log-lv">{{ normalize(line.level) }}</span>
-        <span class="log-tx">{{ line.text }}</span>
+        <span class="log-ts mono">{{ item.line.ts }}</span>
+        <span class="log-lv">{{ item.lv }}</span>
+        <span class="log-tx">{{ item.line.text }}</span>
       </div>
     </div>
   </div>
@@ -166,6 +223,9 @@ async function copyAll() {
   padding: 0 var(--sp-md);
   white-space: pre-wrap;
   word-break: break-all;
+  /* 滚出可视区的旧日志跳过布局与绘制（400 行全量参与排版在日志高峰很费）。 */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 20px;
 }
 .log-more {
   padding: 0 var(--sp-md) var(--sp-sm);

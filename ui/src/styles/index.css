@@ -121,6 +121,16 @@
     caret-color: var(--brand);
   }
 
+  /* 自绘的可点控件也要有键盘焦点环（Naive 组件自带，这里补自绘的那几类）。 */
+  .seg-item:focus-visible,
+  .chip-x:focus-visible,
+  .win-btn:focus-visible,
+  .nav-item:focus-visible,
+  .rail-btn:focus-visible {
+    outline: 2px solid var(--brand);
+    outline-offset: 1px;
+  }
+
   /* 无边框窗口的拖拽区。按钮等可点元素必须显式 no-drag，否则点不动。 */
   .app-drag {
     -webkit-app-region: drag;
@@ -207,6 +217,23 @@
     white-space: nowrap;
   }
 
+  /* 页面主标题：左侧一道红→青的竖标，把四页的页头收成同一套视觉语言 */
+  .page .head h1 {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-sm);
+    letter-spacing: 0.01em;
+  }
+  .page .head h1::before {
+    content: "";
+    width: 4px;
+    height: 0.76em;
+    border-radius: var(--r-pill);
+    background: linear-gradient(180deg, var(--brand), var(--alt));
+    box-shadow: 0 0 12px var(--glow-brand);
+    flex: none;
+  }
+
   /* 大标题的渐变字：品牌红 → 辅助青，两端都是"当文字也读得清"的那一档
      （--brand-text / --alt），浅色主题下令牌自己压暗，这里不写第二套判断。
      只给 24px 一档的页头标题用，正文用等于让一句话抢整屏的注意力。 */
@@ -222,15 +249,13 @@
      区别所在，所以它跟底色绑在同一个类里用，不单独拿出来。
      深色靠明度差 + 内高光；浅色靠明度差 + 投影（见 tokens.js 的 materials.light 注释）。 */
   .mat-panel {
-    background: linear-gradient(
-      180deg,
-      color-mix(in srgb, var(--bg-elevated) 34%, var(--bg-surface)) 0%,
-      var(--bg-surface) 72%
-    );
-    background-color: var(--bg-surface);
+    background: var(--glass);
+    background-color: var(--surface-glass);
     border: 1px solid var(--line);
     border-radius: var(--r-lg);
     box-shadow: inset 0 1px 0 var(--edge-top), var(--panel-shadow);
+    backdrop-filter: blur(18px) saturate(140%);
+    -webkit-backdrop-filter: blur(18px) saturate(140%);
   }
   .mat-raised {
     background: linear-gradient(
@@ -339,18 +364,21 @@
     color: var(--text-1);
     background: var(--bg-hover);
   }
-  /* 选中只加红底与红字，脊照旧：两件事各有各的说法，叠在一起才读得清 */
+  /* 选中即品牌实心：与主操作同一套按钮面，一眼看出这一档是当前筛选 */
   .seg-item.active {
-    color: var(--brand-text);
-    background: var(--brand-soft);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand) 26%, transparent);
+    color: var(--on-brand);
+    font-weight: var(--fw-semibold);
+    background: linear-gradient(180deg, var(--brand-hover), var(--brand));
+    box-shadow:
+      inset 0 1px 0 color-mix(in srgb, var(--on-brand) 24%, transparent),
+      0 4px 12px color-mix(in srgb, var(--brand) 28%, transparent);
   }
   .seg-count {
     color: var(--text-3);
     font-variant-numeric: tabular-nums;
   }
   .seg-item.active .seg-count {
-    color: var(--brand-text);
+    color: color-mix(in srgb, var(--on-brand) 88%, transparent);
   }
   /* 计数为 0 的档位弱化：灰字。段控件里不画边框，"能不能点"由整条控件说。 */
   .seg-item.empty {
@@ -416,18 +444,38 @@ select {
 
 /* ------------------------------------------------------------------ Naive 组件精修
    这些规则不套 @layer：Naive 的运行时样式是无分层的，分层规则抢不过它。 */
-.n-button.n-button--primary-type:not(.n-button--disabled) {
+/* 弹窗 / 抽屉与面板同一套玻璃材质：浮在最上层时仍透出一点背景的星图。 */
+  .n-modal .n-card,
+  .n-card.n-modal {
+    background:
+      var(--glass),
+      var(--surface-glass);
+    border: 1px solid var(--card-outline);
+    border-radius: var(--r-lg);
+    box-shadow:
+      inset 0 1px 0 var(--edge-top),
+      var(--panel-shadow);
+    backdrop-filter: blur(22px) saturate(150%);
+    -webkit-backdrop-filter: blur(22px) saturate(150%);
+  }
+  .n-card-header {
+    border-bottom: 1px solid var(--line);
+  }
+
+  /* 只给实心主按钮上渐变：secondary / quaternary / ghost 是描边或文字按钮，
+     它们自己把文字设成品牌色，套上实心底会变成粉底粉字（备份配置库就是这么糊掉的）。 */
+  .n-button.n-button--primary-type:not(.n-button--disabled):not(.n-button--secondary):not(.n-button--quaternary):not(.n-button--ghost):not(.n-button--text) {
   background: linear-gradient(180deg, var(--brand-hover), var(--brand));
   border-color: transparent;
   box-shadow:
     inset 0 1px 0 color-mix(in srgb, var(--on-brand) 28%, transparent),
     0 8px 22px color-mix(in srgb, var(--brand) 28%, transparent);
 }
-.n-button.n-button--primary-type:not(.n-button--disabled):hover {
+.n-button.n-button--primary-type:not(.n-button--disabled):not(.n-button--secondary):not(.n-button--quaternary):not(.n-button--ghost):not(.n-button--text):hover {
   background: linear-gradient(180deg, var(--brand-hover), var(--brand-hover));
   filter: brightness(1.04);
 }
-.n-button.n-button--primary-type:not(.n-button--disabled):active {
+.n-button.n-button--primary-type:not(.n-button--disabled):not(.n-button--secondary):not(.n-button--quaternary):not(.n-button--ghost):not(.n-button--text):active {
   background: linear-gradient(180deg, var(--brand), var(--brand-active));
   filter: brightness(0.98);
 }

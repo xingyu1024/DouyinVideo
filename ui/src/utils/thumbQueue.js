@@ -187,20 +187,45 @@ const imgPool = new ElementPool(POOL_SIZE,
   },
   (img) => { img.removeAttribute("src"); });
 
-/** 等一个事件；同时监听 error，并带超时。先挂监听再动手，否则会漏掉即刻到来的那一次。 */
-function waitFor(el, event, ms) {
+/** 取消令牌打断等待时用的哨兵：与"真的加载失败"分开，不记失败、不重试。 */
+const ABORTED = Symbol("aborted");
+
+/**
+ * 等一个事件；同时监听 error，并带超时。先挂监听再动手，否则会漏掉即刻到来的那一次。
+ *
+ * 传入 token 时把这次等待挂到 `token.abort` 上：`cancel()` 能当场把它叫醒。
+ * 以前取消只立个标记，正在等 `loadeddata` 的池位要等满 6 秒超时才松手 ——
+ * 快速滚动时三个池位全被已经滚出屏幕的视频占着，眼前那几格反而排队；
+ * 离场后马上回来还会因为 active 没减下去而继续等。
+ */
+function waitFor(el, event, ms, token) {
   return new Promise((resolve, reject) => {
+    let settled = false;
     const cleanup = () => {
       el.removeEventListener(event, onEvent);
       el.removeEventListener("error", onError);
       clearTimeout(timer);
+      if (token && token.abort === abort) token.abort = null;
     };
-    const onEvent = () => { cleanup(); resolve(); };
-    const onError = () => { cleanup(); reject(new Error(`${event} 之前先报了 error`)); };
-    const timer = setTimeout(() => {
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
       cleanup();
-      reject(new Error(`${event} 超时 ${ms}ms`));
+      fn(value);
+    };
+    const onEvent = () => finish(resolve);
+    const onError = () => finish(reject, new Error(`${event} 之前先报了 error`));
+    const timer = setTimeout(() => {
+      finish(reject, new Error(`${event} 超时 ${ms}ms`));
     }, ms);
+    const abort = () => finish(reject, ABORTED);
+    if (token) {
+      if (token.cancelled) {
+        abort();
+        return;
+      }
+      token.abort = abort;
+    }
     el.addEventListener(event, onEvent);
     el.addEventListener("error", onError);
   });
@@ -248,16 +273,25 @@ const BUSY = { busy: true };
  * 兜一个 250ms 的超时：暂停中的元素只呈现一帧，回调可能永远不来，那时宁可抓
  * 一张可能黑的图，也不要把这条任务白占一个池位。
  */
-function nextFrame(v, ms = 250) {
+function nextFrame(v, token, ms = 250) {
   return new Promise((resolve) => {
     let done = false;
     const finish = () => {
       if (done) return;
       done = true;
       clearTimeout(timer);
+      if (token && token.abort === abort) token.abort = null;
       resolve();
     };
+    const abort = () => finish();
     const timer = setTimeout(finish, ms);
+    if (token) {
+      if (token.cancelled) {
+        finish();
+        return;
+      }
+      token.abort = abort;
+    }
     if (typeof v.requestVideoFrameCallback === "function") {
       v.requestVideoFrameCallback(finish);
     } else {
@@ -272,9 +306,9 @@ async function fromVideo(src, w, h, token) {
   if (!v) return BUSY;
   try {
     v.src = src;
-    await waitFor(v, "loadeddata", T_METADATA);
+    await waitFor(v, "loadeddata", T_METADATA, token);
     if (token.cancelled) return null;
-    await nextFrame(v);
+    await nextFrame(v, token);
     if (token.cancelled) return null;
 
     return await blit(v, v.videoWidth, v.videoHeight, w, h);
@@ -288,7 +322,7 @@ async function fromImage(src, w, h, token) {
   if (!img) return BUSY;
   try {
     img.src = src;
-    await waitFor(img, "load", T_METADATA);
+    await waitFor(img, "load", T_METADATA, token);
     if (token.cancelled) return null;
     return await blit(img, img.naturalWidth, img.naturalHeight, w, h);
   } finally {
@@ -356,6 +390,11 @@ async function execute(task) {
       task.onDone(bitmap);
       return;
     } catch (error) {
+      // 被取消（或池位被打断）不是失败：立刻收工，别重试、别记失败档案
+      if (task.token.cancelled) {
+        task.onDone(null);
+        return;
+      }
       if (attempt === 1) {
         failedIds.add(task.id);
         task.onDone(null);
@@ -467,6 +506,8 @@ export function cancel(key) {
     return;
   }
   task.token.cancelled = true;
+  // 正在等 loadeddata / 首帧的那条：当场叫醒，池位立刻归还（见 waitFor 的说明）
+  if (typeof task.token.abort === "function") task.token.abort();
 }
 
 /** 队列整份作废（resize / 换档 / 切筛选）：先立令牌，再清空排队的那些。 */

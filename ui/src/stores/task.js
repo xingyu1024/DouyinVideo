@@ -96,6 +96,37 @@ let logTimer = null;
 let slotTimers = new Map();
 let reconnectTimer = null;
 let reconnectAttempt = 0;
+/** 下载进度事件合并：内核每写一块（64KB）就推一条 download progress，
+ *  高速下载时一秒上百条；TaskDetailPanels 的进度条按 10Hz 刷新已经足够顺滑，
+ *  先按槽位累加、每 100ms 统一写一次响应式 `task.slots`，主线程不再被
+ *  每块一次的组件重渲染打断。 */
+const SLOT_FLUSH_MS = 100;
+const slotPending = new Map();
+let slotFlushTimer = 0;
+
+function flushSlotProgress() {
+  slotFlushTimer = 0;
+  if (!slotPending.size) return;
+  for (const [slot, delta] of slotPending) {
+    const current = task.slots[slot];
+    if (current) current.done += delta;
+  }
+  slotPending.clear();
+}
+
+function queueSlotProgress(slot, delta) {
+  if (!delta) return;
+  slotPending.set(slot, (slotPending.get(slot) || 0) + delta);
+  if (!slotFlushTimer) slotFlushTimer = setTimeout(flushSlotProgress, SLOT_FLUSH_MS);
+}
+
+function resetSlotProgress() {
+  slotPending.clear();
+  if (slotFlushTimer) {
+    clearTimeout(slotFlushTimer);
+    slotFlushTimer = 0;
+  }
+}
 /** 由 session.js 注入的"重新问一次内核地址"探针（避免两个 store 互相 import）。 */
 let reconnectProbe = null;
 
@@ -286,14 +317,15 @@ function handleEvent(kind, payload) {
     const slot = payload.slot;
     if (payload.phase === "start") {
       clearSlotTimer(slot);
+      slotPending.delete(slot);
       task.slots[slot] = {
         title: payload.title, size: payload.size || 0, done: 0, ok: null, error: "",
       };
     } else if (payload.phase === "progress") {
-      const current = task.slots[slot];
-      if (current) current.done += payload.delta || 0;
       bytesWindow += payload.delta || 0;
+      queueSlotProgress(slot, payload.delta || 0);
     } else if (payload.phase === "finish") {
+      slotPending.delete(slot);
       const entry = {
         title: payload.title, size: payload.size || 0, done: payload.size || 0,
         ok: payload.ok, skipped: payload.skipped, error: payload.error || "",
@@ -325,6 +357,7 @@ function handleEvent(kind, payload) {
       task.mode = payload.name || task.mode;
       task.elapsed = 0;
       task.stats = {};
+      resetSlotProgress();
       clearAllSlotTimers();
       task.slots = {};
       task.progress = { completed: 0, total: 0, message: "" };

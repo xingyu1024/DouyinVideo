@@ -24,10 +24,11 @@ const visible = computed({
 
 watch(
   () => props.show,
-  (open) => {
+  (open, prev) => {
     if (open) pushOverlay();
-    else popOverlay();
-  }
+    else if (prev) popOverlay();
+  },
+  { immediate: true }
 );
 
 // 抽屉还开着就被卸载时补一次 pop，否则遮罩计数只增不减（见 stores/ui.js）

@@ -16,10 +16,10 @@
  * 要吃掉剩余高度；其余分区按内容收（`docs/界面.md` §2 的既有约束）。
  */
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
-import { onBeforeRouteLeave } from "vue-router";
-import { NButton, NInput, NInputNumber, NSwitch } from "naive-ui";
+import { onBeforeRouteLeave, useRoute } from "vue-router";
+import { NButton, NInput, NInputNumber, NSelect, NSwitch } from "naive-ui";
 import AppIcon from "../components/AppIcon.vue";
-import LogStream from "../components/LogStream.vue";
+import LogFilePanel from "../components/LogFilePanel.vue";
 import GlowBorder from "../components/inspira/GlowBorder.vue";
 import TextShimmer from "../components/inspira/TextShimmer.vue";
 import {
@@ -49,13 +49,25 @@ import {
   setSettings,
   setNameRules,
   setTheme,
+  task,
+  taskbarHidden,
+  taskbarTall,
   update,
 } from "../api";
 import { appMetrics, inDesktop, pickDirectory, copyText } from "../utils/desktop";
 
+const route = useRoute();
 const active = ref("");
 const logLines = ref([]);
 const currentLog = ref("");
+
+/** 命令面板可直达某个分区：/settings?section=appearance 或 group-0。 */
+function applySectionFromRoute() {
+  const raw = String(route.query.section || "");
+  if (!raw) return;
+  const key = raw.startsWith("group-") ? `group:${raw.slice(6)}` : raw;
+  if (navItems.value.some((item) => item.key === key)) active.value = key;
+}
 
 function groupIcon(name) {
   if (name.includes("内容")) return "download";
@@ -66,27 +78,46 @@ function groupIcon(name) {
   return "settings";
 }
 
+/** 内核把「日志」也归在设置分组里；它属于「应用与外观」，且有自己的日志面板。 */
+function isLogGroup(group) {
+  return Boolean(group && String(group.name || "").includes("日志"));
+}
+
 /**
  * 导航项。`data-test` 直接写死在按钮上：分组数由后端决定，
  * "第几项"这种定位方式会随配置变化而错位，所以锚点跟着分区的 key 走。
- * `rule` 标记这一项之前要断一道 —— 内核给的设置分组与界面自己的三项是两种东西。
+ * 两段小标题：采集/下载相关的内核分组归「采集与下载」；日志分组与界面自己的
+ * 三项归「应用与外观」（原型同款顺序：日志、文件名模板、外观、数据与诊断）。
  */
-const navItems = computed(() => [
-  ...data.settings.groups.map((group, index) => ({
+const navItems = computed(() => {
+  const groups = data.settings.groups.map((group, index) => ({
     key: `group:${index}`,
     label: group.name,
     icon: groupIcon(group.name),
-  })),
-  { key: "naming", label: "文件名模板", icon: "docs", rule: true },
-  { key: "appearance", label: "外观", icon: "theme" },
-  { key: "diagnostics", label: "数据与诊断", icon: "bug" },
-]);
+    count: group.items.length,
+    log: isLogGroup(group),
+  }));
+  const capture = groups.filter((item) => !item.log);
+  const application = [
+    ...groups.filter((item) => item.log),
+    { key: "naming", label: "文件名模板", icon: "docs", count: data.nameRule.items.length },
+    { key: "appearance", label: "外观", icon: "theme", count: 3 },
+    { key: "diagnostics", label: "数据与诊断", icon: "bug", count: 7 },
+  ];
+  if (capture.length) capture[0].section = "采集与下载";
+  if (application.length) application[0].section = "应用与外观";
+  return [...capture, ...application];
+});
 
 const activeGroup = computed(() => {
   const matched = /^group:(\d+)$/.exec(active.value);
   if (!matched) return null;
   return data.settings.groups[Number(matched[1])] || null;
 });
+
+const activeLogGroup = computed(() =>
+  activeGroup.value && isLogGroup(activeGroup.value) ? activeGroup.value : null
+);
 
 const heading = computed(() => {
   if (activeGroup.value) return activeGroup.value.name;
@@ -106,7 +137,7 @@ const GROUP_SUBS = [
   ["采集", "决定怎么滚、滚多久"],
   ["网络", "端口、并发与调试开关"],
   ["路径", "文件落到哪个盘、哪个目录"],
-  ["日志", "留多详细、留多久"],
+  ["日志", "留多详细、留多久；日志文件可以直接查看"],
 ];
 
 const panelSub = computed(() => {
@@ -121,14 +152,23 @@ const panelSub = computed(() => {
   }[active.value] || "";
 });
 
+const panelMeta = computed(() => {
+  if (activeGroup.value) {
+    return `${activeGroup.value.items.length} 项 · ${groupHasInputs.value ? "输入项要点保存" : "改完即时生效"}`;
+  }
+  if (active.value === "naming") return `${data.nameRule.items.length} 项 · 输入项要点保存`;
+  if (active.value === "appearance") return "3 项 · 改完即时生效";
+  return "";
+});
+
 /* —— 外观三档 ——
    这三项都是"点一下整屏就变了"的即时决定，与开关同一类，所以直接复用段控件
    （`.seg`：井底 + 选中那枚抬起来），不给它们输入框和保存按钮。
    主题与密度是令牌层的两个开关（theme/apply.js + theme/naive.js 两边同源），
    动效那一档落在 `html[data-motion]` 上，见 theme/motion.js。 */
 const THEMES = [
-  { value: "dark", label: "深色" },
-  { value: "light", label: "浅色" },
+  { value: "dark", label: "深色", name: "夜航", sub: "暗色 · 默认" },
+  { value: "light", label: "浅色", name: "晨光", sub: "浅色 · 白天 / 投屏" },
 ];
 const DENSITIES = [
   { value: "compact", label: "紧凑" },
@@ -172,6 +212,46 @@ function stageRule(item, value) {
   else ruleDraft[item.key] = value;
 }
 
+/** 日志级别的下拉选项：与内核 LOG_LEVELS 同一套四档。 */
+const LOG_LEVEL_OPTIONS = ["DEBUG", "INFO", "WARN", "ERROR"].map((value) => ({
+  label: value,
+  value,
+}));
+
+function stepRange(item) {
+  const low = item.min == null ? 0 : Number(item.min);
+  const high = item.max == null ? 365 : Number(item.max);
+  return [Number.isFinite(low) ? low : 0, Number.isFinite(high) ? high : 365];
+}
+
+function clampStep(item, value) {
+  const [low, high] = stepRange(item);
+  const num = Math.round(Number(value));
+  const safe = Number.isFinite(num) ? num : low;
+  return Math.min(high, Math.max(low, safe));
+}
+
+/** 日志保留天数的 −/+：与输入框共用一份草稿，改完仍需保存。 */
+function stepSetting(item, delta) {
+  const current = Number(settingValue(item));
+  const base = Number.isFinite(current) ? current : Number(item.value) || 0;
+  stageSetting(item, clampStep(item, base + delta));
+}
+
+function onStepInput(item, event) {
+  const raw = String(event.target.value ?? "").trim();
+  if (raw === "") return;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return;
+  const next = clampStep(item, parsed);
+  if (String(next) !== raw) event.target.value = String(next);
+  stageSetting(item, next);
+}
+
+function onStepBlur(item, event) {
+  event.target.value = String(clampStep(item, settingValue(item)));
+}
+
 const groupDirty = computed(() => {
   const group = activeGroup.value;
   if (!group) return [];
@@ -191,9 +271,22 @@ const groupHasInputs = computed(() => {
 });
 const canSave = computed(() => groupHasInputs.value);
 const canReset = computed(() => Boolean(activeGroup.value) && groupHasInputs.value);
-const hasDirty = computed(() =>
-  activeGroup.value ? groupDirty.value.length > 0 : ruleDirty.value.length > 0
+const pendingCount = computed(() =>
+  activeGroup.value ? groupDirty.value.length : ruleDirty.value.length
 );
+const hasDirty = computed(() => pendingCount.value > 0);
+
+/** 放弃当前分区的草稿：只清本地草稿，不碰已保存的配置（与离开设置页时选「丢弃改动」同一条路）。 */
+function discardDraft() {
+  if (active.value === "naming") dropRuleDraft();
+  else if (activeGroup.value) dropGroupDraft(activeGroup.value);
+}
+
+/** 底部浮动保存条要让开走带条：判据与 AppShell 的 dockBottom / TaskBar 挂载条件一致。 */
+const taskbarLift = computed(() => {
+  if (taskbarHidden.value || (!task.running && !task.stoppedRun)) return "0px";
+  return `var(${taskbarTall.value ? "--transport-h-tall" : "--transport-h"})`;
+});
 
 /**
  * 面板下沿那条读数。
@@ -528,8 +621,12 @@ function parseLines(raw) {
   });
 }
 
+let logSeq = 0;
+
 async function loadLog(name) {
+  const seq = ++logSeq;
   const result = await readLog(name, 500);
+  if (seq !== logSeq) return;
   if (!result.ok) {
     notify(false, "读不了这个日志", result.error || "");
     return;
@@ -551,11 +648,27 @@ function stopUptimeTimer() {
   }
 }
 
-async function autoLoadLatestLog() {
-  if (currentLog.value) return;
+async function autoLoadLatestLog({ refresh = false } = {}) {
   const rows = data.logs.rows;
-  if (!rows.length) return;
-  await loadLog(data.logs.current || rows[0].name);
+  if (!rows.length) {
+    currentLog.value = "";
+    logLines.value = [];
+    return;
+  }
+  if (currentLog.value && rows.some((row) => row.name === currentLog.value)) {
+    if (refresh) await loadLog(currentLog.value);
+    return;
+  }
+  const preferred = rows.some((row) => row.name === data.logs.current)
+    ? data.logs.current
+    : rows[0].name;
+  await loadLog(preferred);
+}
+
+function isLogView(key) {
+  const matched = /^group:(\d+)$/.exec(key || "");
+  const group = matched ? data.settings.groups[Number(matched[1])] : null;
+  return isLogGroup(group);
 }
 
 /** 离开当前分区时，草稿里的改动会被丢弃 —— 必须问一句，别让用户白改。 */
@@ -607,6 +720,10 @@ watch(active, async (value, prev) => {
     autoLoadLatestLog();
     stopUptimeTimer();
     uptimeTimer = setInterval(refreshSystemInfo, 5000);
+  } else if (isLogView(value)) {
+    stopUptimeTimer();
+    await refreshLogs();
+    await autoLoadLatestLog({ refresh: true });
   } else {
     stopUptimeTimer();
   }
@@ -621,12 +738,15 @@ onUnmounted(stopMemory);
 
 onMounted(async () => {
   await Promise.all([refreshSettings(), refreshNameRule(), refreshSystemInfo()]);
+  applySectionFromRoute();
   if (!active.value) {
     active.value = data.settings.groups.length ? "group:0" : "diagnostics";
   }
   refreshLogs();
   autoLoadLatestLog();
 });
+
+watch(() => route.query.section, applySectionFromRoute);
 
 /* 从左侧导航离开设置页：与页内切分区同一套拦截，别让用户白改。 */
 onBeforeRouteLeave(async () => {
@@ -663,7 +783,7 @@ onUnmounted(() => {
     <div class="body">
       <nav class="rail" data-test="settings-menu">
         <template v-for="item in navItems" :key="item.key">
-          <span v-if="item.rule" class="rail-rule" aria-hidden="true" />
+          <span v-if="item.section" class="rail-sec">{{ item.section }}</span>
           <button
             type="button" class="rail-item" :class="{ active: active === item.key }"
             :data-test="`nav-${item.key.replace(':', '-')}`"
@@ -671,12 +791,17 @@ onUnmounted(() => {
             @click="active = item.key"
           >
             <span class="rail-ico"><AppIcon :name="item.icon" :size="15" /></span>
-            <span class="clip">{{ item.label }}</span>
+            <span class="clip rail-label">{{ item.label }}</span>
+            <span class="rail-count">{{ item.count }}</span>
           </button>
         </template>
       </nav>
 
-      <section class="panel" data-test="settings-panel">
+      <section
+        class="panel"
+        :class="{ 'is-diag': active === 'diagnostics', 'is-log': Boolean(activeLogGroup) }"
+        data-test="settings-panel"
+      >
         <GlowBorder :duration="18" :width="1" :opacity="0.2" />
         <div class="panel-head">
           <div class="panel-id">
@@ -684,6 +809,7 @@ onUnmounted(() => {
             <span v-if="panelSub" class="panel-sub">{{ panelSub }}</span>
           </div>
           <div class="head-ops">
+            <span v-if="panelMeta" class="panel-meta">{{ panelMeta }}</span>
             <span v-if="hasDirty" class="dirty-hint">有未保存的改动</span>
             <n-button
               v-if="canSave" size="small" type="primary" :disabled="!hasDirty"
@@ -702,16 +828,75 @@ onUnmounted(() => {
         <!-- 内容区自己滚动：面板高度跟窗口走，标题栏和保存按钮永远可见。
              早年整页滚动，窗口一矮内容就顶出面板边框（用户实际反馈过）。 -->
         <div class="panel-body">
-        <!-- 普通设置分组：机架单元。分组头横贯一条，下面是一行行参数 -->
-        <div v-if="activeGroup" class="rack rack-fill">
-          <div class="rack-head">
-            <AppIcon :name="groupIcon(activeGroup.name)" :size="14" />
-            <span class="rack-line" aria-hidden="true" />
-            <span class="rack-count">
-              {{ activeGroup.items.length }} 项 ·
-              {{ groupHasInputs ? "输入项要点保存" : "改完即时生效" }}
-            </span>
+        <!-- 日志：三项参数 + 运行日志（原型同款：左文件列表、右正文）。
+             参数区仍走同一套草稿保存，日志区只看已落盘文件，不掺实时流的工具栏。 -->
+        <div v-if="activeLogGroup" class="rack rack-fill log-rack" data-test="log-panel">
+          <div class="items">
+            <div
+              v-for="item in activeLogGroup.items" :key="item.key" class="item wide"
+              :data-key="item.key"
+            >
+              <div class="item-text">
+                <span class="item-label">{{ item.label }}</span>
+                <span class="item-hint">{{ item.hint || item.key }}</span>
+              </div>
+              <div class="item-control">
+                <n-select
+                  v-if="item.key === 'log_level'"
+                  :value="String(settingValue(item) ?? 'INFO').toUpperCase()"
+                  :options="LOG_LEVEL_OPTIONS"
+                  size="small" class="ctl-select"
+                  @update:value="(value) => stageSetting(item, value)"
+                />
+                <div v-else-if="item.key === 'log_keep_days'" class="stepper-wrap">
+                  <div class="stepper">
+                    <button
+                      type="button" aria-label="减少"
+                      @click="stepSetting(item, -1)"
+                    >−</button>
+                    <input
+                      :value="Number(settingValue(item))" type="number" inputmode="numeric"
+                      :min="item.min ?? 0" :max="item.max ?? 365"
+                      :aria-label="item.label"
+                      @input="onStepInput(item, $event)"
+                      @blur="onStepBlur(item, $event)"
+                    />
+                    <button
+                      type="button" aria-label="增加"
+                      @click="stepSetting(item, 1)"
+                    >+</button>
+                  </div>
+                  <span class="unit">天</span>
+                </div>
+                <n-input
+                  v-else
+                  :value="String(settingValue(item) ?? '')" size="small" class="ctl-text"
+                  :spellcheck="false"
+                  @update:value="(value) => stageSetting(item, value)"
+                />
+              </div>
+            </div>
           </div>
+
+          <div class="logsec" data-test="log-section">
+            <div class="logsec-head">
+              <span class="logsec-ico"><AppIcon name="terminal" :size="15" /></span>
+              <span>运行日志</span>
+              <small v-if="data.logs.rows.length">
+                共 {{ data.logs.rows.length }} 份 ·
+                {{ currentLog ? "最新一份已自动载入" : "等待载入" }}
+              </small>
+              <small v-else>暂无日志文件</small>
+            </div>
+            <LogFilePanel
+              :files="data.logs.rows" :current="currentLog" :lines="logLines"
+              @select="loadLog"
+            />
+          </div>
+        </div>
+
+        <!-- 普通设置分组：机架单元。分组头横贯一条，下面是一行行参数 -->
+        <div v-else-if="activeGroup" class="rack rack-fill">
           <div class="items">
             <div
               v-for="item in activeGroup.items" :key="item.key" class="item"
@@ -725,7 +910,7 @@ onUnmounted(() => {
                 <template v-if="item.type === 'bool'">
                   <span v-if="flashedKey === item.key" class="applied-hint">已生效</span>
                   <n-switch
-                    :value="Boolean(item.value)" size="small"
+                    :value="Boolean(item.value)"
                     @update:value="(value) => saveSwitch(item, value)"
                   />
                 </template>
@@ -762,16 +947,10 @@ onUnmounted(() => {
 
         <!-- 文件名模板：同一个机架单元版式，只是每一行要竖着放（标签 / 输入 / 预览） -->
         <div v-else-if="active === 'naming'" class="rack">
-          <div class="rack-head">
-            <AppIcon name="docs" :size="14" />
-            <span class="rack-line" aria-hidden="true" />
-            <span class="rack-count">
-              {{ data.nameRule.items.length }} 项 · 输入项要点保存
-            </span>
-          </div>
           <div class="items">
             <div class="tip-box">
-              模板里可用：<span class="mono">{{ data.nameRule.placeholders.join("  ") }}</span>
+              <span class="tip-lead">模板里可用</span>
+              <code v-for="token in data.nameRule.placeholders" :key="token" class="tk">{{ token }}</code>
             </div>
             <div v-for="item in data.nameRule.items" :key="item.key" class="item column wide">
               <div class="item-text">
@@ -786,13 +965,13 @@ onUnmounted(() => {
                   :spellcheck="false"
                   @update:value="(value) => stageRule(item, value)"
                 />
-                <n-button size="small" quaternary @click="stageRule(item, item.default)">
+                <n-button size="small" @click="stageRule(item, item.default)">
                   恢复默认
                 </n-button>
               </div>
               <div class="preview">
                 <span class="t-dim">效果预览</span>
-                <span class="mono">{{ item.preview || "—" }}</span>
+                <span class="mono preview-val">{{ item.preview || "—" }}</span>
               </div>
               <!-- 校验与预览都在服务端，草稿态下这两样都还是"上次保存的结果" -->
               <div v-if="has(ruleDraft, item.key)" class="msg warn">
@@ -806,25 +985,26 @@ onUnmounted(() => {
 
         <!-- 外观：三项都是"点一下整屏就变"，与开关同一类，所以用段控件、不给保存 -->
         <div v-else-if="active === 'appearance'" class="rack">
-          <div class="rack-head">
-            <AppIcon name="theme" :size="14" />
-            <span class="rack-line" aria-hidden="true" />
-            <span class="rack-count">3 项 · 改完即时生效</span>
-          </div>
           <div class="items">
             <div class="item">
               <div class="item-text">
                 <span class="item-label">主题</span>
                 <span class="item-hint">深色适合长时间使用，浅色适合白天或投屏</span>
               </div>
-              <div class="seg" data-test="theme-seg" role="group" aria-label="主题">
+              <!-- 主题不是普通档位：直接把两套主题各画成一张缩略预览卡（原型同款）。
+                   data-test / data-theme / .seg-item 锚点保留，脚本与测试照旧能点。 -->
+              <div class="themepick" data-test="theme-seg" role="group" aria-label="主题">
                 <button
                   v-for="opt in THEMES" :key="opt.value" type="button"
-                  class="seg-item" :class="{ active: session.theme === opt.value }"
+                  class="seg-item tcard" :class="[opt.value, { active: session.theme === opt.value }]"
                   :data-theme="opt.value" :aria-pressed="session.theme === opt.value"
                   @click="setTheme(opt.value)"
                 >
-                  {{ opt.label }}
+                  <span class="tprev" aria-hidden="true">
+                    <i class="tbar b1" /><i class="tbar b2" /><i class="tbar b3" /><i class="tbar b4" />
+                  </span>
+                  <span class="tname">{{ opt.name }}</span>
+                  <span class="tsub">{{ opt.sub }}</span>
                 </button>
               </div>
             </div>
@@ -833,7 +1013,7 @@ onUnmounted(() => {
                 <span class="item-label">密度</span>
                 <span class="item-hint">行高、控件高与面板内距一起变，表格与卡片同步</span>
               </div>
-              <div class="seg" data-test="density-seg" role="group" aria-label="密度">
+              <div class="seg appearance-seg" data-test="density-seg" role="group" aria-label="密度">
                 <button
                   v-for="opt in DENSITIES" :key="opt.value" type="button"
                   class="seg-item" :class="{ active: session.density === opt.value }"
@@ -849,7 +1029,7 @@ onUnmounted(() => {
                 <span class="item-label">动效</span>
                 <span class="item-hint">「减弱」只停动作，不停信息：脊、进度、状态照旧</span>
               </div>
-              <div class="seg" data-test="motion-seg" role="group" aria-label="动效">
+              <div class="seg appearance-seg" data-test="motion-seg" role="group" aria-label="动效">
                 <button
                   v-for="opt in MOTIONS" :key="opt.value" type="button"
                   class="seg-item" :class="{ active: motionPref === opt.value }"
@@ -867,91 +1047,109 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <!-- 数据与诊断 -->
+        <!-- 数据与诊断：上半区放性能与运行读数（摘要 / 内存 / 路径 / 更新 / 操作），
+             下半区通栏放运行日志（复用日志页的 LogFilePanel，文件列表 + 正文）。 -->
         <div v-else class="diag" data-test="diag-panel">
-          <!-- 左信息栏：六块事实（摘要 ×2 / 内存 / 路径 / 更新 / 操作）。
-               它们比一屏高时自己滚，绝不挤占右边日志 —— 用户 2026-10-17：
-               「日志查看窗口太小了」，量下来日志只分到 154px（面板 749px）。 -->
-          <div class="diag-side">
-            <div class="strip">
-              <span v-for="s in RUN_STATS" :key="s.label" class="kv">
-                <i>{{ s.label }}</i><b>{{ s.value }}</b>
-              </span>
-            </div>
-            <div class="strip">
-              <span v-for="s in DATA_STATS" :key="s.label" class="kv">
-                <i>{{ s.label }}</i><b>{{ s.value }}</b>
-              </span>
-            </div>
-
-            <!-- 进程内存读数（T12）：只读、3 秒采一次、只在本页可见时采 -->
-            <div class="mem-box" data-test="mem-readout">
-              <div class="mem-head">
-                <span class="mem-title">进程内存</span>
-                <span class="mem-sub">工作集 · 打开本页时每 3 秒采一次</span>
+          <div class="diag-top">
+            <section class="diag-perf" data-test="diag-perf">
+              <div class="perf-head">
+                <div class="perf-title">性能与运行</div>
+                <div class="perf-sub">内核读数每 5 秒刷新 · 进程内存每 3 秒采样</div>
               </div>
-              <div v-if="MEMORY_ROWS.length" class="mem-rows">
-                <div v-for="row in MEMORY_ROWS" :key="row.label" class="mem-row">
-                  <span class="mem-label">{{ row.label }}</span>
-                  <b class="num mem-value">{{ row.value }}</b>
-                  <span class="mem-peak num">{{ row.detail }}</span>
+              <div class="perf-body">
+                <div class="perf-stats">
+                  <div class="stat-block">
+                    <div class="stat-block-title">运行状态</div>
+                    <div class="stat-grid">
+                      <div v-for="s in RUN_STATS" :key="s.label" class="stat">
+                        <span class="stat-label">{{ s.label }}</span>
+                        <b class="stat-value num" :title="String(s.value)">{{ s.value }}</b>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="stat-block">
+                    <div class="stat-block-title">数据概况</div>
+                    <div class="stat-grid">
+                      <div v-for="s in DATA_STATS" :key="s.label" class="stat">
+                        <span class="stat-label">{{ s.label }}</span>
+                        <b class="stat-value num" :title="String(s.value)">{{ s.value }}</b>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- 进程内存读数（T12）：只读、3 秒采一次、只在本页可见时采 -->
+                <div class="mem-box" data-test="mem-readout">
+                  <div class="mem-head">
+                    <span class="mem-title">进程内存</span>
+                    <span class="mem-sub">工作集 · 打开本页时每 3 秒采一次</span>
+                  </div>
+                  <div v-if="MEMORY_ROWS.length" class="mem-rows">
+                    <div v-for="row in MEMORY_ROWS" :key="row.label" class="mem-row">
+                      <span class="mem-label">{{ row.label }}</span>
+                      <b class="num mem-value">{{ row.value }}</b>
+                      <span class="mem-peak num">{{ row.detail }}</span>
+                    </div>
+                  </div>
+                  <div v-else class="mem-empty">读不到进程读数（浏览器调试下没有这条通道）</div>
+                  <div class="mem-foot">
+                    合计 <b class="num">{{ MEMORY_TOTAL }}</b>
+                    <span v-if="memoryAt" class="mem-stamp">· 采样于 {{ memoryAt }}</span>
+                  </div>
                 </div>
               </div>
-              <div v-else class="mem-empty">读不到进程读数（浏览器调试下没有这条通道）</div>
-              <div class="mem-foot">
-                合计 <b class="num">{{ MEMORY_TOTAL }}</b>
-                <span v-if="memoryAt" class="mem-stamp">· 采样于 {{ memoryAt }}</span>
-              </div>
-            </div>
+            </section>
 
-            <div class="paths">
-              <div v-for="p in PATHS" :key="p.label" class="path-row">
-                <span class="path-label">{{ p.label }}</span>
-                <span class="path-value mono" :title="p.value">{{ p.value }}</span>
-                <n-button quaternary size="tiny" @click="copyPath(p.value)">
-                  <template #icon><AppIcon name="copy" :size="13" /></template>
-                  复制
-                </n-button>
-                <n-button v-if="p.open" quaternary size="tiny" @click="openPath(p.value)">
-                  <template #icon><AppIcon name="openFolder" :size="13" /></template>
-                  打开
-                </n-button>
-              </div>
-            </div>
-
-            <div class="update-box" data-test="update-section">
-              <div class="update-head">
-                <div>
-                  <div class="update-title">软件更新</div>
-                  <div class="update-sub">安装版可就地下载并重启安装，便携版下载整份新包替换</div>
-                </div>
-                <div class="flex items-center gap-2">
-                  <n-button
-                    v-if="hasNews" size="small" type="primary"
-                    data-test="update-open" @click="openUpdateDialog"
-                  >
-                    查看详情
+            <div class="diag-meta">
+              <div class="paths">
+                <div v-for="p in PATHS" :key="p.label" class="path-row">
+                  <span class="path-label">{{ p.label }}</span>
+                  <span class="path-value mono" :title="p.value">{{ p.value }}</span>
+                  <n-button quaternary size="tiny" @click="copyPath(p.value)">
+                    <template #icon><AppIcon name="copy" :size="13" /></template>
+                    复制
                   </n-button>
-                  <n-button
-                    size="small" type="primary" secondary
-                    :loading="checking" :disabled="!canCheck"
-                    data-test="update-check" @click="runUpdateCheck"
-                  >
-                    <template #icon><AppIcon name="refresh" :size="14" /></template>
-                    检查更新
+                  <n-button v-if="p.open" quaternary size="tiny" @click="openPath(p.value)">
+                    <template #icon><AppIcon name="openFolder" :size="13" /></template>
+                    打开
                   </n-button>
                 </div>
               </div>
-              <div class="update-meta">
-                <span class="kv"><i>当前版本</i><b>{{ update.version || "—" }}</b></span>
-                <span class="kv"><i>安装形态</i><b>{{ updateModeLabel }}</b></span>
-                <span class="kv"><i>数据位置</i><b>{{ dataSourceLabel }}</b></span>
-                <span class="kv"><i>更新状态</i><b data-test="update-status" :data-state="update.state">{{ updateStateLabel }}</b></span>
+
+              <div class="update-box" data-test="update-section">
+                <div class="update-head">
+                  <div>
+                    <div class="update-title">软件更新</div>
+                    <div class="update-sub">安装版可就地下载并重启安装，便携版下载整份新包替换</div>
+                  </div>
+                  <div class="flex items-center gap-2">
+                    <n-button
+                      v-if="hasNews" size="small" type="primary"
+                      data-test="update-open" @click="openUpdateDialog"
+                    >
+                      查看详情
+                    </n-button>
+                    <n-button
+                      size="small" type="primary" secondary
+                      :loading="checking" :disabled="!canCheck"
+                      data-test="update-check" @click="runUpdateCheck"
+                    >
+                      <template #icon><AppIcon name="refresh" :size="14" /></template>
+                      检查更新
+                    </n-button>
+                  </div>
+                </div>
+                <div class="update-meta">
+                  <span class="kv"><i>当前版本</i><b>{{ update.version || "—" }}</b></span>
+                  <span class="kv"><i>安装形态</i><b>{{ updateModeLabel }}</b></span>
+                  <span class="kv"><i>数据位置</i><b>{{ dataSourceLabel }}</b></span>
+                  <span class="kv"><i>更新状态</i><b data-test="update-status" :data-state="update.state">{{ updateStateLabel }}</b></span>
+                </div>
+                <div class="update-message" :class="{ error: update.state === 'error' }">
+                  {{ updateDetail }}
+                </div>
+                <div v-if="update.hint" class="update-hint">{{ update.hint }}</div>
               </div>
-              <div class="update-message" :class="{ error: update.state === 'error' }">
-                {{ updateDetail }}
-              </div>
-              <div v-if="update.hint" class="update-hint">{{ update.hint }}</div>
             </div>
 
             <div class="ops">
@@ -971,33 +1169,21 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <div class="logs">
-            <aside class="log-side">
-              <div class="log-side-head">
-                <span>日志文件</span>
-                <span class="t-dim">{{ data.logs.rows.length }} 份</span>
-              </div>
-              <div class="log-files">
-                <button
-                  v-for="file in data.logs.rows" :key="file.name"
-                  class="log-file" :class="{ active: currentLog === file.name }"
-                  @click="loadLog(file.name)"
-                >
-                  <span class="mono clip">{{ file.name }}</span>
-                  <span class="log-size">{{ Math.round(file.size / 1024) }} KB</span>
-                </button>
-                <div v-if="!data.logs.rows.length" class="t-note t-dim" style="padding: 10px 12px">
-                  还没有日志文件
-                </div>
-              </div>
-            </aside>
-            <div class="log-main">
-              <LogStream
-                :lines="logLines" fill :title="currentLog || '日志'"
-                :clearable="false"
-              />
+          <section class="diag-log" data-test="diag-log">
+            <div class="logsec-head">
+              <span class="logsec-ico"><AppIcon name="terminal" :size="15" /></span>
+              <span>运行日志</span>
+              <small v-if="data.logs.rows.length">
+                共 {{ data.logs.rows.length }} 份 ·
+                {{ currentLog ? "最新一份已自动载入" : "等待载入" }}
+              </small>
+              <small v-else>暂无日志文件</small>
             </div>
-          </div>
+            <LogFilePanel
+              :files="data.logs.rows" :current="currentLog" :lines="logLines"
+              fill @select="loadLog"
+            />
+          </section>
         </div>
         </div>
 
@@ -1008,8 +1194,26 @@ onUnmounted(() => {
           <span v-for="stat in footStats" :key="stat.k" class="rk">
             <i>{{ stat.k }}</i><b class="num">{{ stat.v }}</b>
           </span>
+          <span class="rack-foot-note">暗色与亮色共用同一套语义化颜色角色</span>
         </footer>
       </section>
+    </div>
+
+    <!-- 底部浮动保存条（原型同款）：只在当前分区有未保存草稿时出现。
+         头部那套「有未保存的改动 + 保存 + 恢复默认」原样保留（脚本与测试锚点都在它上面），
+         这条是把「改完要记得保存」推到视线落点上，并多给一个一键「放弃」。 -->
+    <div
+      v-if="hasDirty" class="savebar" role="status" aria-live="polite"
+      :style="{ '--sb-lift': taskbarLift }" data-test="settings-savebar"
+    >
+      <span class="sb-text">已修改 <b class="num">{{ pendingCount }}</b> 项 · 未保存</span>
+      <button type="button" class="sb-ghost" data-test="savebar-discard" @click="discardDraft">放弃</button>
+      <n-button
+        size="small" type="primary" :loading="saving"
+        data-test="savebar-save" @click="saveAll"
+      >
+        保存更改
+      </n-button>
     </div>
   </div>
 </template>
@@ -1023,19 +1227,20 @@ onUnmounted(() => {
   flex: 1;
   height: 100%;
   min-height: 0;
-  padding: var(--sp-lg) var(--sp-xl) var(--sp-xl);
+  padding: 24px 30px 26px;
   overflow: auto;
 }
 .head {
   display: flex;
-  align-items: baseline;
-  gap: var(--sp-md);
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
   flex: none;
 }
 .body {
   display: flex;
-  gap: var(--sp-lg);
-  align-items: stretch;
+  gap: var(--sp-md);
+  align-items: flex-start;
   flex: 1;
   min-height: 0;
 }
@@ -1053,46 +1258,34 @@ onUnmounted(() => {
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: var(--sp-xs);
-  width: 188px;
+  gap: 2px;
+  width: 190px;
   flex: none;
   min-height: 0;
-  padding: var(--sp-md) var(--sp-sm);
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--bg-elevated) 42%, var(--bg-surface)) 0%,
-    var(--bg-surface) 72%
-  );
-  border: 1px solid var(--line);
+  padding: 12px 10px;
+  background: var(--glass);
+  background-color: var(--surface-glass);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  border: 1px solid var(--card-outline);
   border-radius: var(--r-lg);
-  box-shadow: inset 0 1px 0 var(--edge-top), var(--card-shadow);
+  box-shadow: inset 0 1px 0 var(--edge-top), var(--panel-shadow);
   overflow-y: auto;
 }
-.rail::after {
-  content: "";
-  margin-top: auto;
-  height: 132px;
-  flex: none;
-  pointer-events: none;
-  background: radial-gradient(
-    70% 70% at 50% 100%,
-    color-mix(in srgb, var(--brand) 12%, transparent),
-    transparent 72%
-  );
-}
 .rail-item {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: var(--sp-sm);
-  min-height: var(--ctl-h);
-  padding: 0 var(--sp-sm);
+  gap: 10px;
+  min-height: 34px;
+  padding: 0 8px;
   border: none;
   border-radius: var(--r-sm);
   background: transparent;
   color: var(--text-2);
   font-family: var(--font-family);
-  font-size: var(--fs-body);
-  line-height: var(--lh-body);
+  font-size: var(--fs-aux);
+  line-height: var(--lh-aux);
   text-align: left;
   cursor: pointer;
   transition: background var(--mo-fast) var(--ease), color var(--mo-fast) var(--ease);
@@ -1101,16 +1294,41 @@ onUnmounted(() => {
   background: var(--bg-hover);
   color: var(--text-1);
 }
+/* 选中项：中性抬一档底 + 加粗字 + 左侧辅助青竖条（原型口径）。
+   不给整块刷品牌浅底 —— 左边竖条与图标已经是"当前在哪"的信号，
+   再铺一层红底会和右侧的品牌主按钮抢同一块注意力。 */
 .rail-item.active {
-  background: linear-gradient(
-    135deg,
-    color-mix(in srgb, var(--brand) 28%, transparent) 0%,
-    color-mix(in srgb, var(--brand) 10%, transparent) 100%
-  );
+  background: var(--bg-elevated);
   color: var(--text-1);
-  box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, var(--brand) 40%, transparent),
-    0 6px 16px color-mix(in srgb, var(--brand) 16%, transparent);
+  font-weight: var(--fw-semibold);
+}
+.rail-item.active::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 8px;
+  bottom: 8px;
+  width: 3px;
+  border-radius: 3px;
+  background: var(--alt);
+  box-shadow: 0 0 8px var(--glow-alt);
+}
+.rail-item.active .rail-ico {
+  color: var(--alt);
+}
+.rail-label {
+  flex: 1;
+  min-width: 0;
+}
+.rail-count {
+  flex: none;
+  color: var(--text-3);
+  font-family: var(--font-display);
+  font-size: var(--fs-note);
+  font-variant-numeric: tabular-nums;
+}
+.rail-item.active .rail-count {
+  color: var(--text-2);
 }
 .rail-item:focus-visible {
   outline: 2px solid var(--brand);
@@ -1120,31 +1338,50 @@ onUnmounted(() => {
   flex: none;
   display: inline-flex;
 }
-/* 内核给的设置分组 ↔ 界面自己的三项：断一道，读起来是"两类东西"而不是一长串。
-   只有发丝线、没有标题：分区名已经在按钮上了，再加一行小字就是抢注意力。 */
-.rail-rule {
+/* 内核给的设置分组 ↔ 界面自己的三项：用两行小标题分段，读起来是"两类东西"
+   而不是一长串八项。 */
+.rail-sec {
   flex: none;
-  height: 1px;
-  margin: var(--sp-sm) var(--sp-sm) var(--sp-xs);
-  background: var(--line);
+  padding: 8px 9px 4px;
+  color: var(--text-3);
+  font-family: var(--font-display);
+  font-size: var(--fs-note);
+  line-height: var(--lh-note);
+  font-weight: var(--fw-semibold);
+  letter-spacing: 0.13em;
+  user-select: none;
+}
+.rail-sec:first-child {
+  padding-top: 2px;
 }
 .panel {
   position: relative;
-  flex: 1;
+  flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
+  max-height: 100%;
   display: flex;
   flex-direction: column;
-  gap: var(--sp-md);
-  padding: var(--sp-lg);
-  border: 1px solid var(--line);
+  gap: var(--sp-sm);
+  padding: 18px 22px 16px;
+  border: 1px solid var(--card-outline);
   border-radius: var(--r-lg);
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--bg-elevated) 34%, var(--bg-surface)) 0%,
-    var(--bg-surface) 66%
-  );
+  background: var(--glass);
+  background-color: var(--surface-glass);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
   box-shadow: inset 0 1px 0 var(--edge-top), var(--panel-shadow);
+}
+.panel.is-diag {
+  flex: 1;
+  height: 100%;
+  max-height: none;
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+}
+.panel.is-diag .panel-head {
+  padding: 18px 22px 14px;
 }
 /*
   面板通高、宽度**铺满**（P10 起；P5~P9 是通高 + 宽度收 940）。
@@ -1162,11 +1399,16 @@ onUnmounted(() => {
 */
 /* 内容区自己滚：标题与保存按钮固定，下面多长都不顶破面板 */
 .panel-body {
-  flex: 1;
+  flex: 0 1 auto;
   min-height: 0;
   display: flex;
   flex-direction: column;
   overflow-y: auto;
+}
+.panel.is-diag .panel-body {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
 }
 /* ------------------------------------------------------ 机架分区
    一个分区 = 一个机架单元：横贯的分组头（图标 + 名 + 项数 + 一道延伸到底的
@@ -1181,24 +1423,160 @@ onUnmounted(() => {
   flex: 1;
   min-height: 0;
 }
-/* 开关分组保持 auto-fill 多列（宽屏两列、窄窗一列），但让行高随面板伸展，
-   宽屏下不再三行就收尾、把面板下半截留成一整片空底。 */
+/* 单列高密度参数行：标签与说明在左、控件在右，行与行之间只用一道发丝线。 */
 .rack-fill .items {
-  flex: 1;
-  align-content: stretch;
-  gap: var(--sp-xs);
+  flex: none;
+  align-content: start;
+  gap: 0;
 }
 .rack-fill .item {
-  min-height: 0;
-  padding: 6px var(--sp-md);
+  min-height: 60px;
+  padding: 12px 4px;
+  border: none;
+  border-radius: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  box-shadow: none;
 }
-@media (min-width: 1200px) {
-  .rack-fill .items {
-    gap: var(--sp-md);
-  }
-  .rack-fill .item {
-    padding: var(--sp-md) var(--sp-lg);
-  }
+
+/* ------------------------------------------------------ 日志（原型同款）
+   面板内不留内距：标题、参数行、运行日志与下沿读数都贴到面板边，
+   运行日志头与文件列用 --bg-hover 铺一层，正文落在 --bg-well 井里。 */
+.panel.is-log {
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+}
+.panel.is-log .panel-head {
+  padding: 18px 22px 14px;
+}
+.panel.is-log .panel-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+.panel.is-log .log-rack {
+  flex: none;
+}
+.panel.is-log .log-rack .item {
+  padding: 12px 22px;
+}
+.panel.is-log .rack-foot {
+  flex: none;
+  padding: 12px 22px;
+  border-top: 1px solid var(--line);
+  background: var(--bg-hover);
+}
+.ctl-select {
+  width: 150px;
+}
+.stepper-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-sm);
+}
+.stepper {
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--bg-well);
+  overflow: hidden;
+  transition: border-color var(--mo-fast) var(--ease), box-shadow var(--mo-fast) var(--ease);
+}
+.stepper:focus-within {
+  border-color: var(--brand);
+  box-shadow: 0 0 0 3px var(--brand-soft);
+}
+.stepper button {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 100%;
+  border: none;
+  background: transparent;
+  color: var(--text-3);
+  font-family: var(--font-display);
+  font-size: var(--fs-body);
+  line-height: 1;
+  cursor: pointer;
+  transition: background var(--mo-fast) var(--ease), color var(--mo-fast) var(--ease);
+}
+.stepper button:hover {
+  background: var(--bg-hover);
+  color: var(--text-1);
+}
+.stepper button:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: -2px;
+}
+.stepper input {
+  width: 46px;
+  height: 100%;
+  padding: 0;
+  border: none;
+  border-left: 1px solid var(--line);
+  border-right: 1px solid var(--line);
+  background: transparent;
+  color: var(--text-1);
+  font-family: var(--font-display);
+  font-size: var(--fs-aux);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  outline: none;
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+.stepper input::-webkit-outer-spin-button,
+.stepper input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+.unit {
+  min-width: 16px;
+  color: var(--text-3);
+  font-size: var(--fs-aux);
+}
+.logsec {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  margin-top: var(--sp-sm);
+  border-top: 1px solid var(--line);
+}
+.logsec-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-sm);
+  padding: 13px 22px 11px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-hover);
+  color: var(--text-2);
+  font-size: var(--fs-aux);
+  font-weight: var(--fw-semibold);
+}
+.logsec-ico {
+  display: inline-flex;
+  color: var(--text-3);
+}
+.logsec-head small {
+  margin-left: auto;
+  color: var(--text-3);
+  font-size: var(--fs-note);
+  font-weight: var(--fw-regular);
+}
+.rack-fill .item:last-child {
+  border-bottom: none;
+}
+.rack-fill .item::before {
+  display: none;
+}
+.rack-fill .item:hover,
+.rack-fill .item:focus-within {
+  background: color-mix(in srgb, var(--brand) 4%, transparent);
+  box-shadow: none;
 }
 .rack-head {
   display: flex;
@@ -1243,18 +1621,20 @@ onUnmounted(() => {
   font-weight: var(--fw-medium);
   color: var(--text-1);
 }
+.rack-foot-note {
+  margin-left: auto;
+  color: var(--text-3);
+  font-size: var(--fs-note);
+  line-height: var(--lh-note);
+}
 
-/* ------------------------------------------------------ 设置项卡片 */
+/* ------------------------------------------------------ 设置项（单列高密度行） */
 .items {
   flex: none;
   display: grid;
-  /* 卡片要的是"宽度自己长出列数"：auto-fill + 420px 下限 —— 1440 的窗口下是两列
-     （与记录页的格子同一档宽度），大屏上自动三列、四列，不用写断点。
-     下限不许再小：到 380 时 1440 就凑得出三列，每格只剩 380 出头，
-     「初始页面」那种输入框会被压得看不见自己填了什么。 */
-  grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
-  gap: var(--sp-md);
-  padding-bottom: var(--sp-xs);
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+  padding-bottom: 0;
 }
 .items > .tip-box,
 .items > .band-note {
@@ -1265,63 +1645,34 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--sp-md);
+  gap: var(--sp-lg);
   min-width: 0;
-  overflow: hidden;
-  /* 每一项是一张卡。P10 从"发丝线参数行"改回来（用户口径）：参数行那版在
-     铺满的面板上会散成一整片同色的墙，一行行读下来分不清哪儿换了一项；
-     卡片把边界还给每一项，宽度的问题交给列数去消化。
-     材质抬一档（--bg-elevated + 顶部内高光），圆角比面板小一级。 */
-  padding: var(--sp-md);
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  background: linear-gradient(
-    135deg,
-    color-mix(in srgb, var(--bg-elevated) 92%, var(--brand) 8%) 0%,
-    var(--bg-surface) 115%
-  );
-  background-color: var(--bg-surface);
-  box-shadow: inset 0 1px 0 var(--edge-top), var(--card-shadow);
-  transition:
-    border-color var(--mo-fast) var(--ease),
-    box-shadow var(--mo-fast) var(--ease);
+  padding: 12px 4px;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  transition: background var(--mo-fast) var(--ease);
 }
-.item::before {
-  content: "";
-  position: absolute;
-  right: -36px;
-  top: -48px;
-  width: 150px;
-  height: 150px;
-  border-radius: 50%;
-  background: radial-gradient(
-    circle,
-    color-mix(in srgb, var(--brand) 12%, transparent),
-    transparent 68%
-  );
-  pointer-events: none;
-  opacity: 0.85;
+.item:last-child {
+  border-bottom: none;
 }
-.item > * {
-  position: relative;
-  z-index: 1;
-}
-.item.wide {
-  grid-column: 1 / -1;
-}
-/* 指针或键盘落在这一张：只把边界提亮一档，不换底色 ——
-   卡片本来就靠材质分层，整块变色会把"卡片"读成"按钮"。 */
 .item:hover,
 .item:focus-within {
-  border-color: color-mix(in srgb, var(--brand) 38%, var(--line-strong));
-  box-shadow:
-    inset 0 1px 0 var(--edge-top),
-    0 10px 26px color-mix(in srgb, var(--brand) 10%, transparent);
+  background: color-mix(in srgb, var(--brand) 4%, transparent);
 }
 .item.column {
   flex-direction: column;
   align-items: stretch;
+  gap: 10px;
+  padding: 14px 4px;
+}
+.item.column .item-text {
+  flex-direction: row;
+  align-items: baseline;
   gap: var(--sp-sm);
+  flex-wrap: wrap;
+}
+.item .item-label {
+  font-weight: var(--fw-medium);
 }
 .item-text {
   display: flex;
@@ -1345,21 +1696,25 @@ onUnmounted(() => {
   gap: var(--sp-sm);
   flex: none;
 }
-/* 跨满一行的输入项：控件那侧吃掉剩余宽度并把内容推到右端，
-   否则一个 340px 的输入框会孤零零贴在说明文字旁边。 */
+/* 输入项：控件保持紧凑宽度、贴右对齐（原型口径：文本 256px、数字 112px）。
+   旧版让控件 flex:1 吃满剩余宽度，1440 下「INFO」这种短值会被拉成 520px 的横条，
+   标签与控件之间隔着一整片空白，看着像没排完。 */
 .item.wide .item-control {
-  flex: 1;
+  flex: none;
   min-width: 0;
   justify-content: flex-end;
 }
 .ctl-num {
-  width: 120px;
+  width: 112px;
   flex: none;
 }
 .ctl-text {
-  flex: 1;
-  min-width: 0;
-  max-width: 420px;
+  width: 256px;
+  flex: none;
+  max-width: none;
+}
+.item.wide .item-text {
+  max-width: 52%;
 }
 .dir-row {
   display: flex;
@@ -1367,6 +1722,18 @@ onUnmounted(() => {
   gap: var(--sp-sm);
   min-width: 0;
   flex: 1;
+}
+/* 目录选择行（save_dir）：输入框略宽一点给路径留位置，仍与右侧按钮贴在一起 */
+.item-control .dir-row {
+  flex: none;
+}
+.item-control .dir-row .ctl-text {
+  width: 300px;
+}
+/* 开关：选中态走辅助青渐变 + 微光（原型同款），尺寸由 naive.js 的 Switch 中号覆盖放大到 42×24 */
+.item-control :deep(.n-switch--active .n-switch__rail) {
+  background: linear-gradient(135deg, var(--alt), color-mix(in srgb, var(--alt) 68%, var(--bg-base)));
+  box-shadow: 0 2px 10px var(--alt-soft);
 }
 .panel-head {
   display: flex;
@@ -1393,6 +1760,14 @@ onUnmounted(() => {
   align-items: center;
   gap: var(--sp-sm);
 }
+.panel-meta {
+  color: var(--text-3);
+  font-family: var(--font-display);
+  font-size: var(--fs-note);
+  line-height: var(--lh-aux);
+  letter-spacing: 0.02em;
+  margin-right: var(--sp-sm);
+}
 /* 「有未保存的改动」：保存按钮已经置灰，这行字负责说清为什么 */
 .dirty-hint {
   font-size: var(--fs-note);
@@ -1411,6 +1786,116 @@ onUnmounted(() => {
   font-size: var(--fs-aux);
   color: var(--text-2);
 }
+.preview-val {
+  color: var(--alt);
+  font-family: var(--font-display);
+  font-size: var(--fs-aux);
+  word-break: break-all;
+}
+/* —— 外观：主题预览卡 + 中性抬底段控件（原型口径） —— */
+.themepick {
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+  flex: none;
+}
+.tcard {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  width: 150px;
+  height: auto;
+  padding: 9px;
+  text-align: left;
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  background: var(--surface-glass);
+  color: var(--text-2);
+  box-shadow: none;
+  transition: border-color var(--mo-fast) var(--ease), background var(--mo-fast) var(--ease),
+    box-shadow var(--mo-fast) var(--ease);
+}
+.tcard:hover {
+  border-color: var(--line-strong);
+  background: var(--bg-hover);
+  color: var(--text-1);
+}
+.tcard.active {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+  color: var(--text-1);
+  box-shadow: 0 0 0 1px var(--brand), 0 6px 20px -8px var(--glow-brand);
+}
+.tprev {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  height: 54px;
+  margin-bottom: 6px;
+  padding: 8px 8px 0;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  overflow: hidden;
+}
+.tcard.dark .tprev {
+  background: var(--media-bg);
+}
+.tcard.light .tprev {
+  background: var(--on-brand);
+}
+.tbar {
+  display: block;
+  height: 4px;
+  border-radius: var(--r-pill);
+}
+.tcard.dark .b1,
+.tcard.light .b1 {
+  width: 38%;
+  background: var(--brand);
+}
+.tcard.dark .b2 {
+  width: 72%;
+  background: color-mix(in srgb, var(--on-brand) 26%, transparent);
+}
+.tcard.dark .b3 {
+  width: 54%;
+  background: var(--alt);
+}
+.tcard.dark .b4 {
+  width: 84%;
+  background: color-mix(in srgb, var(--on-brand) 14%, transparent);
+}
+.tcard.light .b2 {
+  width: 72%;
+  background: color-mix(in srgb, var(--text-3) 32%, transparent);
+}
+.tcard.light .b3 {
+  width: 54%;
+  background: var(--alt);
+}
+.tcard.light .b4 {
+  width: 84%;
+  background: color-mix(in srgb, var(--text-3) 18%, transparent);
+}
+.tname {
+  color: var(--text-1);
+  font-size: var(--fs-aux);
+  line-height: var(--lh-aux);
+  font-weight: var(--fw-semibold);
+}
+.tsub {
+  color: var(--text-3);
+  font-size: var(--fs-note);
+  line-height: var(--lh-note);
+}
+/* 外观里的密度 / 动效段控件：选中档是中性抬一档的浮起件，不再刷品牌实心
+   （主题已经有预览卡占住品牌红，同一屏里两处红会互相抢）。 */
+.appearance-seg .seg-item.active {
+  background: var(--bg-elevated);
+  color: var(--text-1);
+  box-shadow: inset 0 1px 0 var(--edge-top), 0 1px 2px var(--well-depth);
+}
 .msg {
   font-size: var(--fs-aux);
 }
@@ -1421,12 +1906,29 @@ onUnmounted(() => {
   color: var(--warn);
 }
 .tip-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
   padding: var(--sp-sm) var(--sp-md);
   border: 1px solid var(--line);
   border-radius: var(--r-md);
   background: var(--bg-hover);
   color: var(--text-2);
   font-size: var(--fs-aux);
+}
+.tip-lead {
+  color: var(--text-3);
+  margin-right: 2px;
+}
+.tk {
+  padding: 2px 6px;
+  border-radius: var(--r-sm);
+  background: var(--bg-well);
+  color: var(--alt);
+  font-family: var(--font-display);
+  font-size: var(--fs-note);
+  line-height: var(--lh-note);
 }
 /* 说明带：跟设置格同一块底，但它是"读"的、不是"改"的，所以弱一档。
    不写这条的话它继承 .panel 的正文色，一整行满亮度的正文比开关还抢眼。 */
@@ -1487,36 +1989,113 @@ onUnmounted(() => {
 }
 
 /* -------------------------------------------------- 数据与诊断（R2 版式） */
-/* 面板高度跟窗口走：固定区块（摘要/路径/操作）在上，日志区吃掉剩余高度。
-   窗口再矮也是日志区先缩，缩到底才会轮到面板滚动。 */
+/* 诊断页上下分区：上半区是性能与运行读数，下半区通栏日志吃满剩余高度。
+   窗口再矮也是日志区先缩，缩到底（min-height 300px）才轮到面板自己滚。 */
 .diag {
   flex: 1;
   min-height: 0;
-  display: grid;
-  /* 左信息栏固定 340px（六块事实的阅读宽度够），右边日志吃掉剩下的全部 ——
-     改前是单列纵向堆叠，六块固定高度一路挤下来，1440 下面板 749px 里日志只剩
-     154px（用户 2026-10-17：「日志查看窗口太小了」）。 */
-  grid-template-columns: 340px minmax(0, 1fr);
-  gap: var(--sp-md);
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
 }
-/* 左栏自己滚：六块比一屏高时不许去挤日志（日志区的高度只由窗口决定）。 */
-.diag-side {
+.diag-top {
+  flex: none;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 22px;
+}
+.diag-perf {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px var(--sp-md);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--bg-hover);
+}
+.perf-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px var(--sp-md);
+}
+.perf-title {
+  color: var(--text-1);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-semibold);
+}
+.perf-sub {
+  color: var(--text-3);
+  font-size: var(--fs-note);
+}
+.perf-body {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(300px, 400px);
+  gap: var(--sp-md);
+  align-items: start;
+}
+.perf-stats {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.stat-block {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.stat-block-title {
+  color: var(--text-3);
+  font-size: var(--fs-note);
+}
+.stat-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px var(--sp-sm);
+}
+.stat {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+}
+.stat-label {
+  flex: none;
+  color: var(--text-3);
+  font-size: var(--fs-aux);
+}
+.stat-value {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-1);
+  font-size: var(--fs-aux);
+  font-weight: var(--fw-medium);
+}
+.diag-meta {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-sm);
+  align-items: start;
+}
+.diag-log {
+  flex: 1 1 0;
   min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--sp-md);
-  overflow-y: auto;
-  padding-right: 2px;
-}
-.strip {
-  flex: none;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px var(--sp-lg);
-  padding: var(--sp-sm) var(--sp-md);
-  border-radius: var(--r-md);
-  background: var(--bg-hover);
+  border-top: 1px solid var(--line);
 }
 .kv {
   display: inline-flex;
@@ -1542,8 +2121,8 @@ onUnmounted(() => {
   flex: none;
   display: flex;
   flex-direction: column;
-  gap: var(--sp-sm);
-  padding: var(--sp-sm) var(--sp-md);
+  gap: 4px;
+  padding: 6px var(--sp-md);
   border: 1px solid var(--line);
   border-radius: var(--r-md);
   background: var(--bg-hover);
@@ -1564,7 +2143,8 @@ onUnmounted(() => {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: var(--sp-md);
+  flex-wrap: wrap;
+  gap: 2px var(--sp-md);
 }
 .mem-title {
   color: var(--text-1);
@@ -1579,7 +2159,7 @@ onUnmounted(() => {
 .mem-rows {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
-  gap: 4px var(--sp-lg);
+  gap: 4px var(--sp-md);
 }
 .mem-row {
   display: flex;
@@ -1640,7 +2220,7 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: var(--sp-sm);
-  padding: 6px var(--sp-md);
+  padding: 3px var(--sp-md);
   border-bottom: 1px solid var(--line);
   min-width: 0;
 }
@@ -1669,90 +2249,99 @@ onUnmounted(() => {
   align-items: center;
   gap: var(--sp-sm);
 }
-.logs {
-  min-height: 150px;
-  display: flex;
-  align-items: stretch;
-  gap: var(--sp-md);
-  min-width: 0;
-}
-.log-side {
-  flex: 0 1 260px;
-  min-width: 180px;
-  display: flex;
-  flex-direction: column;
-  border: 1px solid var(--line);
-  border-radius: var(--r-md);
-  overflow: hidden;
-}
-.log-side-head {
+
+/* -------------------------------------------------- 浮动保存条（原型同款） */
+.savebar {
+  position: fixed;
+  left: 50%;
+  bottom: calc(18px + var(--sb-lift, 0px));
+  transform: translateX(-50%);
+  z-index: 60;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 6px var(--sp-md);
-  border-bottom: 1px solid var(--line);
-  font-size: var(--fs-aux);
+  gap: 10px;
+  padding: 8px 10px 8px 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-pill);
+  background: var(--bg-elevated);
+  box-shadow: inset 0 1px 0 var(--edge-top), var(--card-shadow);
   color: var(--text-2);
+  font-size: var(--fs-aux);
+  white-space: nowrap;
 }
-.log-files {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
+.sb-text b {
+  color: var(--brand-text);
+  font-weight: var(--fw-semibold);
 }
-.log-file {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--sp-sm);
-  width: 100%;
-  padding: 6px var(--sp-md);
-  border: none;
+.sb-ghost {
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-pill);
   background: transparent;
   color: var(--text-2);
   font-family: var(--font-family);
   font-size: var(--fs-aux);
-  text-align: left;
   cursor: pointer;
-  transition: background var(--mo-fast) var(--ease), color var(--mo-fast) var(--ease);
+  transition: border-color var(--mo-fast) var(--ease), color var(--mo-fast) var(--ease);
 }
-.log-file:hover {
-  background: var(--bg-hover);
+.sb-ghost:hover {
+  border-color: var(--line-strong);
   color: var(--text-1);
 }
-.log-file.active {
-  background: var(--brand-soft);
-  color: var(--brand-text);
-}
-.log-file .log-size {
-  flex: none;
-  color: var(--text-3);
-  font-size: var(--fs-note);
-}
-.log-main {
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
+.savebar :deep(.n-button) {
+  border-radius: var(--r-pill);
 }
 
 /* -------------------------------------------------- 响应式：窄窗堆叠 */
-/* 中宽（820~1280）：两栏还留得住，但右栏只剩 400 出头 —— 这时候日志的
-   「文件列 + 正文」再左右并排，正文就窄到每行只能放二十来个字符。改成文件列
-   在上（横向铺满、限高可滚），正文吃满整宽。 */
-@media (max-width: 1280px) {
-  .diag {
-    grid-template-columns: 300px minmax(0, 1fr);
+/* 桌面高度吃紧（<=880px）时诊断页上半区收紧：少留内距、更新副标题让位，
+   把高度让给下半区日志；外层仍不出现滚动条。 */
+@media (max-height: 880px) and (min-width: 1101px) {
+  .diag-top {
+    gap: 4px;
+    padding: 6px 22px;
   }
-  .logs {
-    flex-direction: column;
+  .diag-perf {
+    gap: 4px;
+    padding: 4px var(--sp-md);
   }
-  .log-side {
-    width: 100%;
-    flex: none;
+  .perf-stats {
+    gap: 2px;
   }
-  .log-files {
-    max-height: 150px;
+  .stat-block {
+    gap: 0;
+  }
+  .path-row {
+    padding: 1px var(--sp-md);
+  }
+  .update-box {
+    gap: 2px;
+    padding: 4px var(--sp-md);
+  }
+  .update-sub {
+    display: none;
+  }
+  .diag-log .logsec-head {
+    padding: 8px 22px 7px;
+  }
+}
+/* 中宽（<=1100）：性能卡片内部两列放不下，统计与内存改上下；路径与更新同样。
+   这时内容本身就比一屏高，允许面板自己滚，日志保底 220px。 */
+@media (max-width: 1100px) {
+  .perf-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .mem-rows {
+    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  }
+  .diag-meta {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .panel.is-diag .panel-body {
+    overflow-y: auto;
+  }
+  .diag-log {
+    min-height: 220px;
   }
 }
 
@@ -1775,8 +2364,8 @@ onUnmounted(() => {
   .rail-item {
     flex: none;
   }
-  /* 横排里那道分隔会变成一截断缝，读起来像"这儿缺了个按钮"，直接不要。 */
-  .rail-rule {
+  /* 横排里小标题会变成夹在按钮中间的孤立文字，和分隔线同理，直接不要。 */
+  .rail-sec {
     display: none;
   }
   /* 窄窗没有"另一半"可以并排，卡片退回一列：一行两张的话每格只剩 300px 出头，
@@ -1787,25 +2376,8 @@ onUnmounted(() => {
   .panel {
     flex: 1;
   }
-  /* 两栏在窄窗没有"另一半"可以并排：退回上下堆叠，日志保底 320px，
-     整块（左栏 + 日志）自己滚 —— 不许靠压日志换高度。 */
-  .diag {
-    grid-template-columns: minmax(0, 1fr);
-    overflow-y: auto;
-  }
-  .diag-side {
-    overflow: visible;
-  }
-  .logs {
-    flex-direction: column;
-    min-height: 320px;
-  }
-  .log-side {
-    width: 100%;
-    flex: none;
-  }
-  .log-files {
-    max-height: 180px;
+  .diag-log {
+    min-height: 240px;
   }
   .path-row {
     flex-wrap: wrap;
@@ -1816,4 +2388,68 @@ onUnmounted(() => {
    大屏那条断点（≥1800px 时面板 940→1420、两列→三列）随 P10 一起退场：
    面板已经铺满、`.items` 也是 auto-fill —— 列数由宽度自己长出来，
    再写一遍断点就是第二份事实，两边迟早对不上。 */
+@media (max-width: 720px) {
+  .page {
+    padding: 18px 16px 22px;
+  }
+  .body {
+    flex-direction: column;
+  }
+  .rail {
+    width: 100%;
+    max-height: 180px;
+  }
+  .panel {
+    width: 100%;
+    max-height: none;
+  }
+  .item {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .item.wide .item-text {
+    max-width: none;
+  }
+  .item.wide .item-control {
+    width: 100%;
+  }
+  .ctl-text {
+    flex: 1;
+    width: auto;
+  }
+  .ctl-select {
+    width: 100%;
+  }
+  .panel.is-log .panel-head,
+  .panel.is-diag .panel-head {
+    padding: 16px 16px 12px;
+  }
+  .diag-top {
+    padding: 10px 16px;
+  }
+  .stat-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .panel.is-log .log-rack .item {
+    padding: 12px 16px;
+  }
+  .panel.is-log .rack-foot {
+    padding: 12px 16px;
+  }
+  .logsec-head {
+    padding: 11px 16px 9px;
+  }
+  .item-control .dir-row .ctl-text {
+    flex: 1;
+    width: auto;
+  }
+  .themepick {
+    width: 100%;
+  }
+  .tcard {
+    flex: 1;
+    width: auto;
+  }
+}
 </style>

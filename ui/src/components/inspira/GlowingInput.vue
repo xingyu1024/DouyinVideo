@@ -19,7 +19,7 @@
  *
  * 用法：宿主给宽度，默认插槽里放输入控件。
  */
-import { computed, ref } from "vue";
+import { computed, onBeforeUnmount, ref } from "vue";
 
 const props = defineProps({
   glowColor: { type: String, default: "var(--brand)" },
@@ -31,6 +31,12 @@ const props = defineProps({
 
 const hostRef = ref(null);
 const point = ref({ x: 0, y: 0 });
+/** 追光只在焦点进来后可见：没聚焦时 pointermove 直接跳过，聚焦时按帧合并坐标，
+ *  不在每个鼠标事件里读一次 getBoundingClientRect + 重算渐变。 */
+let box = null;
+let raf = 0;
+let px = 0;
+let py = 0;
 
 const cssVars = computed(() => ({
   "--gi-glow": props.glowColor,
@@ -44,14 +50,40 @@ const glowStyle = computed(() => ({
 
 function onMove(event) {
   const host = hostRef.value;
-  if (!host) return;
-  const box = host.getBoundingClientRect();
-  point.value = { x: event.clientX - box.left, y: event.clientY - box.top };
+  if (!host || !host.matches(":focus-within")) return;
+  if (!box) box = host.getBoundingClientRect();
+  px = event.clientX - box.left;
+  py = event.clientY - box.top;
+  if (raf) return;
+  raf = requestAnimationFrame(() => {
+    raf = 0;
+    point.value = { x: px, y: py };
+  });
 }
+
+function onLeave() {
+  box = null;
+  if (raf) {
+    cancelAnimationFrame(raf);
+    raf = 0;
+  }
+}
+
+function onFocusIn() {
+  box = null;
+}
+
+onBeforeUnmount(() => {
+  if (raf) cancelAnimationFrame(raf);
+  raf = 0;
+});
 </script>
 
 <template>
-  <div ref="hostRef" class="glowing-input" :style="cssVars" @mousemove="onMove">
+  <div
+    ref="hostRef" class="glowing-input" :style="cssVars"
+    @mousemove="onMove" @mouseleave="onLeave" @focusin="onFocusIn"
+  >
     <div class="glowing-rim" :style="glowStyle" aria-hidden="true" />
     <div class="glowing-inner">
       <slot />

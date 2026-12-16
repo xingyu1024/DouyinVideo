@@ -102,7 +102,7 @@ TABLE_CARD_FIT = """
     const r = el.getBoundingClientRect();
     if (r.height > 0 && r.bottom > maxBottom && !clipped(el)) maxBottom = r.bottom;
   });
-  const view = card.querySelector('.n-scrollbar-container');
+  const view = card.querySelector('.v-vl') || card.querySelector('.n-scrollbar-container');
   const rows = card.querySelectorAll('tbody tr');
   const last = rows.length ? rows[rows.length - 1] : null;
   const cs = getComputedStyle(card);
@@ -450,8 +450,8 @@ def _check_authors(page, switch):
         '[data-test="authors-table"] th',
         "els => els.map(e => e.innerText.trim())",
     )
-    expected_cols = ["", "编号", "昵称", "链接", "作品数", "采集数", "已下载", "操作"]
-    check("清单表头就是约定的八列（头像 + 七项，没有次级信息列）",
+    expected_cols = ["编号", "昵称", "链接", "作品数", "采集数", "已下载", "操作"]
+    check("清单表头就是约定的七列（头像并入昵称格，没有次级信息列）",
           headers == expected_cols, f"实际 {headers}")
     check("清单有分页控件", page.locator('[data-test="authors-pagination"]').count() == 1)
     filters = page.eval_on_selector_all(
@@ -526,12 +526,13 @@ def _check_authors(page, switch):
                 "  };"
                 "}")
 
-        # 表格第一行的昵称（列序由上面的表头检查钉住：头像/编号/昵称/…）
+        # 表格第一行的昵称（列序由上面的表头检查钉住：编号/昵称/…；头像与昵称同格，
+        # 所以读昵称那一格里的 .name-text，不能读整格 innerText —— 那会把头像字也拼进去）
         first_nick = page.evaluate(
             "() => {"
             "  const tr = document.querySelector('[data-test=\"authors-table\"] tbody tr');"
-            "  const td = tr ? tr.querySelectorAll('td')[2] : null;"
-            "  return td ? td.innerText.trim() : '';"
+            "  const el = tr ? tr.querySelector('.name-text') : null;"
+            "  return el ? el.innerText.trim() : '';"
             "}")
         page.locator('[data-test="author-detail"]').first.click()
         page.wait_for_selector('[data-test="author-detail-drawer"]', timeout=8000)
@@ -724,6 +725,9 @@ def _check_records(page, switch):
     )
     check("下载记录分成「任务历史 / 作品记录」两栏",
           len(tabs) == 2, f"实际 {tabs}")
+    check("记录页没有分页条 / 每页条数下拉（分页已换成无限滚动）",
+          page.locator('[data-page="records"] [data-test="pager"]').count() == 0
+          and page.locator('[data-test="page-size"]').count() == 0)
     # 清空按钮各归各的标签页：用 data-test 定位，别按文案找（文案一改测试就废）
     # 注意：清空按钮只在有记录时渲染（count==0 显示空态提示）—— 用户清过
     # 任务历史后这里没有按钮是正常的，两种状态都算通过。
@@ -736,9 +740,10 @@ def _check_records(page, switch):
         digits = re.search(r"\d+", tabs[0] or "")
         run_count = int(digits.group()) if digits else -1
         runs = page.evaluate(RECORDS_RUNS_JS) or {}
-        # 这一页最多 page_size(10) 条，条数对得上才是"画的就是取回来的那份"
-        check("流水的节点就是这一页的任务，不多不少",
-              runs.get("nodes") == min(run_count, 10) and runs.get("nodes") > 0,
+        # 首批最多 page_size(20) 条（沙箱只有两条任务，到底了就是全部），
+        # 条数对得上才是"画的就是取回来的那份"
+        check("流水的节点数与已加载任务数一致（首批最多 20 条）",
+              runs.get("nodes") == min(run_count, 20) and runs.get("nodes") > 0,
               f"{runs.get('nodes')} 个节点 / 标签 {run_count} 条")
         check("流水的整行是一颗按钮，里面不再套链接或按钮",
               runs.get("allButtons") is True and runs.get("nested") == 0, str(runs))
@@ -797,6 +802,11 @@ def _check_records(page, switch):
     check("作品记录每行有删除按钮",
           row_delete == page.locator('[data-test="records-table"] tbody tr').count(),
           f"{row_delete} 个删除按钮")
+
+    def loaded_count():
+        text = page.text_content('[data-test="records-foot-note"]') or ""
+        m = re.search(r"已加载\s*(\d+)", text)
+        return int(m.group(1)) if m else -1
     fit = page.evaluate(TABLE_CARD_FIT, '[data-test="records-table"]') or {}
     check("作品记录表格包在卡片里、内容不越出卡片", fit.get("fits") is True, str(fit))
     check("作品记录卡片不越出页面", fit.get("cardInPage") is True, str(fit))
@@ -839,7 +849,7 @@ def _check_records(page, switch):
       return { gap: Math.round(pr.bottom
         - (parseFloat(cs.paddingBottom) || 0) - fr.bottom) };
     }""") or {}
-    check("表尾（清空 + 分页）钉在内容区下沿，不跟着表格缩到中间",
+    check("表尾（清空 + 已加载读数）钉在内容区下沿，不跟着表格缩到中间",
           isinstance(foot.get("gap"), int) and abs(foot["gap"]) <= 2, str(foot))
 
     # ---- 视图切换：表格 / 封面切的是"怎么摆"，不是"取哪些"
@@ -855,9 +865,11 @@ def _check_records(page, switch):
         # 首屏格子由 IntersectionObserver 放行，等一帧以上再看画面
         page.wait_for_timeout(900)
         grid = page.evaluate(RECORDS_GRID_JS) or {}
-        check("封面格数就是表格里那几行（切摆法不换取数），表格同时退场",
-              grid.get("items") == row_delete and grid.get("tableGone") is True,
-              f"{grid.get('items')} 格 / 表格 {row_delete} 行")
+        table_loaded = loaded_count()
+        check("封面视图与表格取的是同一份已加载数据，表格同时退场",
+              grid.get("items") > 0 and grid.get("tableGone") is True
+              and grid.get("items") <= table_loaded,
+              f"{grid.get('items')} 格（窗口）/ 已加载 {table_loaded} 条")
         check("每格都真的裹在镀膜卡里，标题与行内操作各一份",
               grid.get("sheets") == grid.get("items")
               and grid.get("titles") == grid.get("items")
@@ -1008,11 +1020,11 @@ def _check_records(page, switch):
         if page.locator('[data-test="run-filter"]').count():
             page.locator('[data-test="run-filter"] .chip-x').first.click()
             page.wait_for_timeout(800)
-        back = page.locator('[data-test="record-delete"]').count()
+        back = loaded_count()
         left = page.locator('[data-test="run-filter"]').count()
-        check("清掉任务筛选后筛选条退场，真数据又是原来那几行",
-              left == 0 and back == row_delete,
-              f"残留筛选条 {left} 条 / {back} 行（清掉前 {row_delete} 行）")
+        check("清掉任务筛选后筛选条退场，真数据又回到原来已加载的条数",
+              left == 0 and back == 20,
+              f"残留筛选条 {left} 条 / 已加载 {back} 条")
 
     # ---- 只按类型筛到零条：空态必须点名那一档，不能剩一句空的「下没有作品」
     page.route(zero_route, stub_zero_records)
@@ -1033,6 +1045,93 @@ def _check_records(page, switch):
         page.unroute(zero_route)
         # 桩把那两次取数都答成零条，撤销后要点一次重载把真数据填回来，
         # 否则后面「清掉筛选又是原来那几行」那类断言会读到一个空表。
+        page.locator('[data-test="records-reload"]').click()
+        page.wait_for_timeout(800)
+
+    # ---- 无限滚动：分页条退场，滚到底自动追加下一批（作品记录 / 封面 / 任务历史）
+    page.locator('[data-test="record-tabs"] .n-tabs-tab').nth(1).click()
+    page.wait_for_timeout(500)
+    if page.locator('[data-test="records-table"] tbody tr').count():
+        table_first = loaded_count()
+        dom_first = page.locator('[data-test="records-table"] tbody tr').count()
+        page.evaluate(
+            "() => { const t = document.querySelector('[data-test=\"records-table\"]');"
+            " const el = t && (t.querySelector('.v-vl') || t.querySelector('.n-scrollbar-container'));"
+            " if (el) el.scrollTop = el.scrollHeight; }")
+        page.wait_for_timeout(900)
+        table_second = loaded_count()
+        dom_second = page.locator('[data-test="records-table"] tbody tr').count()
+        check("作品记录滚到底自动加载下一批，虚拟滚动只保留可视行",
+              table_second > table_first and dom_second <= 24,
+              f"已加载 {table_first} → {table_second} / DOM {dom_first} → {dom_second} 行")
+        page.locator('[data-view="grid"]').click()
+        page.wait_for_timeout(800)
+        grid_first = loaded_count()
+        grid_dom_first = page.locator('[data-test="grid-item"]').count()
+        page.eval_on_selector(
+            ".grid-card", "el => { el.scrollTop = el.scrollHeight; }")
+        page.wait_for_timeout(900)
+        grid_second = loaded_count()
+        grid_dom_second = page.locator('[data-test="grid-item"]').count()
+        struts = page.locator(".grid-card .v-strut").count()
+        check("封面视图滚到底自动追加，虚拟窗口只挂可视 ±2 行",
+              grid_second > grid_first and struts == 2
+              and grid_dom_second < grid_second,
+              f"已加载 {grid_first} → {grid_second} / DOM {grid_dom_first} → {grid_dom_second} 格")
+        page.locator('[data-view="table"]').click()
+        page.wait_for_timeout(500)
+    else:
+        skip("作品记录无限滚动检查", "作品记录为空")
+
+    # 任务历史无限滚动：沙箱只有两条任务，用桩造 25 条（两页）验"滚到底追加"。
+    def stub_many_runs(route):
+        query = parse_qs(urlparse(route.request.url).query)
+        page_size = int((query.get("page_size") or ["20"])[0] or 20)
+        page_no = int((query.get("page") or ["1"])[0] or 1)
+        total = 25
+        pages = max(1, (total + page_size - 1) // page_size)
+        page_no = min(max(1, page_no), pages)
+        start = (page_no - 1) * page_size
+        end = min(start + page_size, total)
+        rows = [{
+            "id": 9000 + i,
+            "task_type": "download",
+            "target_label": f"桩任务 {i}",
+            "target_url": "",
+            "status": "completed",
+            "started_at": "2026-12-16 10:00:00",
+            "finished_at": "2026-12-16 10:00:10",
+            "total_count": 1, "success_count": 1,
+            "failed_count": 0, "skipped_count": 0,
+            "total_bytes": 1024, "trigger": "manual", "resumable": False,
+        } for i in range(start, end)]
+        route.fulfill(status=200, content_type="application/json", body=json.dumps({
+            "rows": rows, "count": total, "total": total,
+            "page": page_no, "pages": pages, "page_size": page_size,
+        }, ensure_ascii=False))
+
+    runs_route = re.compile(r"/api/runs\?")
+    page.route(runs_route, stub_many_runs)
+    try:
+        page.locator('[data-test="records-reload"]').click()
+        page.wait_for_timeout(900)
+        page.locator('[data-test="record-tabs"] .n-tabs-tab').nth(0).click()
+        page.wait_for_timeout(500)
+        runs_first = page.locator('[data-test="timeline"] .tl-row').count()
+        note = (page.text_content('[data-test="runs-foot-note"]') or "").strip()
+        check("任务历史首屏只取一批（20 条），脚注写已加载/总数",
+              runs_first == 20 and "已加载 20 / 25 条" in note,
+              f"{runs_first} 个节点 / 脚注「{note}」")
+        page.eval_on_selector(
+            ".tl-card", "el => { el.scrollTop = el.scrollHeight; }")
+        page.wait_for_timeout(900)
+        runs_second = page.locator('[data-test="timeline"] .tl-row').count()
+        more = (page.text_content('[data-test="runs-more"]') or "").strip()
+        check("任务历史滚到底自动追加下一批并停在全量",
+              runs_second == 25 and "已全部加载" in more,
+              f"{runs_first} → {runs_second} 个节点 / 状态「{more}」")
+    finally:
+        page.unroute(runs_route)
         page.locator('[data-test="records-reload"]').click()
         page.wait_for_timeout(800)
 
@@ -1415,7 +1514,7 @@ def _check_settings_and_tasks(page, home_input, row_count, switch):
     cols = page.evaluate(
         "() => { const el = document.querySelector('.items');"
         " return el ? getComputedStyle(el).gridTemplateColumns.split(' ').length : -1; }")
-    check("开关是多列一排（auto-fill：列数由宽度自己长出来）", cols >= 2, f"实际 {cols} 列")
+    check("开关组是单列高密度参数行", cols == 1, f"实际 {cols} 列")
 
     page.locator('[data-test="nav-appearance"]').first.click()
     page.wait_for_timeout(500)
@@ -1500,29 +1599,35 @@ def _check_settings_and_tasks(page, home_input, row_count, switch):
     check("合计与采样时刻都写在块尾",
           bool(mem) and "合计" in mem["foot"] and "采样于" in mem["foot"],
           str(mem and mem["foot"])[:160])
-    # ---- 诊断区版式：日志必须吃掉面板的绝大部分高度（用户 2026-10-17：
-    #      「日志查看窗口太小了」—— 改前 1440 下面板 749px、日志只有 154px，
-    #      因为六块事实单列纵向堆叠、日志只能吃剩下的渣）。现在是两栏：
-    #      左信息栏（自己滚）+ 右侧日志通高。
+    # ---- 诊断区版式：上半区放性能数据（摘要 + 内存），下半区通栏日志（用户
+    #      2026-12-16：「性能数据放到上半部分，日志显示也优化一下放到下半部分」）。
     geom = page.evaluate(
         "() => { const d = document.querySelector('[data-test=\"diag-panel\"]');"
         " if (!d) return null;"
-        " const side = d.querySelector('.diag-side');"
-        " const logs = d.querySelector('.logs');"
-        " if (!logs) return null;"
-        " return { diag: Math.round(d.getBoundingClientRect().height),"
-        "          logs: Math.round(logs.getBoundingClientRect().height),"
-        "          diagW: Math.round(d.getBoundingClientRect().width),"
-        "          side: side ? Math.round(side.getBoundingClientRect().width) : 0,"
-        "          logsW: Math.round(logs.getBoundingClientRect().width) }; }")
-    # 宽度也要钉住"并排"：只查 side >= 260 是白过的 —— 单列堆叠时它照样是满宽。
-    check("诊断区左侧是固定宽度的独立信息栏，与日志并排（不是上下堆叠）",
-          bool(geom) and 260 <= geom["side"] <= 420
-          and geom["logsW"] + geom["side"] + 8 <= geom["diagW"],
-          str(geom)[:200])
-    check("日志区吃掉诊断面板的绝大部分高度（两栏铺满）",
-          bool(geom) and geom["logs"] >= geom["diag"] * 0.85,
-          str(geom)[:200])
+        " const perf = d.querySelector('[data-test=\"diag-perf\"]');"
+        " const log = d.querySelector('[data-test=\"diag-log\"]');"
+        " const panel = log ? log.querySelector('[data-test=\"settings-log-panel\"]') : null;"
+        " const mem = d.querySelector('[data-test=\"mem-readout\"]');"
+        " if (!perf || !log || !panel || !mem) return null;"
+        " const r = (el) => el.getBoundingClientRect();"
+        " const dr = r(d);"
+        " return { diagH: Math.round(dr.height), diagW: Math.round(dr.width),"
+        "          perfTop: Math.round(r(perf).top - dr.top),"
+        "          perfBottom: Math.round(r(perf).bottom - dr.top),"
+        "          logTop: Math.round(r(log).top - dr.top),"
+        "          logH: Math.round(r(log).height),"
+        "          logW: Math.round(r(log).width),"
+        "          panelH: Math.round(r(panel).height),"
+        "          memInPerf: perf.contains(mem) }; }")
+    check("诊断区上半区是性能数据（运行摘要 + 进程内存），下半区是日志",
+          bool(geom) and geom["memInPerf"]
+          and geom["perfTop"] < geom["perfBottom"] <= geom["logTop"]
+          and geom["logTop"] >= geom["diagH"] * 0.4,
+          str(geom)[:240])
+    check("下半区日志通栏铺满并撑满剩余高度（文件列表 + 正文）",
+          bool(geom) and geom["logW"] >= geom["diagW"] * 0.85
+          and geom["panelH"] >= 180 and geom["logH"] >= 240,
+          str(geom)[:240])
 
     # 反向：这块只属于诊断页 —— 切到外观就不该还在（那会变成常驻读数）。
     page.locator('[data-test="nav-appearance"]').first.click()
@@ -1566,32 +1671,32 @@ def _check_settings_and_tasks(page, home_input, row_count, switch):
         "() => [...document.querySelectorAll('[data-page=\"settings\"] .item')]"
         ".slice(0, 3).map((el) => Math.round(el.getBoundingClientRect().top))"
     )
-    check("开关两项一排（第三项换到第二行）",
-          len(tops) == 3 and tops[0] == tops[1] < tops[2], str(tops))
+    check("开关逐行竖排",
+          len(tops) == 3 and tops[0] < tops[1] < tops[2], str(tops))
 
-    # 面板通高、宽度**铺满**内容区（P10）。旧口径是"宽度收在一栏 ≤940" ——
-    # 那条在铺满之后必然失效，改成量右沿：面板右沿要贴住内容区（.body）的右沿，
-    # 留出任何一条空都算没铺满。高度照旧跟 .body 等高（通高，不是按内容收）。
+    # 面板按内容收高、宽度**铺满**内容区：内容少的开关组下面留出页面底，
+    # 不再硬撑成一块通高空壳（原版精修口径）。
     pane = page.evaluate(
         "() => { const q = (s) => document.querySelector(`[data-page=\"settings\"] ${s}`)"
         ".getBoundingClientRect(); const b = q('.body'), p = q('.panel'), r = q('.rail');"
         "return [Math.round(p.height), Math.round(b.height), Math.round(p.width),"
         " Math.round(b.right - p.right), Math.round(r.height), Math.round(r.top - p.top)]; }"
     )
-    check("面板通高（与内容区等高）", abs(pane[0] - pane[1]) <= 1, str(pane))
+    check("面板按内容收高（不再硬撑通高）", pane[0] < pane[1], str(pane))
     check("面板宽度铺满内容区（右沿对齐，不再收 940）",
           pane[3] <= 1, str(pane))
-    # 两栏是"两张并排的卡"：导航卡同样通高、并与面板同一水平带（P11 起）。
-    check("导航卡与面板等高同带（并排两张卡，不是一条接地的侧栏）",
-          abs(pane[4] - pane[0]) <= 1 and abs(pane[5]) <= 1, str(pane))
-    # 设置项是一张张卡片，不是发丝线隔开的参数行（P10 用户口径）。
-    check("设置项是卡片（有底色 + 圆角，不是透明参数行）",
+    # 两栏各按内容收高、顶边对齐：左边导航卡与右边面板在同一水平带。
+    check("导航卡与面板顶边同带（两张并排的卡）",
+          abs(pane[5]) <= 1 and pane[4] < pane[1], str(pane))
+    # 设置项是发丝线隔开的单列高密度行，不是一张张带圆角的卡片。
+    check("设置项是发丝线参数行（无卡片底与圆角）",
           page.evaluate(
               "() => [...document.querySelectorAll('[data-page=\"settings\"] .item')]"
-              ".slice(0, 6).every((el) => {"
+              ".slice(0, 5).every((el) => {"
               " const s = getComputedStyle(el);"
-              " return parseFloat(s.borderTopLeftRadius) > 0"
-              " && s.backgroundColor !== 'rgba(0, 0, 0, 0)'; })"))
+              " return parseFloat(s.borderTopLeftRadius) === 0"
+              " && parseFloat(s.borderBottomWidth) > 0"
+              " && s.backgroundColor === 'rgba(0, 0, 0, 0)'; })"))
 
     # ---- 两个采集入口到底发没发对请求：把 /api/tasks 拦下来只看请求体。
     #      刻意不让内核真跑起来 —— 那会联网把用户整张清单下一遍，

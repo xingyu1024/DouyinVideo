@@ -18,20 +18,26 @@
  * 只在需要人工介入（登录 / 人机验证）或用户点主页链接时才占位置。
  * 之所以是"挪成 1×1"而不是隐藏，是因为隐藏会让页面停止渲染、采集随之卡住。
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { NButton, NInput, NModal, NTooltip } from "naive-ui";
+import { NButton, NTooltip } from "naive-ui";
 import AppIcon from "../components/AppIcon.vue";
-import BrowserDock from "../components/BrowserDock.vue";
 import StatusPipeline from "../components/StatusPipeline.vue";
-import TaskBar from "../components/TaskBar.vue";
-import TaskDetailDrawer from "../components/TaskDetailDrawer.vue";
-import UpdateDialog from "../components/UpdateDialog.vue";
 import AppBackground from "../components/AppBackground.vue";
 import CardSpotlight from "../components/inspira/CardSpotlight.vue";
-import { answerAsk, browser, dialogOpen, dialogStyle, downloading, hasDesktop, hasNews, loggedIn, openBrowser, popOverlay, post, pushOverlay, ready, session, task, taskbarHidden, taskbarTall, update } from "../api";
+import { browser, dialogOpen, downloading, hasDesktop, hasNews, loggedIn, openBrowser, overlayOpen, post, ready, session, setTheme, task, taskbarHidden, taskbarTall, update } from "../api";
 import { parkBrowserView } from "../utils/browser-view";
 import { avatarChar as pickAvatarChar } from "../utils/format";
+
+// 这些都不在首屏上：按需异步加载，把 Naive 的 Modal / Input / Tabs / Select /
+// Drawer / Scrollbar / Progress 与日志流整块从入口 chunk 里挪出去
+// （首屏只留外壳 + 当前页）。
+const AskModal = defineAsyncComponent(() => import("../components/AskModal.vue"));
+const BrowserDock = defineAsyncComponent(() => import("../components/BrowserDock.vue"));
+const CommandPalette = defineAsyncComponent(() => import("../components/CommandPalette.vue"));
+const TaskBar = defineAsyncComponent(() => import("../components/TaskBar.vue"));
+const TaskDetailDrawer = defineAsyncComponent(() => import("../components/TaskDetailDrawer.vue"));
+const UpdateDialog = defineAsyncComponent(() => import("../components/UpdateDialog.vue"));
 
 const router = useRouter();
 const route = useRoute();
@@ -70,6 +76,22 @@ const navIndex = computed(() => {
 
 function go(item) {
   if (route.path !== item.path) router.push(item.path);
+}
+
+/** Ctrl+K 命令面板；Ctrl+1..5 直达五页（输入框里也不会误打字）。 */
+function onShortcut(event) {
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey
+    && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    if (paletteOpen.value) paletteOpen.value = false;
+    else if (!overlayOpen.value) paletteOpen.value = true;
+    return;
+  }
+  if (!event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+  const index = Number(event.key) - 1;
+  if (!Number.isInteger(index) || index < 0 || index >= NAV.length) return;
+  event.preventDefault();
+  go(NAV[index]);
 }
 
 /**
@@ -119,7 +141,25 @@ const status = computed(() => {
  */
 const statusNote = computed(() => (!task.running ? task.detail || "" : ""));
 
+/** 标题栏主题开关：与设置页「外观」读写同一个偏好（session.theme + setTheme）。 */
+const isLight = computed(() => session.theme === "light");
+function toggleTheme() {
+  setTheme(isLight.value ? "dark" : "light");
+}
+
 const detailOpen = ref(false);
+const paletteOpen = ref(false);
+/** 提问 / 命令面板 / 抽屉 / 停靠面板 / 更新弹框首次出现时才挂载（之后常驻以保留关闭动画与状态）。 */
+const askMounted = ref(Boolean(task.ask));
+const paletteMounted = ref(false);
+const detailMounted = ref(false);
+const browserMounted = ref(false);
+const updateMounted = ref(Boolean(dialogOpen.value));
+watch(paletteOpen, (open) => { if (open) paletteMounted.value = true; });
+watch(() => task.ask, (ask) => { if (ask) askMounted.value = true; });
+watch(detailOpen, (open) => { if (open) detailMounted.value = true; });
+watch(() => browser.open, (open) => { if (open) browserMounted.value = true; });
+watch(dialogOpen, (open) => { if (open) updateMounted.value = true; });
 
 /* —— 图标轨底部的账号位 ——
    登录态与主页的「去登录」同一个口径，都以内核的 logged_in 为准（看有没有
@@ -183,48 +223,15 @@ const dockBottom = computed(() => {
   return `var(${taskbarTall.value ? "--transport-h-tall" : "--transport-h"})`;
 });
 
-// 内核提问：模态开着时把原生浏览器视图挪走（原生层不吃 z-index），输入值本地暂存
-const askValue = ref("");
-
-/**
- * 遮罩计数按**状态迁移**加减，不按对象变化。
- *
- * task.ask 是整体替换的：内核连着问两次（第二次在前一个弹窗还开着时就到了）
- * 会让 watch 再次拿到一个真值。若照"见到真值就 push"写，就会 push 两次却只
- * pop 一次 —— 计数只增不减，原生视图被永久停在 1×1（见 stores/ui.js 的说明，
- * 表现是「去登录」点了没反应，只能重启界面）。
- */
-let askOpen = false;
-watch(
-  () => task.ask,
-  (ask) => {
-    const now = Boolean(ask);
-    if (now === askOpen) return;
-    askOpen = now;
-    if (now) {
-      askValue.value = "";
-      pushOverlay();
-    } else {
-      popOverlay();
-    }
-  }
-);
-
-// 提问弹窗还开着就被卸载时补一次 pop，否则遮罩计数只增不减（见 stores/ui.js）
+// 提问弹窗的遮罩计数由 AskModal 自己跟着 task.ask 的状态迁移管理（见该组件）。
 onBeforeUnmount(() => {
-  if (askOpen) {
-    askOpen = false;
-    popOverlay();
-  }
+  window.removeEventListener("keydown", onShortcut);
 });
-
-function submitAsk() {
-  answerAsk(askValue.value);
-}
 
 onMounted(() => {
   // 启动时把原生视图停到角落，保证它不挡界面（停着的视图仍在渲染，采集不受影响）
   if (!browser.open) parkBrowserView();
+  window.addEventListener("keydown", onShortcut);
 });
 </script>
 
@@ -278,6 +285,36 @@ onMounted(() => {
       </div>
 
       <div class="app-no-drag flex shrink-0 items-center gap-1">
+        <!-- 命令面板入口：Ctrl+K 是桌面应用的通用肌肉记忆，这里也给一枚可点的。 -->
+        <n-tooltip trigger="hover" placement="bottom">
+          <template #trigger>
+            <n-button
+              quaternary size="small" circle data-test="open-palette"
+              aria-label="命令面板" aria-keyshortcuts="Control+K"
+              @click="paletteOpen = true"
+            >
+              <template #icon><AppIcon name="search" :size="15" /></template>
+            </n-button>
+          </template>
+          命令面板（Ctrl+K）
+        </n-tooltip>
+
+        <!-- 主题开关：夜航 / 晨光两档一键切换，与设置页「外观」同一个偏好源。
+             形状是原型里的滑钮（太阳在左、月亮在右），点一下整屏即时换肤。 -->
+        <button
+          type="button"
+          class="theme-toggle app-no-drag" :class="{ light: isLight }"
+          data-test="theme-toggle"
+          :title="isLight ? '切换到夜航 · 暗色主题' : '切换到晨光 · 浅色主题'"
+          :aria-label="isLight ? '切换到夜航 · 暗色主题' : '切换到晨光 · 浅色主题'"
+          :aria-pressed="isLight"
+          @click="toggleTheme"
+        >
+          <span class="theme-knob" aria-hidden="true" />
+          <AppIcon name="sun" :size="13" class="theme-sun" />
+          <AppIcon name="moon" :size="13" class="theme-moon" />
+        </button>
+
         <!-- 任务详情常驻：以前只有打开内嵌浏览器才点得到，任务跑完或没开浏览器
              就彻底没入口了。它看的是实时日志与进度，本来就与浏览器无关。 -->
         <n-tooltip trigger="hover" placement="bottom">
@@ -324,12 +361,13 @@ onMounted(() => {
              放在按钮之前，绝对定位不参与 flex 布局，也不接点击。 -->
         <span class="nav-rail" :style="{ '--nav-index': navIndex }" aria-hidden="true" />
         <button
-          v-for="item in NAV" :key="item.key"
+          v-for="(item, index) in NAV" :key="item.key"
           class="nav-item"
           :class="{ active: current === item.key }"
           :data-view="item.key"
           :aria-label="item.label"
           :aria-current="current === item.key ? 'page' : undefined"
+          :aria-keyshortcuts="`Control+${index + 1}`"
           @click="go(item)"
         >
           <!-- 光标追光：只在掠过时亮一点，选中态仍走品牌浅底，不抢语义 -->
@@ -338,7 +376,9 @@ onMounted(() => {
           <!-- 标签浮出：图标轨上不放文字，但"这摞横线是什么"不能靠猜。
                绝对定位贴在主人右侧、不吃点击，所以 .nav 必须 overflow: visible，
                否则浮出框会被侧栏自己的滚动裁掉。 -->
-          <span class="nav-label" aria-hidden="true">{{ item.label }}</span>
+          <span class="nav-label" aria-hidden="true">
+            {{ item.label }}<span class="nav-key">Ctrl+{{ index + 1 }}</span>
+          </span>
         </button>
 
         <div class="mt-auto nav-foot">
@@ -389,7 +429,7 @@ onMounted(() => {
         </div>
       </main>
 
-      <BrowserDock />
+      <BrowserDock v-if="browserMounted" />
     </div>
 
     <!-- ---------------------------------------------------- 底部走带条 -->
@@ -399,36 +439,17 @@ onMounted(() => {
 
     <!-- 内核提问：需要用户当场输入的情境（例如等待超时后重新索取链接）。
          走 Naive 的模态而不是自己搭浮层 —— 遮罩、焦点陷阱、Esc 都由组件负责。 -->
-    <n-modal
-      :show="Boolean(task.ask)" preset="card" :style="dialogStyle" :bordered="false"
-      :mask-closable="false" :closable="false" data-test="ask-modal"
-    >
-      <template #header>
-        <div class="flex items-center gap-2">
-          <AppIcon name="terminal" :size="16" />
-          <span>需要输入</span>
-        </div>
-      </template>
-      <!-- 间距交给全局的 .fields：弹窗内容 teleport 到 body，scoped 里写不上。 -->
-      <div class="fields">
-        <p class="m-0 t-body t-mute">{{ task.ask?.prompt }}</p>
-        <n-input
-          v-model:value="askValue" placeholder="输入后回车提交，留空表示跳过"
-          data-test="ask-input" @keyup.enter="submitAsk"
-        />
-        <div class="flex justify-end gap-2">
-          <n-button size="small" data-test="ask-skip" @click="answerAsk('')">跳过</n-button>
-          <n-button size="small" type="primary" data-test="ask-submit" @click="submitAsk">
-            提交
-          </n-button>
-        </div>
-      </div>
-    </n-modal>
+    <AskModal v-if="askMounted" />
 
-    <TaskDetailDrawer v-model:show="detailOpen" />
+    <CommandPalette
+      v-if="paletteMounted" v-model:show="paletteOpen"
+      @detail="detailOpen = true"
+    />
+
+    <TaskDetailDrawer v-if="detailMounted" v-model:show="detailOpen" />
 
     <!-- 更新弹框挂在外壳上：它不属于任何一页，自动检查发现新版时人在哪都点得到。 -->
-    <UpdateDialog />
+    <UpdateDialog v-if="updateMounted" />
   </div>
 </template>
 
@@ -441,22 +462,20 @@ onMounted(() => {
     radial-gradient(900px 560px at 4% 112%, var(--ambient-b), transparent 68%);
 }
 header[data-test="titlebar"] {
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--bg-elevated) 62%, transparent) 0%,
-    var(--bg-surface) 100%
-  );
+  background: var(--topbar);
+  backdrop-filter: blur(22px) saturate(160%);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
   border-bottom-color: var(--line);
+  transition: background var(--mo-slow) var(--ease), border-color var(--mo-slow) var(--ease);
 }
 header[data-test="titlebar"] .brand-mark {
-  width: 30px;
-  height: 30px;
-  background: linear-gradient(135deg, var(--brand-hover), var(--brand-active));
+  width: 32px;
+  height: 32px;
+  background: linear-gradient(140deg, var(--brand-hover), var(--brand-active) 72%);
   color: var(--on-brand);
   box-shadow:
     inset 0 1px 0 color-mix(in srgb, var(--on-brand) 30%, transparent),
-    0 0 0 1px color-mix(in srgb, var(--brand) 35%, transparent),
-    0 6px 18px color-mix(in srgb, var(--brand) 35%, transparent);
+    0 8px 20px -8px var(--glow-brand);
 }
 header[data-test="titlebar"] .t-glow {
   background-image: none;
@@ -478,16 +497,18 @@ header[data-test="titlebar"] .t-glow {
   display: flex;
   align-items: center;
   gap: var(--sp-sm);
-  height: 24px;
-  padding: 0 10px;
+  height: 26px;
+  padding: 0 11px;
   border: 1px solid var(--line);
   border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--bg-surface) 55%, transparent);
   font-size: var(--fs-aux);
   line-height: var(--lh-aux);
   color: var(--text-2);
   max-width: 520px;
   overflow: hidden;
   white-space: nowrap;
+  transition: border-color var(--mo-normal) var(--ease), background var(--mo-normal) var(--ease);
 }
 .pill .dot {
   width: 6px;
@@ -570,7 +591,7 @@ header[data-test="titlebar"] .t-glow {
    项高与间距在这里定死，光条的位移由这两个数算出来 —— 原来 36px 项高写在
    .nav-item、38px 一档写在 .nav-rail，改一个忘另一个光条就错位半格。 */
 .nav {
-  --nav-item-h: 40px;
+  --nav-item-h: 42px;
   --nav-gap: 4px;
   position: relative;
   width: var(--nav-w);
@@ -579,16 +600,15 @@ header[data-test="titlebar"] .t-glow {
   flex-direction: column;
   align-items: center;
   gap: var(--nav-gap);
-  padding: var(--sp-md) 0;
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--bg-surface) 86%, var(--bg-elevated)) 0%,
-    var(--bg-surface) 100%
-  );
+  padding: var(--sp-md) 0 14px;
+  background: var(--rail);
+  backdrop-filter: blur(22px) saturate(160%);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
   border-right: 1px solid var(--line);
   /* 必须是 visible：标签浮出框贴在主人右侧、伸到轨道外面，
      侧栏一开 overflow 就把它裁成半截字。四项 + 底部两枚，任何窗口高度都放得下。 */
   overflow: visible;
+  transition: background var(--mo-slow) var(--ease), border-color var(--mo-slow) var(--ease);
 }
 .nav-item {
   position: relative;
@@ -597,26 +617,28 @@ header[data-test="titlebar"] .t-glow {
   width: var(--nav-item-h);
   height: var(--nav-item-h);
   border: none;
-  border-radius: var(--r-md);
+  border-radius: calc(var(--r-md) + 3px);
   background: transparent;
-  color: var(--text-2);
+  color: var(--text-3);
   cursor: pointer;
-  transition: background var(--mo-fast) var(--ease), color var(--mo-fast) var(--ease);
+  transition:
+    background var(--mo-fast) var(--ease),
+    color var(--mo-fast) var(--ease),
+    transform var(--mo-fast) var(--ease);
 }
 .nav-item:hover {
   background: var(--bg-hover);
   color: var(--text-1);
 }
+.nav-item:active {
+  transform: scale(0.94);
+}
 .nav-item.active {
-  background: linear-gradient(
-    135deg,
-    color-mix(in srgb, var(--brand) 30%, transparent) 0%,
-    color-mix(in srgb, var(--brand) 12%, transparent) 100%
-  );
-  color: var(--text-1);
+  background: var(--brand-soft);
+  color: var(--brand);
   box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, var(--brand) 45%, transparent),
-    0 8px 20px color-mix(in srgb, var(--brand) 20%, transparent);
+    inset 0 0 0 1px color-mix(in srgb, var(--brand) 28%, transparent),
+    0 6px 20px -6px var(--glow-brand);
 }
 /* 选中光条：从 ::before 的一小截竖条换成整条唯一的绝对定位元素。
    只有"会滑"才传递信息 —— 每行各自画一根的话，切换时是两处颜色同时变，
@@ -630,9 +652,7 @@ header[data-test="titlebar"] .t-glow {
   height: 22px;
   border-radius: 0 3px 3px 0;
   background: var(--brand);
-  /* 内圈品牌红、外圈点缀青：两层不同半径的辉光叠一起，
-     单色光晕在深空底上看着像没开灯，双色才有"这条边在发光"的感觉 */
-  box-shadow: 0 0 8px var(--glow-brand), 0 0 18px var(--glow-alt);
+  box-shadow: 0 0 12px var(--glow-brand);
   transform: translateY(calc(var(--nav-index) * (var(--nav-item-h) + var(--nav-gap))));
   transition: transform var(--mo-normal) var(--ease);
   pointer-events: none;
@@ -664,6 +684,13 @@ header[data-test="titlebar"] .t-glow {
   transform: translate(-4px, -50%);
   pointer-events: none;
   transition: opacity var(--mo-fast) var(--ease), transform var(--mo-fast) var(--ease);
+}
+.nav-key {
+  margin-left: var(--sp-sm);
+  color: var(--text-3);
+  font-family: var(--font-display);
+  font-size: var(--fs-note);
+  letter-spacing: 0.02em;
 }
 .nav-item:hover .nav-label,
 .nav-item:focus-visible .nav-label,
@@ -773,6 +800,58 @@ header[data-test="titlebar"] .t-glow {
 }
 .account-state.on {
   background: var(--ok);
+}
+
+/* 主题滑钮：太阳在左、月亮在右，圆钮跟着当前主题滑过去（原型同款）。
+   深色时太阳亮成品牌色，浅色时月亮亮成辅助青 —— 亮着的那一枚就是"现在是谁"。 */
+.theme-toggle {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 56px;
+  height: 28px;
+  margin: 0 4px;
+  padding: 0 7px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-pill);
+  background: var(--bg-elevated);
+  color: var(--text-3);
+  cursor: pointer;
+  transition: background var(--mo-normal) var(--ease), border-color var(--mo-normal) var(--ease);
+}
+.theme-toggle:hover {
+  border-color: var(--line-strong);
+}
+.theme-toggle .theme-sun,
+.theme-toggle .theme-moon {
+  position: relative;
+  z-index: 1;
+  transition: color var(--mo-normal) var(--ease);
+}
+.theme-toggle .theme-sun {
+  color: var(--brand-text);
+}
+.theme-toggle.light .theme-sun {
+  color: var(--text-3);
+}
+.theme-toggle.light .theme-moon {
+  color: var(--alt);
+}
+.theme-knob {
+  position: absolute;
+  top: 1px;
+  left: 1px;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--bg-surface);
+  border: 1px solid var(--line);
+  box-shadow: 0 2px 6px var(--well-depth);
+  transition: transform var(--mo-normal) var(--ease), background var(--mo-normal) var(--ease);
+}
+.theme-toggle.light .theme-knob {
+  transform: translateX(28px);
 }
 
 /* 窄窗：标题栏那半句说明先让位。图标轨已经是 64px，没有可收的了。 */

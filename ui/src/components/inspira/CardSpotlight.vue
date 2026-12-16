@@ -27,17 +27,34 @@ const hovering = ref(false);
 const mouseX = ref(-10000);
 const mouseY = ref(-10000);
 let host = null;
+/** 悬停期间盒子只量一次，pointermove 按帧合并写坐标：导航项一掠过就是几十个
+ *  mousemove，之前每个事件都读一次布局并触发一次组件重渲染。 */
+let hostRect = null;
+let raf = 0;
+let px = 0;
+let py = 0;
 
 function onMove(event) {
   if (!host) return;
-  const rect = host.getBoundingClientRect();
-  mouseX.value = event.clientX - rect.left;
-  mouseY.value = event.clientY - rect.top;
+  if (!hostRect) hostRect = host.getBoundingClientRect();
+  px = event.clientX - hostRect.left;
+  py = event.clientY - hostRect.top;
   hovering.value = true;
+  if (raf) return;
+  raf = requestAnimationFrame(() => {
+    raf = 0;
+    mouseX.value = px;
+    mouseY.value = py;
+  });
 }
 
 function onLeave() {
   hovering.value = false;
+  hostRect = null;
+  if (raf) {
+    cancelAnimationFrame(raf);
+    raf = 0;
+  }
   mouseX.value = -props.gradientSize * 10;
   mouseY.value = -props.gradientSize * 10;
 }
@@ -50,6 +67,10 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  if (raf) {
+    cancelAnimationFrame(raf);
+    raf = 0;
+  }
   if (!host) return;
   host.removeEventListener("mousemove", onMove);
   host.removeEventListener("mouseleave", onLeave);

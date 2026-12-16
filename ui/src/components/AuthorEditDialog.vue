@@ -8,7 +8,7 @@
  * ⚠ 改「主播名称」会联动磁盘目录名（只改目录、不改已下载的文件名），
  * 这是既有约定 —— 警示写在名称字段的注脚里，不靠按钮文案喊。
  */
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { NButton, NInput, NModal, useMessage } from "naive-ui";
 import AppIcon from "./AppIcon.vue";
 import { dialogStyle, popOverlay, pushOverlay, updateAuthor } from "../api";
@@ -22,6 +22,7 @@ const emit = defineEmits(["update:show", "saved"]);
 
 const message = useMessage();
 const nickname = ref("");
+const nameInput = ref(null);
 const homepage = ref("");
 const saveDir = ref("");
 const saving = ref(false);
@@ -40,17 +41,19 @@ const changed = computed(() => {
 
 watch(
   () => props.show,
-  (open) => {
+  (open, prev) => {
     if (open) {
       const row = props.record || {};
       nickname.value = row.nickname || "";
       homepage.value = row.homepage_url || "";
       saveDir.value = row.save_dir || "";
       pushOverlay();
-    } else {
+      nextTick(() => nameInput.value?.focus());
+    } else if (prev) {
       popOverlay();
     }
-  }
+  },
+  { immediate: true }
 );
 
 // 弹窗还开着就被卸载时补一次 pop，否则遮罩计数只增不减（见 stores/ui.js）
@@ -104,7 +107,10 @@ async function save() {
     <div class="fields">
       <label class="field">
         <span class="field-label">主播名称</span>
-        <n-input v-model:value="nickname" placeholder="抖音上的昵称" data-test="edit-nickname" />
+        <n-input
+          ref="nameInput" v-model:value="nickname"
+          placeholder="抖音上的昵称" data-test="edit-nickname"
+        />
         <span class="field-hint">改名会同步重命名磁盘目录，已下载的文件名不受影响</span>
       </label>
 

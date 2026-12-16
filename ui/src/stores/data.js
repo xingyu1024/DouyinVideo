@@ -5,10 +5,37 @@
  * 视图只读 state、调这里的动作，不再各自发请求。
  */
 
-import { reactive } from "vue";
+import { markRaw, reactive } from "vue";
 import { get, post, del } from "./http";
 import { notify } from "./ui";
 import { clearBrowserCookies } from "../utils/desktop";
+
+/** 记录页每次追加多少条（任务历史 / 作品记录共用）。固定值而不是下拉：
+ * 与媒体库的 `MEDIA_PAGE_SIZE` 同一条口径，翻页概念退场后不再需要每页条数旋钮。 */
+const RECORD_PAGE_SIZE = 20;
+const RUN_PAGE_SIZE = 20;
+
+/* 已加载记录的 id 集合：无限滚动每追加一批只查/加新来的那 20 条，
+   不必每次都从已加载的全部行重新建一个 Set（滚到几千条时是 O(n²) 的账）。
+   不放进 reactive：只是去重簿记，界面不读它。 */
+const seenRecordIds = new Set();
+const seenRunIds = new Set();
+
+function rememberIds(set, rows) {
+  set.clear();
+  for (const row of rows || []) set.add(row.id);
+}
+
+function appendFreshRows(curRows, incoming, seen) {
+  if (!Array.isArray(incoming) || !incoming.length) return curRows;
+  const fresh = [];
+  for (const row of incoming) {
+    if (seen.has(row.id)) continue;
+    seen.add(row.id);
+    fresh.push(row);
+  }
+  return fresh.length ? curRows.concat(fresh) : curRows;
+}
 
 export const data = reactive({
   settings: { groups: [] },
@@ -18,10 +45,12 @@ export const data = reactive({
     rows: [], total: 0, page: 1, pages: 1, page_size: 20,
     status: "all", keyword: "", sort: "default", counts: {},
   },
-  /** 下载记录 / 任务历史：都是服务端分页（page 从 1 起），默认每页 10 条 */
+  /** 下载记录 / 任务历史：服务端分页取数 + 前端无限滚动累积。
+   * `rows` 是已加载各页的累积，`page` 是已加载到第几页（下一页取 page + 1），
+   * `pages` 是总页数；筛选/排序一变由 refreshRecords / refreshRuns 回到第 1 页。 */
   records: {
-    rows: [], count: 0, page: 1, pages: 1, page_size: 10, run_id: 0,
-    // 筛选与排序档位。后端会原样回显，翻页后选中态不会丢
+    rows: [], count: 0, page: 1, pages: 1, page_size: RECORD_PAGE_SIZE, run_id: 0,
+    // 筛选与排序档位。后端会原样回显，加载更多后选中态不会丢
     author_uid: "", author_name: "", media_type: "", order: "published", dir: "desc",
   },
   /**
@@ -50,7 +79,7 @@ export const data = reactive({
     // 按主播筛：与记录页同一套 value（有 sec_uid 的用 uid，老数据只有昵称）
     author_uid: "", author_name: "",
   },
-  runs: { rows: [], count: 0, page: 1, pages: 1, page_size: 10 },
+  runs: { rows: [], count: 0, page: 1, pages: 1, page_size: RUN_PAGE_SIZE },
   logs: { rows: [], dir: "", current: "" },
   /** 待办清单（download_list）。它不再单独成页，"清单批量"任务仍读它。 */
   list: { rows: [], types: [], count: 0 },
@@ -160,7 +189,9 @@ export async function refreshAuthors(patch = {}) {
   const seq = nextSeq("authors");
   const result = await get(`/api/authors?${params.toString()}`);
   if (isStale("authors", seq)) return result;
-  if (result.rows) data.authors = result;
+  // 行对象只读不写：整份数组 markRaw，避免 Vue 给每行建深层响应式代理
+  // （媒体库一轮几千行时这份代理表本身就是可观的常驻开销）。
+  if (result.rows) data.authors = { ...result, rows: markRaw(result.rows) };
   return result;
 }
 
@@ -177,10 +208,26 @@ export async function getAuthorDetail(id) {
   return result;
 }
 
+/** 记录页的请求参数：筛选/排序/页大小都从 slice 原样带上，只有页码由调用方给。 */
+function recordParams(slice, page) {
+  return new URLSearchParams({
+    page: String(page),
+    page_size: String(slice.page_size),
+    run_id: String(slice.run_id || 0),
+    author_uid: slice.author_uid || "",
+    author_name: slice.author_name || "",
+    media_type: slice.media_type || "",
+    // 作品记录页默认按发布时间倒序；脏值由后端白名单回落
+    order: slice.order || "published",
+    dir: slice.dir || "desc",
+  });
+}
+
 /**
- * 下载记录：服务端分页。
- * patch 里传 page/page_size/run_id/author_uid/author_name/media_type，不传就沿用当前值
- * （翻页时不用每次都带全参数）。
+ * 下载记录：**重来一遍**（回到第 1 页、整份替换）。
+ * patch 里传 page_size/run_id/author_uid/author_name/media_type，不传就沿用当前值。
+ * 不传 page 就默认第 1 页 —— 无限滚动之后 slice 里的 page 是"已经滚到第几页"，
+ * 沿用它会变成"把第 3 页当成第一页"（媒体库 P10 踩过同一条，见 refreshMedia）。
  *
  * `media_type` 是逗号分隔的一组后端类型（与媒体库同一口径，翻译在视图侧做，
  * store 只负责带上带下）；后端回显时归并成「image_album,image」这种规范形，
@@ -194,7 +241,7 @@ export async function refreshRecords(patch = {}) {
   const { sort, ...rest } = patch;
   const query = Object.assign(
     {
-      page: data.records.page,
+      page: 1,
       page_size: data.records.page_size,
       run_id: data.records.run_id,
       author_uid: data.records.author_uid,
@@ -210,21 +257,41 @@ export async function refreshRecords(patch = {}) {
     query.order = field;
     query.dir = way;
   }
-  const params = new URLSearchParams({
-    page: String(query.page),
-    page_size: String(query.page_size),
-    run_id: String(query.run_id || 0),
-    author_uid: query.author_uid || "",
-    author_name: query.author_name || "",
-    media_type: query.media_type || "",
-    // 作品记录页默认按发布时间倒序；脏值由后端白名单回落
-    order: query.order || "published",
-    dir: query.dir || "desc",
-  });
   const seq = nextSeq("records");
-  const result = await get(`/api/records?${params.toString()}`);
+  const result = await get(`/api/records?${recordParams(query, query.page).toString()}`);
   if (isStale("records", seq)) return result;
-  if (result.rows) data.records = result;
+  if (result.rows) {
+    rememberIds(seenRecordIds, result.rows);
+    data.records = { ...result, rows: markRaw(result.rows) };
+  }
+  return result;
+}
+
+/**
+ * 无限滚动：取下一页并**追加**到已加载的 `rows` 后面（不替换）。
+ * 返回 null 表示这轮没加上（已到底 / 有更新的请求在飞 / 失败），调用方据此停手。
+ * 与媒体库同一条：按 id 去重，offset 分页在列表变动时同一行可能落在相邻两页。
+ */
+export async function loadMoreRecords() {
+  const cur = data.records;
+  if (cur.page >= cur.pages) return null;
+  const seq = nextSeq("records");
+  const result = await get(`/api/records?${recordParams(cur, cur.page + 1).toString()}`);
+  if (isStale("records", seq)) return null;
+  if (!result.rows) return null;
+  const merged = appendFreshRows(cur.rows, result.rows, seenRecordIds);
+  data.records = {
+    ...result,
+    rows: markRaw(merged),
+    // 老内核的回显可能少字段；筛选态以界面这一份为准，别在追加时被冲掉
+    run_id: cur.run_id,
+    author_uid: cur.author_uid,
+    author_name: cur.author_name,
+    media_type: cur.media_type,
+    order: cur.order,
+    dir: cur.dir,
+    page_size: cur.page_size,
+  };
   return result;
 }
 
@@ -271,6 +338,25 @@ export const MEDIA_KINDS = [
 /** 媒体库每页多少张。固定值而不是下拉：409 个文件翻 7 页就到底，
  * 多一个旋钮只是多一处要验的交互。 */
 export const MEDIA_PAGE_SIZE = 60;
+
+/**
+ * 媒体库只留这一屏墙真正会读的字段（MediaGrid / MediaPreview 的全部输入）。
+ * `/api/records` 每行还带 aweme_id / 状态 / 任务关联等十几列，全量累积进循环墙
+ * 只会白占内存（T14）；这里裁成 7 列，原始对象在响应返回后即可回收。
+ */
+const MEDIA_ROW_FIELDS = [
+  "id", "media_type", "file_path", "file_size", "title", "author_name", "file_exists",
+];
+
+function slimMediaRow(row) {
+  const out = {};
+  for (const key of MEDIA_ROW_FIELDS) out[key] = row[key];
+  return out;
+}
+
+function slimMediaRows(rows) {
+  return markRaw((rows || []).map(slimMediaRow));
+}
 
 /**
  * 媒体库的请求参数：档位 → `media_type` 白名单、排序 → order/dir、主播两条。
@@ -320,6 +406,7 @@ export async function refreshMedia(patch = {}) {
     // 把筛选清掉。
     data.media = {
       ...result,
+      rows: slimMediaRows(result.rows),
       media_type: query.media_type,
       sort: query.sort || "published:desc",
       author_uid: query.author_uid || "",
@@ -347,9 +434,13 @@ export async function loadMoreMedia() {
   if (isStale("media", seq)) return null;
   if (!result.rows) return null;
   const seen = new Set(data.media.rows.map((row) => row.id));
+  const merged = data.media.rows.concat(
+    result.rows.filter((row) => !seen.has(row.id)).map(slimMediaRow)
+  );
   data.media = {
     ...result,
-    rows: data.media.rows.concat(result.rows.filter((row) => !seen.has(row.id))),
+    // 累积数组只读：markRaw 避免给整库每一行套响应式代理（T14 的内存大头）
+    rows: markRaw(merged),
     // 后端的回显里没有这几个界面概念，沿用当前值
     media_type: cur.media_type,
     sort: cur.sort,
@@ -359,10 +450,10 @@ export async function loadMoreMedia() {
   return result;
 }
 
-/** 任务历史：分页约定与下载记录一致。 */
+/** 任务历史：分页约定与下载记录一致；不传 page 同样默认回第 1 页。 */
 export async function refreshRuns(patch = {}) {
   const query = Object.assign(
-    { page: data.runs.page, page_size: data.runs.page_size },
+    { page: 1, page_size: data.runs.page_size },
     patch
   );
   const params = new URLSearchParams({
@@ -372,7 +463,27 @@ export async function refreshRuns(patch = {}) {
   const seq = nextSeq("runs");
   const result = await get(`/api/runs?${params.toString()}`);
   if (isStale("runs", seq)) return result;
-  if (result.rows) data.runs = result;
+  if (result.rows) {
+    rememberIds(seenRunIds, result.rows);
+    data.runs = { ...result, rows: markRaw(result.rows) };
+  }
+  return result;
+}
+
+/** 无限滚动：任务历史取下一页并追加（与 loadMoreRecords 同一条去重/序号守卫）。 */
+export async function loadMoreRuns() {
+  const cur = data.runs;
+  if (cur.page >= cur.pages) return null;
+  const params = new URLSearchParams({
+    page: String(cur.page + 1),
+    page_size: String(cur.page_size),
+  });
+  const seq = nextSeq("runs");
+  const result = await get(`/api/runs?${params.toString()}`);
+  if (isStale("runs", seq)) return null;
+  if (!result.rows) return null;
+  const merged = appendFreshRows(cur.rows, result.rows, seenRunIds);
+  data.runs = { ...result, rows: markRaw(merged), page_size: cur.page_size };
   return result;
 }
 
@@ -462,14 +573,33 @@ export async function clearRecords() {
   return result;
 }
 
+/** 删完一条后把用户已经滚出来的那几页重新拼回来：删一行会让 offset 整体前移，
+ *  只刷新第 1 页会把滚了半天的列表打回一屏。 */
+async function reloadRecordsUpTo(page) {
+  await refreshRecords({ page: 1 });
+  for (let p = 2; p <= page && data.records.page < data.records.pages; p += 1) {
+    const result = await loadMoreRecords();
+    if (!result) break;
+  }
+}
+
+async function reloadRunsUpTo(page) {
+  await refreshRuns({ page: 1 });
+  for (let p = 2; p <= page && data.runs.page < data.runs.pages; p += 1) {
+    const result = await loadMoreRuns();
+    if (!result) break;
+  }
+}
+
 /**
  * 删一条下载记录。只删记录，磁盘文件不动 —— 这是既定约定，
  * 提示文案必须说清楚，否则用户会以为文件也没了。
  */
 export async function deleteRecord(id) {
+  const loadedPage = data.records.page;
   const result = await del(`/api/records/${id}`);
   if (result.ok) {
-    await Promise.all([refreshRecords(), refreshRecordFilters()]);
+    await Promise.all([reloadRecordsUpTo(loadedPage), refreshRecordFilters()]);
   } else {
     notify(false, "删除失败", result.error || "");
   }
@@ -478,8 +608,9 @@ export async function deleteRecord(id) {
 
 /** 删一条任务历史。该任务下的作品记录会解除关联，但不会被删。 */
 export async function deleteRun(id) {
+  const loadedPage = data.runs.page;
   const result = await del(`/api/runs/${id}`);
-  if (result.ok) await refreshRuns();
+  if (result.ok) await reloadRunsUpTo(loadedPage);
   else notify(false, "删除失败", result.error || "");
   return result;
 }

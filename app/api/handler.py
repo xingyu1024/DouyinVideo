@@ -24,6 +24,7 @@ from app.api.app import (
     ApiApp,
     _as_row,
     _within,
+    _within_any,
     previewable,
     setting_error,
 )
@@ -185,14 +186,20 @@ class ApiHandler(BaseHTTPRequestHandler):
 
     def _send(self, status: int, body: bytes, ctype: str,
               extra: Optional[Dict[str, str]] = None) -> None:
+        # 头合在一张表里再写：以前先无条件写一条 Cache-Control: no-store，再由
+        # extra 写第二条 —— 静态资源想给缓存头时会变成两条互相打架的响应头。
+        headers = {
+            "Content-Type": ctype,
+            "Content-Length": str(len(body)),
+            "Cache-Control": "no-store",
+        }
+        headers.update(self._cors_headers())
+        headers.update(extra or {})
         self.send_response(status)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        for key, value in {**self._cors_headers(), **(extra or {})}.items():
+        for key, value in headers.items():
             self.send_header(key, value)
         self.end_headers()
-        if self.command != "HEAD":
+        if self.command != "HEAD" and body:
             try:
                 self.wfile.write(body)
             except OSError:
@@ -286,7 +293,17 @@ class ApiHandler(BaseHTTPRequestHandler):
             ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon",
             ".woff2": "font/woff2", ".map": "application/json",
         }.get(target.suffix.lower(), "application/octet-stream")
-        self._send(200, target.read_bytes(), ctype)
+        # 构建产物里 assets/ 下是带内容哈希的文件名：内容一变文件名就变，可以
+        # 永久缓存；index.html 必须每次复核（它指向新的哈希文件）。以前一律
+        # no-store，每次刷新/重开窗口都要把 ~1MB 的入口 JS 重新读盘 + 重传。
+        info = target.stat()
+        etag = f'"s{info.st_size:x}-{info.st_mtime_ns:x}"'
+        is_asset = safe.startswith("assets/")
+        cache = "public, max-age=31536000, immutable" if is_asset else "no-cache"
+        headers = {"ETag": etag, "Cache-Control": cache}
+        if _etag_matches(self.headers.get("If-None-Match", ""), etag):
+            return self._send(304, b"", ctype, headers)
+        self._send(200, target.read_bytes(), ctype, headers)
 
     def _media(self) -> None:
         """把磁盘上的作品文件回给界面，供 <img>/<video> 直接加载。
@@ -320,7 +337,7 @@ class ApiHandler(BaseHTTPRequestHandler):
         target = target.resolve()
         # 与 /api/records 的 file_exists 同一套根（数据根 + save_dir 覆写），
         # 否则记录标着有文件、这里却因越界 403。
-        if not any(_within(target, root) for root in self.app._save_roots()):
+        if not _within_any(target, self.app._save_roots()):
             return self._fail("非法路径", 403)
         if not previewable(target):
             # 根以内不等于能读：数据根里除了作品还有 config\config.db（会话 cookie

@@ -33,10 +33,10 @@ import {
   update,
 } from "../api";
 
-watch(dialogOpen, (open) => {
+watch(dialogOpen, (open, prev) => {
   if (open) pushOverlay();
-  else popOverlay();
-});
+  else if (prev) popOverlay();
+}, { immediate: true });
 
 // 弹框还开着就被卸载时补一次 pop，否则遮罩计数只增不减（见 stores/ui.js）
 onBeforeUnmount(() => { if (dialogOpen.value) popOverlay(); });

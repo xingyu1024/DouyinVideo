@@ -371,6 +371,34 @@ class RecordsMixin:
             ")"
         ).fetchone()[0])
 
+    def record_author_summary(self, limit: int = RECORD_AUTHOR_LIMIT) -> tuple:
+        """一次扫表同时给出「按主播筛选」的选项与总项数（T13 的截断判断）。
+
+        原先接口层要依次跑 `list_record_authors()` 与 `record_author_total()`，
+        同一张表扫两遍、GROUP BY 做两次；窗口函数把总组数挂在每一行上，
+        LIMIT 只截断返回的行数，不影响 `SUM(COUNT(*)) OVER ()` 算出的全量总数。
+        口径与两个旧方法一致（空昵称不列、按 (sec_uid, 昵称) 归并、条数降序）。
+        """
+        sql = (
+            "SELECT author_sec_uid, author_name, COUNT(*) AS n, "
+            "COUNT(*) OVER () AS total FROM download_record "
+            "WHERE author_name <> '' "
+            "GROUP BY author_sec_uid, author_name "
+            "ORDER BY n DESC, author_name COLLATE NOCASE"
+        )
+        args: tuple = ()
+        if limit and limit > 0:
+            sql += " LIMIT ?"
+            args = (int(limit),)
+        rows = self.conn.execute(sql, args).fetchall()
+        total = int(rows[0]["total"]) if rows else 0
+        return (
+            [{"sec_uid": r["author_sec_uid"] or "",
+              "name": r["author_name"] or "",
+              "count": int(r["n"])} for r in rows],
+            total,
+        )
+
     def delete_download_record(self, record_id: int) -> bool:
         """删一条下载记录。只删记录，磁盘文件一律不动（界面提示也是这么写的）。"""
         with self.tx() as conn:

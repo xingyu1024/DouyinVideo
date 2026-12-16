@@ -43,21 +43,23 @@
  * 随行下发。手动拷进来的文件不在库里，这是知道的取舍 —— 扫盘那条路要另开接口，
  * 而且拿不到任何元数据，只能靠文件名。
  */
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { NButton, NSelect } from "naive-ui";
 import AppIcon from "../components/AppIcon.vue";
 import MediaGrid from "../components/MediaGrid.vue";
-import MediaPreview from "../components/MediaPreview.vue";
 import NumberTicker from "../components/inspira/NumberTicker.vue";
 import Sparkles from "../components/inspira/Sparkles.vue";
 import TextShimmer from "../components/inspira/TextShimmer.vue";
 import {
-  RECORD_SORTS, MEDIA_KINDS, data, loadMoreMedia, openPath,
+  RECORD_SORTS, MEDIA_KINDS, data, loadMoreMedia, notify, openPath,
   refreshMedia, refreshRecordFilters,
 } from "../api";
 // 预览按钮的置灰条件走共用模块：自己写 `row.file_exists === false` 是同一件事的
 // 第二份判断（少了"类型认得 + 有路径"两条），而这份判断只允许有一处（见 utils/media.js）。
 import { canPreview } from "../utils/media";
+
+// 预览弹窗只在点开作品时才需要（Naive Modal + 播放器逻辑不进首屏）
+const MediaPreview = defineAsyncComponent(() => import("../components/MediaPreview.vue"));
 
 /* —— 数据 ——
    store 里的 `data.media` 是**独立 slice**：不复用 `data.records`，
@@ -66,6 +68,14 @@ import { canPreview } from "../utils/media";
 const rows = computed(() => data.media.rows || []);
 const total = computed(() => data.media.count || 0);
 const sort = computed(() => data.media.sort || "published:desc");
+/** 数据集身份（换档 / 换排序 / 换主播才变）。交给 MediaGrid 做"清失败档案 +
+ *  取消在飞缩略图"的判据 —— 虚拟窗口每次跨行都会换掉 rows[0]，不能拿首行 id 当判据。 */
+const datasetKey = computed(() => [
+  data.media.media_type || "all",
+  data.media.sort || "published:desc",
+  data.media.author_uid || "",
+  data.media.author_name || "",
+].join("|"));
 
 /* —— 类型档 ——
    MEDIA_KINDS 是界面词汇与数据词汇之间唯一的一层翻译（「图片」一档要同时盖
@@ -99,6 +109,8 @@ const hasAny = computed(() => total.value > 0 || Object.keys(data.recordTypes ||
  * （`data-ready`），不用靠 sleep 去赌。
  */
 const ready = ref(false);
+/** 首次取数失败时的原因；有它时显示可重试的错误态，而不是一句"媒体库还是空的"。 */
+const loadError = ref("");
 
 /* 换档统一走这一条：取完数要 nextTick + rearm()。少了这一步，如果哨兵在换档前后
    **都**处于"已相交"（比如从一处滚到底，切到另一档也只有一屏多点），观察器收不到
@@ -107,9 +119,16 @@ const ready = ref(false);
    不清的话，从别处滚下来时那个 `scrollTop` 会直接落到新列表的几百行之后 ——
    屏幕上一片空，看起来像"筛完之后什么都没有"。 */
 async function switchFilter(patch) {
-  await refreshMedia({ page: 1, ...patch });
+  const result = await refreshMedia({ page: 1, ...patch });
+  if (!Array.isArray(result?.rows) && result?.error) {
+    loadError.value = result.error;
+    notify(false, "读取失败", result.error);
+  } else {
+    loadError.value = "";
+  }
   laps.value = 1;
   scrollTop.value = 0;
+  lastScrollRow = -1;
   // 锚点也要清：留着上一档的位置，下面的 measure 会把人拉回原来的高度
   anchorSlot = -1;
   appliedTop = -1;
@@ -298,6 +317,20 @@ const topStrut = computed(() => startRow.value * rowStride.value);
 const bottomStrut = computed(() =>
   Math.max(0, (totalRows.value - endRow.value) * rowStride.value + rowGap.value));
 
+/** 滚下去两行以上才露「回到顶部」：循环墙往下看很远时，一条回程比猛拉滚动条省事。 */
+const showBackTop = computed(() => rowStride.value > 0 && scrollTop.value > rowStride.value * 2);
+
+function backToTop() {
+  const card = gridCardEl.value;
+  if (!card) return;
+  card.scrollTop = 0;
+  appliedTop = 0;
+  anchorSlot = -1;
+  lastScrollRow = 0;
+  scrollTop.value = 0;
+  rearm();
+}
+
 /** 网格的 `:key`。写成具名函数而不是内联箭头：内联的话每渲染一次都是一个
     新函数，子组件的 props 就每次都"变了"。兜底回记录 id —— 还没量出行距时窗口
     整份收下，那一批是没有 `key` 的，缺了兜底会全撞成 "undefined"。 */
@@ -329,6 +362,14 @@ function measure() {
     rowGap.value = gap;
     rowStride.value = tile.getBoundingClientRect().height + gap;
   }
+  // 几何变了（缩放、首次量到行距）时把量化后的滚动位置重新对齐：窗口只认行号，
+  // 这里同步一次，startRow/endRow 才不会停在旧几何上。
+  if (rowStride.value > 0) {
+    const row = Math.floor(card.scrollTop / rowStride.value);
+    lastScrollRow = row;
+    const snapped = row * rowStride.value;
+    if (snapped !== scrollTop.value) scrollTop.value = snapped;
+  }
 }
 
 /**
@@ -352,7 +393,9 @@ function reanchor() {
     card.scrollTop = want;
     appliedTop = card.scrollTop;
   }
-  scrollTop.value = card.scrollTop;
+  const row = Math.floor(card.scrollTop / rowStride.value);
+  lastScrollRow = row;
+  scrollTop.value = row * rowStride.value;
 }
 
 /** 拖拽的第一帧就把锚点定下来 —— 之后每帧的行距/列数都在变，那时再取就成了
@@ -365,16 +408,28 @@ function captureAnchor() {
 
 let layoutWatch = null;
 let scrollRaf = 0;
+/** 上一次同步进 `scrollTop` 的行号。滚动量化用：同一行内滚来滚去不惊动响应式层。 */
+let lastScrollRow = -1;
 
-/* 滚动只抄一个数：`startRow` 是按步距取整的，所以一屏内滚来滚去它并不变，
-   下游的窗口（与整面墙的重排）自然也不会跟着抖。 */
+/* 滚动只抄一个数，而且**按行量化**：`startRow` 是按步距取整的，所以一屏内滚来滚去
+   它并不变；以前每帧都把原始像素写进响应式 `scrollTop`，下游虽然值没变，但依赖图
+   每帧都要重算一遍。现在只有跨过一整行才写一次，写进去的也是行首像素。 */
 function onScroll() {
   if (scrollRaf) return;
   scrollRaf = requestAnimationFrame(() => {
     scrollRaf = 0;
     const card = gridCardEl.value;
     if (!card) return;
-    scrollTop.value = card.scrollTop;
+    const stride = rowStride.value;
+    if (stride > 0) {
+      const row = Math.floor(card.scrollTop / stride);
+      if (row !== lastScrollRow) {
+        lastScrollRow = row;
+        scrollTop.value = row * stride;
+      }
+    } else if (scrollTop.value !== card.scrollTop) {
+      scrollTop.value = card.scrollTop;
+    }
     /* 位置不是我们刚设的那个 —— 通常是人滚的（或惯性），锚点作废，下次拖拽
        时重新取。但**拖拽期间不算**：那段时间里位置的变化是布局引起的（内容变矮
        时浏览器会把 scrollTop 夹回来），不是用户的意图。把它当成"用户滚了"就等于
@@ -521,23 +576,40 @@ function bindMore() {
 /* —— 预览：与记录页共用同一个组件 —— */
 const previewShow = ref(false);
 const previewRow = ref(null);
+/** 首次打开后才挂载弹窗组件（之后常驻以保留关闭动画）。 */
+const previewMounted = ref(false);
+watch(previewShow, (open) => { if (open) previewMounted.value = true; });
 
 function openPreview(row) {
   previewRow.value = row;
   previewShow.value = true;
 }
 
-onMounted(async () => {
-  // 页头的类型总览与「按主播筛选」的选项来自同一次请求（/api/records/filters）
+/** 首屏 / 重试：拉第一页与筛选项，记录失败原因；无论成败都放行 ready（否则卡在加载态）。 */
+async function reloadMedia() {
+  ready.value = false;
+  loadError.value = "";
   try {
-    await Promise.all([refreshMedia({ page: 1 }), refreshRecordFilters()]);
+    // 页头的类型总览与「按主播筛选」的选项来自同一次请求（/api/records/filters）
+    const [mediaRes] = await Promise.all([
+      refreshMedia({ page: 1 }),
+      refreshRecordFilters(),
+    ]);
+    if (!Array.isArray(mediaRes?.rows) && mediaRes?.error) loadError.value = mediaRes.error;
+  } catch (error) {
+    loadError.value = String(error?.message || error);
   } finally {
-    // 取数失败也要放行：卡在"正在读取"比空态更难看，而错误由 store 那边统一提示
+    // 取数失败也要放行：卡在"正在读取"比空态更难看
     ready.value = true;
   }
   await nextTick();
   // 先量再挂哨兵：行距量不出来时窗口整份收下，量出来之后才会收敛到一屏
   measure();
+  rearm();
+}
+
+onMounted(async () => {
+  await reloadMedia();
   // 尺寸变化走 onCardResize 那段事务：拖拽期间只重排、不取数（见那里的说明）
   layoutWatch = new ResizeObserver(onCardResize);
   if (gridCardEl.value) layoutWatch.observe(gridCardEl.value);
@@ -623,6 +695,7 @@ onBeforeUnmount(() => {
         <MediaGrid
           :rows="windowRows"
           :row-key="rowKeyOf"
+          :dataset-key="datasetKey"
           test-id="media-item"
           label="作品"
           :min="220"
@@ -646,6 +719,17 @@ onBeforeUnmount(() => {
         </MediaGrid>
         <div class="v-strut" :style="{ height: bottomStrut + 'px' }" aria-hidden="true" />
       </template>
+
+      <div v-else-if="!ready" class="sk-grid" aria-hidden="true" data-test="media-loading">
+        <div v-for="n in 12" :key="n" class="sk-tile" />
+      </div>
+
+      <div v-else-if="loadError" class="empty-state media-empty" data-test="media-error">
+        <div class="empty-icon"><AppIcon name="warning" :size="32" /></div>
+        <div class="empty-title">媒体库没读出来</div>
+        <div class="empty-desc">{{ loadError }}</div>
+        <n-button size="small" @click="reloadMedia">重试</n-button>
+      </div>
 
       <div v-else-if="ready" class="empty-state media-empty" data-test="media-empty">
         <!-- 撒完自己就停的一把星尘，不是常驻粒子：它要说的是"这里还空着"，
@@ -691,9 +775,20 @@ onBeforeUnmount(() => {
         </template>
         <template v-else>还没有文件</template>
       </span>
+      <n-button
+        v-if="showBackTop" quaternary size="small" data-test="media-backtop"
+        @click="backToTop"
+      >
+        <template #icon><AppIcon name="back" :size="14" /></template>
+        回到顶部
+      </n-button>
     </div>
 
-    <MediaPreview v-model:show="previewShow" :row="previewRow" />
+    <MediaPreview
+      v-if="previewMounted"
+      v-model:show="previewShow" :row="previewRow" :rows="rows"
+      @update:row="previewRow = $event"
+    />
   </div>
 </template>
 
@@ -708,12 +803,12 @@ onBeforeUnmount(() => {
   gap: var(--sp-md);
   height: 100%;
   min-height: 0;
-  padding: var(--sp-lg) var(--sp-xl) var(--sp-xl);
+  padding: 24px 30px 26px;
 }
 .head {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-end;
   justify-content: space-between;
   gap: var(--sp-md);
   flex: none;
@@ -721,13 +816,18 @@ onBeforeUnmount(() => {
 .head-id {
   display: flex;
   align-items: baseline;
-  gap: var(--sp-md);
+  gap: 14px;
   min-width: 0;
+  flex-wrap: wrap;
 }
 /* 总览那串数字用 display 字：它们是会变的数，不是句子 */
 .head-count {
   font-size: var(--fs-aux);
+  color: var(--text-3);
+}
+.head-count .num {
   color: var(--text-2);
+  font-weight: var(--fw-medium);
 }
 .sum-sep {
   margin: 0 4px;
@@ -746,22 +846,37 @@ onBeforeUnmount(() => {
   width: 168px;
 }
 
-/* 网格卡：与记录页的封面视图同一档材质（内凹井）—— 封面是嵌进去的，
-   卡片本身不该再浮一层。滚的是它，整页不滚。 */
+/* 网格直接落在页面底上：封面本身就是主角，外面不再包一层大卡片。
+   滚动条仍归这一层管（虚拟窗口的滚动容器不能换）。 */
 .grid-card {
   flex: 1 1 auto;
   min-height: 200px;
-  padding: var(--sp-lg);
-  border: 1px solid var(--line);
-  border-radius: var(--r-lg);
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--bg-elevated) 38%, var(--bg-surface)) 0%,
-    var(--bg-surface) 70%
-  );
-  box-shadow: inset 0 1px 0 var(--edge-top), var(--card-shadow);
+  padding: 2px 2px 12px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
   overflow-y: auto;
   overflow-x: hidden;
+  /* 虚拟窗口换行时上下撑杆高度会变，浏览器滚动锚定会跟着改 scrollTop，
+     和窗口自己的行号换算打架。关掉锚定，位置只由上面的 reanchor 管。 */
+  overflow-anchor: none;
+}
+/* 首屏读取中的静态骨架：与真实网格同列宽、同 3:4 比例，数据回来时位置不跳。
+   刻意不做扫光动画（常驻动画预算：运行前 0 个，见 DESIGN.md §5）。 */
+.sk-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: var(--sp-md);
+  align-content: start;
+}
+.sk-tile {
+  aspect-ratio: 3 / 4;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background:
+    linear-gradient(135deg, var(--fill-soft), transparent 62%),
+    var(--bg-surface);
 }
 /* 空态那一格要接住 Sparkles 那层绝对定位的星尘（层级靠 isolate 收在自己这儿，
    免得它钻到下面那层背景上）。 */
@@ -805,7 +920,7 @@ onBeforeUnmount(() => {
 
 @media (max-width: 720px) {
   .page {
-    padding: var(--sp-md) var(--sp-md) var(--sp-lg);
+    padding: 18px 16px 22px;
   }
   .head,
   .foot {

@@ -69,11 +69,11 @@ async function load() {
 
 watch(
   () => props.show,
-  (open) => {
+  (open, prev) => {
     if (open) {
       pushOverlay();
       load();
-    } else {
+    } else if (prev) {
       popOverlay();
       // 关掉就不再持有这一位：履历、覆写目录、备注都清走，切行重新拉
       loadSeq += 1;
@@ -82,7 +82,8 @@ watch(
       record.value = null;
       history.value = [];
     }
-  }
+  },
+  { immediate: true }
 );
 
 /* 开着的时候换 authorId（父层换行不关抽屉的话）：重新拉，别留着上一位。
