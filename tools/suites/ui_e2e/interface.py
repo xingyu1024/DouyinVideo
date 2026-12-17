@@ -1564,6 +1564,12 @@ def _check_settings_and_tasks(page, home_input, row_count, switch):
     ms = max((to_ms(x) for x in seg_time.split(",")), default=999)
     check("减动效落到 html[data-motion] 并把过渡压平",
           motion_state == "reduced" and ms <= 1, f"{motion_state} / {seg_time}")
+    prefs = page.evaluate(
+        "() => window.desktopAPI && window.desktopAPI.getUiPrefs ? window.desktopAPI.getUiPrefs() : null"
+    ) or {}
+    check("主题 / 密度 / 动效偏好写进数据根的 ui-prefs（跨重启保留，不再随随机端口丢）",
+          prefs.get("theme") == "light" and prefs.get("density") == "comfortable"
+          and prefs.get("motion") == "reduce", str(prefs))
 
     # 逐项切回默认，免得把偏好留在"浅色 + 舒适 + 减动效"影响后面的截图
     page.locator('[data-test="motion-seg"] [data-motion="full"]').click()

@@ -78,7 +78,40 @@ bindReconnect(async () => {
   await refreshHealth();
 });
 
+/**
+ * 桌面壳里偏好存在数据根的 ui-prefs.json（界面从随机端口加载，localStorage
+ * 会按端口分档，重启就丢）；浏览器调试态退回 localStorage。
+ */
+function readDesktopPrefs() {
+  try {
+    if (window.desktopAPI && typeof window.desktopAPI.getUiPrefs === "function") {
+      const prefs = window.desktopAPI.getUiPrefs();
+      return prefs && typeof prefs === "object" ? prefs : {};
+    }
+  } catch {
+    /* 桥没就绪时退回 localStorage */
+  }
+  return null;
+}
+
+function writePreference(prefKey, storageKey, value) {
+  try {
+    if (window.desktopAPI && typeof window.desktopAPI.setUiPrefs === "function") {
+      window.desktopAPI.setUiPrefs({ [prefKey]: value });
+    }
+  } catch {
+    /* 写文件失败只影响"下次记住"，不影响本次 */
+  }
+  try {
+    localStorage.setItem(storageKey, value);
+  } catch {
+    /* 隐私模式下写不进去，只影响"下次记住"，不影响本次 */
+  }
+}
+
 export function readStoredTheme() {
+  const prefs = readDesktopPrefs();
+  if (prefs && (prefs.theme === "light" || prefs.theme === "dark")) return prefs.theme;
   try {
     return localStorage.getItem(THEME_KEY) === "light" ? "light" : "dark";
   } catch {
@@ -88,6 +121,10 @@ export function readStoredTheme() {
 
 /** 密度只有两档，读错一律回紧凑（默认档也是令牌与 Naive 两侧的默认值）。 */
 export function readStoredDensity() {
+  const prefs = readDesktopPrefs();
+  if (prefs && (prefs.density === "comfortable" || prefs.density === "compact")) {
+    return prefs.density;
+  }
   try {
     return localStorage.getItem(DENSITY_KEY) === "comfortable" ? "comfortable" : "compact";
   } catch {
@@ -98,11 +135,7 @@ export function readStoredDensity() {
 /** 切换主题：写偏好 + 应用令牌 + 同步 Electron 窗口底色。 */
 export function setTheme(mode) {
   session.theme = mode === "light" ? "light" : "dark";
-  try {
-    localStorage.setItem(THEME_KEY, session.theme);
-  } catch {
-    /* 隐私模式下写不进去，只影响"下次记住"，不影响本次 */
-  }
+  writePreference("theme", THEME_KEY, session.theme);
   applyTokens(session.theme, session.density);
   return session.theme;
 }
@@ -115,11 +148,7 @@ export function setTheme(mode) {
  */
 export function setDensity(dens) {
   session.density = dens === "comfortable" ? "comfortable" : "compact";
-  try {
-    localStorage.setItem(DENSITY_KEY, session.density);
-  } catch {
-    /* 同上 */
-  }
+  writePreference("density", DENSITY_KEY, session.density);
   applyTokens(session.theme, session.density);
   return session.density;
 }

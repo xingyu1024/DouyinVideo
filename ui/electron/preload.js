@@ -10,6 +10,9 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("desktopAPI", {
   /** API 地址与令牌。界面所有 HTTP 请求都基于它。 */
   info: () => ipcRenderer.invoke("app:info"),
+  /** 界面偏好（主题 / 密度 / 动效）：存在数据根的 ui-prefs.json，跨重启保留。 */
+  getUiPrefs: () => ipcRenderer.sendSync("ui-prefs:get") || {},
+  setUiPrefs: (prefs) => ipcRenderer.send("ui-prefs:set", prefs),
   /**
    * 进程内存读数（主进程 / 界面 / GPU / 辅助进程的工作集与峰值）。
    * 只读、按需调用：设置页「数据与诊断」开着时 3 秒拉一次，关掉就停。

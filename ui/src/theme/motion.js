@@ -24,6 +24,14 @@ if (query && query.addEventListener) {
 
 function readStored() {
   try {
+    if (window.desktopAPI && typeof window.desktopAPI.getUiPrefs === "function") {
+      const prefs = window.desktopAPI.getUiPrefs();
+      if (prefs && (prefs.motion === "reduce" || prefs.motion === "full")) return prefs.motion;
+    }
+  } catch {
+    /* 桥没就绪时退回 localStorage */
+  }
+  try {
     return localStorage.getItem(MOTION_KEY) === "reduce" ? "reduce" : "full";
   } catch {
     return "full";
@@ -45,6 +53,13 @@ export function applyMotion() {
 
 export function setMotion(value) {
   motionPref.value = value === "reduce" ? "reduce" : "full";
+  try {
+    if (window.desktopAPI && typeof window.desktopAPI.setUiPrefs === "function") {
+      window.desktopAPI.setUiPrefs({ motion: motionPref.value });
+    }
+  } catch {
+    /* 写文件失败只影响「下次记住」，不影响本次 */
+  }
   try {
     localStorage.setItem(MOTION_KEY, motionPref.value);
   } catch {

@@ -704,7 +704,55 @@ function isShellFrame(event, win) {
     });
 }
 
+/* 界面偏好（主题 / 密度 / 动效）落在 userData 下的 ui-prefs.json。
+   界面加载自内核的随机端口（http://127.0.0.1:<port>），localStorage 按端口
+   分档，重启端口一变偏好就"丢"；只有文件跟着数据根走才能跨重启保留。 */
+const UI_PREFS_FILE = "ui-prefs.json";
+
+function sanitizeUiPrefs(raw) {
+  const out = {};
+  if (!raw || typeof raw !== "object") return out;
+  if (raw.theme === "light" || raw.theme === "dark") out.theme = raw.theme;
+  if (raw.density === "comfortable" || raw.density === "compact") out.density = raw.density;
+  if (raw.motion === "reduce" || raw.motion === "full") out.motion = raw.motion;
+  return out;
+}
+
+function uiPrefsPath() {
+  return path.join(app.getPath("userData"), UI_PREFS_FILE);
+}
+
+function readUiPrefs() {
+  try {
+    return sanitizeUiPrefs(JSON.parse(fs.readFileSync(uiPrefsPath(), "utf8")));
+  } catch {
+    return {};
+  }
+}
+
+function writeUiPrefs(patch) {
+  const next = { ...readUiPrefs(), ...sanitizeUiPrefs(patch) };
+  const file = uiPrefsPath();
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = `${file}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(next, null, 2), "utf8");
+    fs.renameSync(tmp, file);
+  } catch (error) {
+    log("界面偏好保存失败：", error.message);
+  }
+  return next;
+}
+
 function registerIpc(win) {
+  // 界面偏好：同步读（首帧挂载前就要定主题）、异步写（点一下立即落盘）
+  ipcMain.on("ui-prefs:get", (event) => {
+    event.returnValue = readUiPrefs();
+  });
+  ipcMain.on("ui-prefs:set", (_event, patch) => {
+    writeUiPrefs(patch);
+  });
+
   // 无边框窗口的三件套：没有系统标题栏，就必须自己提供这些能力
   ipcMain.handle("window:minimize", () => {
     win.minimize();
