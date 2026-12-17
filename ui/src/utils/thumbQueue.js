@@ -251,7 +251,7 @@ function coverCrop(sw, sh, tw, th) {
  *
  * 每个池位配一块自己的 scratch：几条任务同时在跑，共用一块会互相覆盖。
  */
-async function blit(source, sw, sh, w, h) {
+function drawToScratch(source, sw, sh, w, h) {
   const scratch = source.__scratch || (source.__scratch = document.createElement("canvas"));
   const box = coverCrop(sw, sh, w, h);
   scratch.width = w;
@@ -259,7 +259,28 @@ async function blit(source, sw, sh, w, h) {
   const ctx = scratch.getContext("2d");
   ctx.clearRect(0, 0, w, h);
   ctx.drawImage(source, box.sx, box.sy, box.sw, box.sh, 0, 0, w, h);
-  return createImageBitmap(scratch);
+  return scratch;
+}
+
+async function blit(source, sw, sh, w, h) {
+  return createImageBitmap(drawToScratch(source, sw, sh, w, h));
+}
+
+/** 首帧是不是几乎全黑（片头淡入 / 硬件解码还没把画面交出来）。 */
+function looksBlank(canvas) {
+  try {
+    const probe = document.createElement("canvas");
+    probe.width = 8;
+    probe.height = 8;
+    const ctx = probe.getContext("2d");
+    ctx.drawImage(canvas, 0, 0, 8, 8);
+    const data = ctx.getImageData(0, 0, 8, 8).data;
+    let sum = 0;
+    for (let i = 0; i < data.length; i += 4) sum += data[i] + data[i + 1] + data[i + 2];
+    return sum / (8 * 8 * 3) < 3;
+  } catch {
+    return false;
+  }
 }
 
 /** 池子被占满时的回退信号：这条任务要重新排队，但不算失败。 */
@@ -308,10 +329,30 @@ async function fromVideo(src, w, h, token) {
     v.src = src;
     await waitFor(v, "loadeddata", T_METADATA, token);
     if (token.cancelled) return null;
+    // 解码器解不了（例如无硬件 HEVC 解码）：videoWidth 为 0 时别画一张黑图当成功，
+    // 抛出去让失败档案记下来，格子上保留类型占位符而不是一块黑板。
+    if (!v.videoWidth || !v.videoHeight) {
+      throw new Error("视频尺寸为 0，当前环境解不了这个编码");
+    }
     await nextFrame(v, token);
     if (token.cancelled) return null;
 
-    return await blit(v, v.videoWidth, v.videoHeight, w, h);
+    let scratch = drawToScratch(v, v.videoWidth, v.videoHeight, w, h);
+    // 4K HEVC 硬解初始化比 250ms 慢时，首帧可能还没交到画面（抓出整块黑）。
+    // 只有抓到近乎全黑的帧才往后 seek 一小步重取，正常视频不付这笔 seek 开销。
+    if (looksBlank(scratch) && Number.isFinite(v.duration) && v.duration > 0.05) {
+      try {
+        v.currentTime = Math.min(0.1, v.duration / 4);
+        await waitFor(v, "seeked", 1200, token);
+        if (token.cancelled) return null;
+        await nextFrame(v, token);
+        if (token.cancelled) return null;
+        scratch = drawToScratch(v, v.videoWidth, v.videoHeight, w, h);
+      } catch {
+        if (token.cancelled) return null;
+      }
+    }
+    return await createImageBitmap(scratch);
   } finally {
     videoPool.release(v);
   }
