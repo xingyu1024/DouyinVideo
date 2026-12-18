@@ -39,7 +39,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tools.suites.ui_e2e import Desktop  # noqa: E402
+from tests.suites.ui_e2e import Desktop  # noqa: E402
 from tools.ui_probe import attach, snapshot, switch  # noqa: E402
 
 # CPU 取整棵 electron 进程树的累计秒数（主 / GPU / 渲染 / utility 全是同名进程），

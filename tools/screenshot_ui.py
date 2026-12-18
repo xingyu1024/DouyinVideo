@@ -18,7 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from tools.test_ui_e2e import Desktop  # noqa: E402
+from tests.test_ui_e2e import Desktop  # noqa: E402
 from tools.ui_probe import attach, collect_errors, snapshot  # noqa: E402
 
 

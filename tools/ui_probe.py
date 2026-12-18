@@ -889,7 +889,7 @@ def extra_scenes(page: Any, out_dir: Path) -> List[str]:
 
 def main() -> int:
     sys.path.insert(0, str(ROOT))
-    from tools.test_ui_e2e import Desktop  # noqa: E402
+    from tests.test_ui_e2e import Desktop  # noqa: E402
 
     # 窄窗那一轮：`DY_PROBE_WIN=WxH`。尺寸改了就把产物挪到 build/ 下 ——
     # 正式那套（1440×900 到 docs/images）必须来自同一条命令、同一个尺寸，
