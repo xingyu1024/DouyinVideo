@@ -20,10 +20,10 @@ LIST_TYPES = ("home", "like", "collection")
 
 # 下载记录与任务历史的白名单。
 # 刻意不写成 SQL 的 CHECK 约束：约束写进表结构后想扩充就得重建表，
-# 而 list_type 已经吃过一次这个亏（见 docs/数据层.md §3.2、笔记 N21）。
+# 而 list_type 已经吃过一次这个亏（见 docs/data-layer.md §3.2、笔记 N21）。
 # RECORD_MEDIA_TYPES 是**记录分类**，比下载任务的 kind（core.domain.DOWNLOAD_KINDS）
 # 多一个 image_album：图集首图那条记录用它标记"这条是这个作品的本体"。
-# 两张表的关系由 tools/test_record.py【9】钉住，别再各改一边。
+# 两张表的关系由 tests/test_record.py【9】钉住，别再各改一边。
 RECORD_MEDIA_TYPES = ("video", "image_album", "image", "music", "cover", "avatar")
 # 「这个作品下到了」只认这两种：视频作品记 video，图集作品记它的首图 image_album
 # （records.py 里 is_primary 那一步）。音乐与封面是附属产物 —— 只下到它们不算下过，
@@ -233,7 +233,7 @@ EXTRA_COLUMNS: Dict[str, Dict[str, str]] = {
         # 保存位置的覆写值（v4 追加）。
         # 默认空字符串 = 按 save_dir/模式目录/folder_name 推导；
         # 非空时优先用它，只影响**后续**下载的落盘位置，已有文件不动
-        # （见 docs/数据层.md §5 与 docs/界面.md §2）。
+        # （见 docs/data-layer.md §5 与 docs/ui.md §2）。
         "save_dir": "TEXT DEFAULT ''",
     },
     "download_record": {
@@ -247,7 +247,7 @@ EXTRA_COLUMNS: Dict[str, Dict[str, str]] = {
         # NULL = 原生任务；非空 = 续跑，界面详情列据此显示「续自 #N」。
         # **不设外键**：ALTER ADD COLUMN 带 REFERENCES 受 SQLite 限制，
         # 且删父行时的处理走代码更直白（见 RecordsMixin.delete_task_run，
-        # 与 download_record.task_run_id 置空同一口径，docs/数据层.md §3.6）。
+        # 与 download_record.task_run_id 置空同一口径，docs/data-layer.md §3.6）。
         "resumed_from": "INTEGER",
     },
 }

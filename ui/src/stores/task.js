@@ -5,7 +5,7 @@
  *  1. SSE 只推不改 —— 收到的都是内核的事实，这里只做累积与派生；
  *  2. 任务结束后要刷新聚合数据（记录、历史、档案统计都变了）；
  *  3. **内嵌浏览器不再常驻**：只在"登录/验证需要人介入"或"用户点了主页链接"时展开，
- *     用完可收起（见 docs/界面.md §2 与 §5）。
+ *     用完可收起（见 docs/ui.md §2 与 §5）。
  */
 
 import { computed, markRaw, reactive, toRaw } from "vue";
@@ -70,7 +70,7 @@ export const task = reactive({
    */
   queued: [],
   /**
-   * 被用户停止的那次任务（断点续传，见 docs/数据层.md §3.3）。
+   * 被用户停止的那次任务（断点续传，见 docs/data-layer.md §3.3）。
    *
    * `task` end 事件带 `status: "cancelled"` 时置上 `{run_id, label}` ——
    * 它是"这条停了、可以继续"在界面上的唯一凭据：走带条转 stopped 态

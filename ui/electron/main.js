@@ -98,7 +98,7 @@ const TOKEN_FILE = process.env.DY_TOKEN_FILE || "";
  * 窗口底色。必须与 `ui/src/theme/tokens.js` 的 `themes.dark.bgBase` 一致 ——
  * 无边框窗口在缩放/最大化时会露出这层底色，两边不一致就会闪一下别的颜色。
  * 主进程是 CommonJS，import 不了 ESM 令牌，所以这里留一份，
- * 由 `tools/test_ui_style.py` 断言两处相等（改一处忘了另一处会红）。
+ * 由 `tests/test_ui_style.py` 断言两处相等（改一处忘了另一处会红）。
  *
  * 下面内核启动失败页里的几个灰是例外：那是个独立的静态 HTML 字符串，
  * 不参与主题，也不该继承设计令牌，故不纳入守卫。

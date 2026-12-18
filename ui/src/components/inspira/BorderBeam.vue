@@ -6,7 +6,7 @@
  *
  * 与原件的三处不同，都是本项目的硬约束逼出来的：
  *   1. 颜色不吃 props 里的字面量，默认走主题令牌 var(--beam-from/to)，
- *      否则 `tools/test_ui_style.py` 的色值字面量守卫直接拦下；
+ *      否则 `tests/test_ui_style.py` 的色值字面量守卫直接拦下；
  *   2. 原件那一长串 Tailwind 任意属性（[offset-path:...]、mask-intersect!）
  *      换成普通 CSS —— 可读性是一方面，样式守卫扫的是源码行，任意属性里
  *      夹一个 rgba() 就会误伤；

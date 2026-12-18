@@ -5,7 +5,7 @@
 不收集仓库根的构建清单）；`importlib.metadata` 也走不通 —— 项目是
 `package-mode = false`，虚拟环境里没有 douyinvideo 的 dist-info 可查。
 所以这里放一份**派生**常量：真源只有一个（pyproject.toml），派生文件由脚本刷，
-三处一致由 `tools/test_packaging.py` 断言，漂了就红。
+三处一致由 `tests/test_packaging.py` 断言，漂了就红。
 """
 
 APP_VERSION = "1.2.0"

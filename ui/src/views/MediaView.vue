@@ -733,7 +733,7 @@ onBeforeUnmount(() => {
 
       <div v-else-if="ready" class="empty-state media-empty" data-test="media-empty">
         <!-- 撒完自己就停的一把星尘，不是常驻粒子：它要说的是"这里还空着"，
-             说一次就够（常驻动画预算见 docs/DESIGN.md §5）。 -->
+             说一次就够（常驻动画预算见 docs/design-system.md §5）。 -->
         <Sparkles />
         <div class="empty-icon"><AppIcon name="gallery" :size="32" /></div>
         <template v-if="hasAny">
@@ -863,7 +863,7 @@ onBeforeUnmount(() => {
   overflow-anchor: none;
 }
 /* 首屏读取中的静态骨架：与真实网格同列宽、同 3:4 比例，数据回来时位置不跳。
-   刻意不做扫光动画（常驻动画预算：运行前 0 个，见 DESIGN.md §5）。 */
+   刻意不做扫光动画（常驻动画预算：运行前 0 个，见 docs/design-system.md §5）。 */
 .sk-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));

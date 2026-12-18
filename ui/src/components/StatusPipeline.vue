@@ -20,7 +20,7 @@
  * 浮层 —— 标题栏是拖拽区，浮层在拖拽区里更容易出怪事。
  *
  * 常驻动画预算：运行前 0 个。束流只在 `task.running` 时 `v-if` 上来，
- * 并且只画当前那一段（三段同时亮就等于三条常驻动画，见 docs/DESIGN.md §5）。
+ * 并且只画当前那一段（三段同时亮就等于三条常驻动画，见 docs/design-system.md §5）。
  */
 import { computed, ref } from "vue";
 import AppIcon from "./AppIcon.vue";

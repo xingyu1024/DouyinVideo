@@ -26,6 +26,7 @@ ui/.yarn/
 # 工具与 IDE 的本地状态
 .workbuddy/
 .idea/
+ui-design-runs/
 
 # Byte-compiled / optimized / DLL files
 __pycache__/

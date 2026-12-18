@@ -11,7 +11,7 @@
  * 表里的键对应 `core/storage.py` 的 `RECORD_MEDIA_TYPES`，六个值都是磁盘上的文件。
  * 认不出的类型返回空串：调用方据此退回"打开所在文件夹"，而不是开一个空白弹窗。
  *
- * 这个文件**一条 import 都不许加**：`tools/test_preview.py` 用裸 node 把下面这张
+ * 这个文件**一条 import 都不许加**：`tests/test_preview.py` 用裸 node 把下面这张
  * 表跑一遍来验类型判断（Vite 的解析器不在场，`../stores/http` 这种无扩展名导入
  * 直接红）。媒体地址的拼接因此留在 `stores/http.js` 的 `mediaSrc()`。
  */

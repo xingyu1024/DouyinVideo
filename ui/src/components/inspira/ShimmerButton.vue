@@ -8,7 +8,7 @@
  *      `border-white/10` + `dark:text-black`，在这里既过不了色值字面量守卫，
  *      也不是本项目的按钮（主按钮是品牌红底 + 白字）。默认改成
  *      `var(--brand)` / `var(--sheen)` / `var(--on-brand)` / `var(--edge-top)`。
- *   2. **常驻动画降到悬停才动**。动效预算（`docs/UI重构方案.md` §6.3）要求
+ *   2. **常驻动画降到悬停才动**。动效预算（`docs/design-system.md` §5）要求
  *      静止时零常驻动画，原件那圈光是一进页面就一直在跑的。这里光层默认
  *      `opacity:0`、动画 `paused`，`:hover` / `:focus-visible` 才起来；
  *      保留 paused 而不是删动画，指针一进就能接着这一轮走完。

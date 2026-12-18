@@ -846,7 +846,7 @@ class ApiApp:
         默认上下文（主窗口那份），不是 `persist:douyin` 分区 —— 实测那里 0 条，
         而真正的分区里有 50 条（含 sessionid）。也就是说内核自己根本读不到
         登录态，只能由拥有 session 的外壳送过来（详见 adapters/browser.py
-        refresh_cookies 的注释与 docs/notes/踩坑笔记.md N10）。
+        refresh_cookies 的注释与 docs/pitfalls.md N10）。
 
         登录态发生变化时推一条 `health` 事件：界面侧栏的账号卡、主页的登录引导
         条都靠它自动翻转，不用等用户去点什么。

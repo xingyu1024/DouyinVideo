@@ -488,7 +488,7 @@ const columns = [
  * 上一版写死 `calc(100vh - … - 194px)` 就是没算这些：表体比卡片能给的多出 28px，
  * 而卡片 `flex: 0 1 auto` 会**收缩**去就表格，于是溢出被 `overflow: hidden` 裁掉、
  * 整页滚动也归零 —— e2e 那三条"不出卡片/不出页面"全绿，其实是被裁出来的假绿。
- * （补判据的事记在 `tools/suites/ui_e2e/interface.py` 的 TABLE_CARD_FIT 与界面.md §4。）
+ * （补判据的事记在 `tests/suites/ui_e2e/interface.py` 的 TABLE_CARD_FIT 与 docs/ui.md §4。）
  *
  * 卡片自 P10 起是**铺满**的（`flex: 1 1 auto`，与记录页同一档口径），所以高度直接
  * 读卡片自己的盒子 —— 它永远是当下的真值，而"页面高减上面那一串"的串算里任何一项
@@ -714,7 +714,7 @@ const tableScrollX = columns.reduce(
   .page 的父级是 AppShell 里的**块级滚动容器**（main > div.h-full.overflow-auto），
   不是 flex 容器 —— 所以这里的 flex: 1 是无效的，高度只能靠 height: 100% 取到。
   有了确定高度，下面的 max-height 才算得准，滚动也只发生在表格内部。
-  （同理于设置页，见 docs/界面.md §4 与笔记 N22；踩这个坑的表现是卡片只剩表头、行全没了。）
+  （同理于设置页，见 docs/ui.md §4 与笔记 N22；踩这个坑的表现是卡片只剩表头、行全没了。）
 */
 .page {
   display: flex;
@@ -861,7 +861,7 @@ const tableScrollX = columns.reduce(
   P10 之前这一条是 `flex: 0 1 auto`（按内容收），理由是"行少时别剩一个通高的空盒"；
   但收着收着就收出了另一个毛病：右边一整片空、底注贴着半空往上浮，与大屏上"右边
   一大片空"是同一个病根。改成铺满之后行少时也只是"表格区留白"，卡片本身站满 ——
-  与记录页、媒体库同一档口径（见 DESIGN.md §6 密度纪律）。
+  与记录页、媒体库同一档口径（见 docs/design-system.md §6 密度纪律）。
 */
 .table-card {
   position: relative;

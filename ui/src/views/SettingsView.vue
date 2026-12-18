@@ -13,7 +13,7 @@
  *
  * 「诊断」是从原来的独立日志页降级来的：内核版本、路径、数据库备份、
  * 日志文件与内容都在这里，属于"出问题时才看"的内容。它保留通高，因为日志区
- * 要吃掉剩余高度；其余分区按内容收（`docs/界面.md` §2 的既有约束）。
+ * 要吃掉剩余高度；其余分区按内容收（`docs/ui.md` §2 的既有约束）。
  */
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { onBeforeRouteLeave, useRoute } from "vue-router";

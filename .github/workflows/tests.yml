@@ -44,12 +44,12 @@ jobs:
       # 排除的是 test_protocol_guard.py 与 test_ui_e2e.py 这两套**真起 electron.exe**
       # 的：它们要图形环境，还要一个干净的 DY_DATA_ROOT，在 runner 上跑起来
       # 不稳，所以口径就写"CI 22 套"，另外 2 套只在本机全量（24 套）里算。
-      # 具体项数只在 docs/测试指南.md 的「概览」表里维护一份，这里不抄：
+      # 具体项数只在 docs/testing.md 的「概览」表里维护一份，这里不抄：
       # 抄了就会像 2026-11-21 之前那样，套件一多、数字就跟着烂。
       # 其余 6 个"只调 node 读源码"的契约套件（含出包契约 test_packaging.py）
       # 也在这一档里，不会再漏跑。
       - name: 全量回归（跳过必须真起 Electron 的两套）
-        run: uv run python tools/run_tests.py --skip-electron
+        run: uv run python tests/run_tests.py --skip-electron
 
       # 版本号唯一真源是 pyproject.toml，tag 必须与它一致；
       # 对不上时宁可在这里红掉，也别发一个 exe 名与 tag 不符的 Release。

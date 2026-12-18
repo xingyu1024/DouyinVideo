@@ -2,7 +2,7 @@
  * 协议守卫的测试用主进程（不是产品代码）。
  *
  * 只做一件事：加载一个会主动尝试跳自定义协议的页面，把「有没有被拦住」
- * 以 `RESULT {...}` 的形式打到 stdout，交给 tools/test_protocol_guard.py 断言。
+ * 以 `RESULT {...}` 的形式打到 stdout，交给 tests/test_protocol_guard.py 断言。
  *
  * 用法：electron tools/protocol_guard_app.js <url>
  */

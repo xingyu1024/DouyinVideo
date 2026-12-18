@@ -67,7 +67,7 @@ def strip_proxy_env() -> List[str]:
     Playwright.connect_over_cdp() 都会读它们，把 CDP 的 WebSocket 地址
     改写成代理端口，表现为 socket hang up。
 
-    POC 阶段已经踩过这个坑（docs/history/POC报告-嵌入浏览器与CDP.md §B.6.1，笔记 N13）：
+    POC 阶段已经踩过这个坑（见 docs/pitfalls.md N13）：
     CDP 连接是本地回环，不应该走代理。
 
     返回被清掉的键名，调用方需要时可以提示用户。

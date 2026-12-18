@@ -7,7 +7,7 @@
  * 与原件的四处不同：
  *   1. **它不是 input，是插槽壳**。原件自己渲染 `<input>` 并接管 v-model，
  *      但本项目命令带里躺的是 `n-input`（IME、清空按钮、无障碍都归 Naive 的
- *      themeOverrides，见 docs/界面.md §3）。再抄一个原生 input 等于把那条
+ *      themeOverrides，见 docs/ui.md §3）。再抄一个原生 input 等于把那条
  *      口径拆成两套。所以本组件只提供"追光的边"，控件由默认插槽给。
  *   2. **颜色走令牌**。原件默认 `var(--blue-500)` 那枚蓝，不在本项目的色板里；
  *      默认换成 `var(--brand)`，底与边分别取 `--input-bg` / `--line`。

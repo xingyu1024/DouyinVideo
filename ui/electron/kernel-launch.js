@@ -4,7 +4,7 @@
  * 拆成独立模块的原因和 data-root.js 一样——`main.js` 里的这段逻辑必须能
  * 在"没有真包"的情况下被验证。打包分支只有在 electron-builder 出完包才走得到，
  * 而它一旦写错就是"双击没反应"，所以判据做成纯函数、只查文件是否存在，
- * 由 `tools/test_kernel_launch.py` 直接喂参数覆盖。
+ * 由 `tests/test_kernel_launch.py` 直接喂参数覆盖。
  *
  * 两条路的差别只有三处：解释器/可执行文件、`server.py` 那条位置参数、
  * 以及前端静态目录从哪来。协议（`--port/--token-stdin/--cdp-port` + READY 行）

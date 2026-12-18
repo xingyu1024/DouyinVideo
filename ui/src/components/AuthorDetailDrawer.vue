@@ -143,7 +143,7 @@ function dash(value) {
           <p v-else class="detail-hint">这条档案没有主页链接</p>
 
           <!-- b. 磁盘目录：实际落盘的目录名；覆写值非空才注明
-               （docs/数据层.md §5：save_dir 只影响之后的落点，已有文件不搬） -->
+               （docs/data-layer.md §5：save_dir 只影响之后的落点，已有文件不搬） -->
           <section class="detail-sec">
             <h3 class="detail-sec-title lbl">磁盘目录</h3>
             <div class="detail-rows">

@@ -165,7 +165,7 @@
 
 /* ------------------------------------------------------------------ 排版助手
    六档字号只在这里落地（值取自令牌），业务代码不许再写 font-size。
-   tools/test_ui_style.py 会拦住小于 11px 的字号。 */
+   tests/test_ui_style.py 会拦住小于 11px 的字号。 */
 @layer components {
   .t-h1 {
     font-size: var(--fs-h1);
@@ -347,7 +347,7 @@
     align-items: center;
     gap: 6px;
     /* 高度跟着控制高令牌减 2px：紧凑档正是 26px —— 清单页那 43px 的真实行高
-       就是按它算的（见 docs/界面.md §2 ③），舒适档要跟着长，所以不能写死。 */
+       就是按它算的（见 docs/ui.md §2 ③），舒适档要跟着长，所以不能写死。 */
     height: calc(var(--ctl-h) - 2px);
     padding: 0 10px;
     border: none;

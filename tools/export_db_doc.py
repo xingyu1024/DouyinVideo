@@ -6,7 +6,7 @@
 PRAGMA / sqlite_master，字段说明是人工维护的一层注解，两边合并输出。
 
 用法：
-    python tools/export_db_doc.py                # 生成 docs/数据库.md
+    python tools/export_db_doc.py                # 生成 docs/database.md
     python tools/export_db_doc.py --out 其他.md
 
 注意：走 `ConfigDB`（WAL 模式下裸读主文件是旧快照）；cookies 表只输出
@@ -26,7 +26,7 @@ if str(ROOT) not in sys.path:
 
 from core.storage import ConfigDB  # noqa: E402
 
-OUT_DEFAULT = ROOT / "docs" / "数据库.md"
+OUT_DEFAULT = ROOT / "docs" / "database.md"
 
 # ---------------------------------------------------------------- 人工注解层
 # table -> (用途, {字段: 说明}, 备注)

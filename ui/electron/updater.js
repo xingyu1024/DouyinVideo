@@ -24,7 +24,7 @@
  *
  * `decideMode()` / `compareVersions()` / `updateSourcePresent()` / `planFor()`
  * / `describeUpdateError()` 都是纯函数（探测结果当参数注入），分支在
- * tools/test_updater.py 里逐条可测；
+ * tests/test_updater.py 里逐条可测；
  * 带副作用的是 attachUpdater() / startUpdateDownload() / installUpdateAndQuit()，
  * 而它们接的都是注入进来的 updater / dialog / app / CancellationToken，
  * 所以真机上要用的那条事件链路也能拿假对象验。
@@ -404,7 +404,7 @@ async function installUpdateAndQuit(updater, { prepareQuit = async () => {}, log
  * 用户在确认框上点了「立即更新」之后才调这里。
  *
  * 为什么单独一个函数而不是塞进 attachUpdater：attachUpdater 的返回值被
- * tools/test_updater.py 当成"updater 实例本身"来断言，改形状会把一堆用例掀翻；
+ * tests/test_updater.py 当成"updater 实例本身"来断言，改形状会把一堆用例掀翻；
  * 而且下载是"用户动作触发"的，跟"启动时挂监听"本来就不是一件事。
  *
  * CancellationToken 由 electron-updater 自己再导出，不用去碰 builder-util-runtime。

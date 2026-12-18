@@ -17,7 +17,7 @@
 资源管理器唯一会认真显示的一档）。
 
 **别在出包流程里调它**：图标是设计资产，不该每次 `build_release.ps1` 都重画一遍。
-`tools/test_packaging.py` 只校验三处接线用的是同一个文件，不校验像素。
+`tests/test_packaging.py` 只校验三处接线用的是同一个文件，不校验像素。
 """
 
 from __future__ import annotations

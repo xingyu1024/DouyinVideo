@@ -219,7 +219,7 @@ class RecordsMixin:
         return best
 
     # 排序的字段与方向各走一份白名单，能进 SQL 的只有这里列出的值 ——
-    # 界面传来的键绝不参与拼接，脏值一律回落默认档（tools/test_record.py [8]
+    # 界面传来的键绝不参与拼接，脏值一律回落默认档（tests/test_record.py [8]
     # 有一条就是拿 "id; DROP TABLE download_record" 试的）。
     # published 给作品记录页（还没补上发布时间的老记录自然沉底）；
     # downloaded 给主页「最近下载」——那一栏说的就是刚下下来的东西。
@@ -422,7 +422,7 @@ class RecordsMixin:
 
         断点续传的落点：`resume_task()` 校验通过后走与 `/api/tasks` 相同的
         提交路径，由 `_begin_task_run` 把入口注入的 `resume_of` 在这里写进
-        新行（见 docs/数据层.md §3.3）。不传即 NULL（原生任务）。
+        新行（见 docs/data-layer.md §3.3）。不传即 NULL（原生任务）。
         """
         with self.tx() as conn:
             cursor = conn.execute(
@@ -499,7 +499,7 @@ class RecordsMixin:
         """删一条任务历史。download_record 的 task_run_id 与子的 resumed_from
         会置空，作品记录本身保留。
 
-        子的 resumed_from 置空与 task_run_id 置空同一口径（docs/数据层.md
+        子的 resumed_from 置空与 task_run_id 置空同一口径（docs/data-layer.md
         §3.6）：父行没了，"续自谁"这个指向就悬空了，而本列刻意不设外键
         （ALTER ADD COLUMN 带 REFERENCES 受 SQLite 限制），只能走代码。
         """

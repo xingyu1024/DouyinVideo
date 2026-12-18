@@ -397,7 +397,7 @@ const recordsDatasetKey = computed(() => [
 
 /**
  * 表体的高度上限 —— 照清单页同一个法子量，不是 `flex-height` 撑满，
- * 也不是 `100vh` 减一串猜出来的常数（理由见 `docs/界面.md` §4 与清单页那段注释：
+ * 也不是 `100vh` 减一串猜出来的常数（理由见 `docs/ui.md` §4 与清单页那段注释：
  * naive 的 max-height 只管表体、表头另算，而卡片上面每一段的高度都会变）。
  *
  * 这里的差值比清单页多一段：卡片在 `n-tab-pane` 里，卡片与表尾之间那道 gap
@@ -931,7 +931,7 @@ onBeforeUnmount(() => {
 
       <!-- 读数条：这台机器的三个数。原来是"4 次任务 · 68 条作品"一句灰字，
            跟标题挤在一行、谁都没把话说清；现在是三个"数字在上、标签在下"的
-           仪表位，走 display 字体（数字有专门的字，见 DESIGN.md §4）。 -->
+           仪表位，走 display 字体（数字有专门的字，见 docs/design-system.md §4）。 -->
       <div class="head-meta">
         <div class="readout" data-test="records-readout">
           <span class="rv">
@@ -1074,7 +1074,7 @@ onBeforeUnmount(() => {
                 <dd>{{ TRIGGER_LABELS[selectedRun.trigger] || selectedRun.trigger || "—" }}</dd>
               </div>
               <!-- 断点续传：续跑产生的新行记着"续自谁"（task_run.resumed_from，
-                   见 docs/数据层.md §3.3）。原生任务没有这个值，整行不渲染。 -->
+                   见 docs/data-layer.md §3.3）。原生任务没有这个值，整行不渲染。 -->
               <div v-if="selectedRun.resumed_from" class="side-row">
                 <dt>续自</dt><dd class="num">#{{ selectedRun.resumed_from }}</dd>
               </div>

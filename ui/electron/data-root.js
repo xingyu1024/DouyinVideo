@@ -12,7 +12,7 @@
  * `app.setPath('userData')` 和内核的 `DY_DATA_ROOT`，同一次运行内不许变。
  *
  * `decide()` 是纯函数（探测结果由参数注入），所以它的分支在
- * `tools/test_data_root.py` 里逐条可测，不必真的造一个只读目录。
+ * `tests/test_data_root.py` 里逐条可测，不必真的造一个只读目录。
  */
 
 const fs = require("node:fs");
