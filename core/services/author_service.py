@@ -19,12 +19,13 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from core.domain import AuthorInfo
+from core.mode_dirs import MODE_DIR_NAMES
 from core.naming import sanitize
 from core.paths import data_path
 from core.url_parser import LinkKind, classify_url
 
-# 作者目录可能出现在这些模式目录下（保存根目录的下一级）
-MODE_DIRS: Sequence[str] = ("主页", "喜欢", "收藏", "合集")
+# 作者目录可能出现在这些模式目录下（保存根目录的下一级）；由 core/mode_dirs.py 单源派生。
+MODE_DIRS: Sequence[str] = MODE_DIR_NAMES
 
 
 def _long_homepage(candidates: Sequence[str], canonical: str) -> str:

@@ -37,7 +37,7 @@ if (!electron || typeof electron !== "object" || !electron.app) {
   process.exit(1);
 }
 
-const { app, BrowserWindow, WebContentsView, ipcMain, dialog } = electron;
+const { app, BrowserWindow, WebContentsView, ipcMain, dialog, shell } = electron;
 const { spawn } = require("node:child_process");
 const crypto = require("node:crypto");
 const net = require("node:net");
@@ -45,6 +45,11 @@ const path = require("node:path");
 const fs = require("node:fs");
 
 const { guardWebContents } = require("./security");
+const { createCookieBridge } = require("./cookie-bridge");
+const {
+  isShellUrl: isShellUrlFor,
+  isShellFrame: isShellFrameFor,
+} = require("./ipc-guard");
 const {
   APP_NAME,
   LEGACY_APP_NAME,
@@ -401,6 +406,19 @@ function createMainWindow() {
   log("加载界面：", url);
   win.loadURL(url);
 
+  // 主窗口只允许停留在外壳自己的 origin；外部链接交给系统浏览器，
+  // 避免远程页面继承 preload 的桌面桥（IPC 虽逐条校验，导航层也要收口）。
+  const blockNonShellNavigation = (event, targetUrl) => {
+    if (isShellUrl(targetUrl)) return;
+    event.preventDefault();
+    log("主窗口拒绝导航到非外壳地址：", String(targetUrl || "").slice(0, 120));
+    if (/^https?:/i.test(String(targetUrl || ""))) {
+      shell.openExternal(String(targetUrl)).catch(() => {});
+    }
+  };
+  win.webContents.on("will-navigate", blockNonShellNavigation);
+  win.webContents.on("will-redirect", blockNonShellNavigation);
+
   win.webContents.on("did-fail-load", (_event, code, desc) => {
     log("界面加载失败：", code, desc);
     if (!DEV_MODE) return;
@@ -478,35 +496,15 @@ function createBrowserView(win, cdpPort) {
     }, 2000);
   });
   browserView = view;
-  setupCookieBridge(view);
+  cookieBridge.setupCookieBridge(view);
   log("浏览器视图就绪，CDP 端口：", cdpPort);
   return view;
 }
 
 // ---------------------------------------------------------------- cookie 桥
-//
-// **登录态的真正持有者是这个分区（persist:douyin），不是内核。**
-// 内核那边用 Playwright connect_over_cdp 接管后，看到的只有默认上下文
-// （主窗口那份）—— 实测那里 0 条 cookie，而真实分区里有 50 条含 sessionid。
-// 也就是说内核读不到、也写不进真正的登录态，只能由拥有 session 的这一侧来同步：
-//
-//   浏览器 session  ──POST /api/cookies/import──▶  配置库（下载器与界面读它）
-//   配置库          ──GET  /api/cookies/export──▶  session（只在浏览器没登录时补）
-//
-// 触发时机：视图就绪后先拉一次、cookie 一变就推（节流）、外加 30 秒兜底轮询。
-// 用户扫完码的那一刻，界面上的登录态就自动翻过来，不用再点任何按钮。
-
-const LOGIN_COOKIE_NAMES = new Set([
-  "sessionid", "sessionid_ss", "sid_tt", "sid_guard", "uid_tt",
-]);
-const COOKIE_PUSH_DELAY = 1500;      // changed 事件很密（滚一下就来一次），攒一攒
-const COOKIE_PUSH_INTERVAL = 30000;  // 兜底：万一 changed 事件漏了
+// 登录态由 Electron 的 persist:douyin 分区持有，双向同步实现见 ./cookie-bridge.js。
 /** 退出前最后一次同步登录态的等待上界：超了就直接退，别把退出搭进去。 */
 const QUIT_COOKIE_BUDGET = 1500;
-
-let cookieTimer = null;
-let cookieTicker = null;
-let cookieSignature = "";
 
 async function kernelApi(path, init = {}) {
   if (!apiBase || !kernelToken) return null;
@@ -526,131 +524,11 @@ async function kernelApi(path, init = {}) {
   }
 }
 
-/** Electron 的 cookie → 内核/Playwright 的结构。 */
-function toKernelCookie(cookie) {
-  const sameSite = {
-    no_restriction: "None",
-    lax: "Lax",
-    strict: "Strict",
-  }[cookie.sameSite];
-  return {
-    name: cookie.name,
-    value: cookie.value,
-    domain: cookie.domain || ".douyin.com",
-    path: cookie.path || "/",
-    // Electron 给的是 expirationDate（秒），内核要 expires；会话 cookie 记 -1
-    expires: typeof cookie.expirationDate === "number" ? cookie.expirationDate : -1,
-    httpOnly: Boolean(cookie.httpOnly),
-    secure: Boolean(cookie.secure),
-    ...(sameSite ? { sameSite } : {}),
-  };
-}
-
-/** 内核的结构 → Electron 的 cookie（只在往浏览器里补的时候用）。 */
-function toElectronCookie(cookie) {
-  const domain = cookie.domain || ".douyin.com";
-  const path = cookie.path || "/";
-  const host = domain.replace(/^\./, "");
-  const item = {
-    url: `https://${host}${path}`,
-    domain,
-    path,
-    name: cookie.name,
-    value: cookie.value || "",
-    secure: Boolean(cookie.secure),
-    httpOnly: Boolean(cookie.httpOnly),
-  };
-  // 负数（会话 cookie）或缺省的过期时间不要塞进去，否则会被当成已过期
-  if (typeof cookie.expires === "number" && cookie.expires > 0) {
-    item.expirationDate = cookie.expires;
-  }
-  return item;
-}
-
-/** 内容指纹：没变就不必打扰内核（每 30 秒全量写一遍库没意义）。 */
-function signatureOf(cookies) {
-  return cookies
-    .map((c) => `${c.name}=${c.value}`)
-    .sort()
-    .join("&");
-}
-
-async function pushCookies(reason) {
-  const view = browserView;
-  if (!view) return;
-  let list = [];
-  try {
-    list = await view.webContents.session.cookies.get({});
-  } catch (error) {
-    log("读取浏览器 cookie 失败：", error?.message || error);
-    return;
-  }
-  const cookies = list.filter((c) => c && c.name).map(toKernelCookie);
-  const signature = signatureOf(cookies);
-  if (signature === cookieSignature) return;   // 和上次**推成功过**的一样，跳过
-  const result = await kernelApi("/api/cookies/import", {
-    method: "POST",
-    body: JSON.stringify({ cookies, reason }),
-  });
-  // 指纹只在推成功之后才落地。kernelApi 在内核还没就绪时会回 null，而它的注释
-  // 指着"下次触发再来"：先写指纹等于把这句话作废 —— 这一份登录态要等浏览器里的
-  // cookie 自己再变一次才有机会补上，表现是"刚登录完界面还是未登录"，而且日志里
-  // 一个字都没有。
-  if (!result) {
-    log("内核还没就绪，这次 cookie 同步没有落地（等下一次触发）");
-    return;
-  }
-  if (!result.ok) {
-    log("同步 cookie 到内核失败：", result.error || "");
-    return;
-  }
-  cookieSignature = signature;
-}
-
-function schedulePush(reason) {
-  if (cookieTimer) return;
-  cookieTimer = setTimeout(() => {
-    cookieTimer = null;
-    pushCookies(reason);
-  }, COOKIE_PUSH_DELAY);
-}
-
-/** 浏览器那边没登录、库里却有（换机器 / 手填过 cookie）时，反向补一份。 */
-async function pullCookies() {
-  const view = browserView;
-  if (!view) return;
-  const data = await kernelApi("/api/cookies/export");
-  const list = Array.isArray(data?.cookies) ? data.cookies : [];
-  if (!list.length) return;
-  const session = view.webContents.session;
-  const existing = await session.cookies.get({});
-  // 浏览器里已经有登录凭据就别盖 —— 它比库里那份新鲜
-  if (existing.some((c) => LOGIN_COOKIE_NAMES.has(c.name))) return;
-  let done = 0;
-  for (const item of list) {
-    try {
-      await session.cookies.set(toElectronCookie(item));
-      done += 1;
-    } catch {
-      /* 单条过期或格式不合法，跳过即可 */
-    }
-  }
-  if (done) log(`已从配置库往浏览器注入 ${done} 条 cookie（浏览器里没有登录态）`);
-}
-
-function setupCookieBridge(view) {
-  const session = view.webContents.session;
-  session.cookies.on("changed", () => schedulePush("changed"));
-  cookieTicker = setInterval(() => pushCookies("timer"), COOKIE_PUSH_INTERVAL);
-  // 先把库里那份补进浏览器（缺登录态时才写），再把浏览器的现状同步回库
-  pullCookies().then(() => pushCookies("startup")).catch(() => {});
-}
-
-function stopCookieBridge() {
-  if (cookieTimer) clearTimeout(cookieTimer);
-  if (cookieTicker) clearInterval(cookieTicker);
-  cookieTimer = cookieTicker = null;
-}
+const cookieBridge = createCookieBridge({
+  getView: () => browserView,
+  kernelApi,
+  log,
+});
 
 function placeBrowserView(bounds) {
   if (!browserView) return;
@@ -680,28 +558,16 @@ function placeBrowserView(bounds) {
  * `VITE_DEV_URL`）。挡的是主窗口里被塞进来的第三方 frame —— 内嵌浏览器视图没有
  * preload，本来就够不到这条桥（见 createBrowserView）。
  */
+function shellGuardOptions() {
+  return { devMode: DEV_MODE, devUrl: DEV_URL, apiBase };
+}
+
+function isShellUrl(url) {
+  return isShellUrlFor(url, shellGuardOptions());
+}
+
 function isShellFrame(event, win) {
-  if (event.sender !== win.webContents) return false;
-  const frame = event.senderFrame;
-  const url = (frame && frame.url) || "";
-  // 导航还没提交（about:blank / 空）：窗口本身是我们的，此时没有"来源"可判
-  if (!url || url === "about:blank") return true;
-  let origin = "";
-  try {
-    origin = new URL(url).origin;
-  } catch {
-    return false;
-  }
-  if (!origin || origin === "null") return false;   // data: / blob: 这类不透明来源
-  return [DEV_MODE ? DEV_URL : "", apiBase]
-    .filter(Boolean)
-    .some((base) => {
-      try {
-        return new URL(base).origin === origin;
-      } catch {
-        return false;
-      }
-    });
+  return isShellFrameFor(event, win, shellGuardOptions());
 }
 
 /* 界面偏好（主题 / 密度 / 动效）落在 userData 下的 ui-prefs.json。
@@ -745,44 +611,53 @@ function writeUiPrefs(patch) {
 }
 
 function registerIpc(win) {
+  const shellOnly = (event) => isShellFrame(event, win);
+
   // 界面偏好：同步读（首帧挂载前就要定主题）、异步写（点一下立即落盘）
   ipcMain.on("ui-prefs:get", (event) => {
-    event.returnValue = readUiPrefs();
+    event.returnValue = shellOnly(event) ? readUiPrefs() : {};
   });
-  ipcMain.on("ui-prefs:set", (_event, patch) => {
+  ipcMain.on("ui-prefs:set", (event, patch) => {
+    if (!shellOnly(event)) return;
     writeUiPrefs(patch);
   });
 
   // 无边框窗口的三件套：没有系统标题栏，就必须自己提供这些能力
-  ipcMain.handle("window:minimize", () => {
+  ipcMain.handle("window:minimize", (event) => {
+    if (!shellOnly(event)) return false;
     win.minimize();
     return true;
   });
-  ipcMain.handle("window:toggle-maximize", () => {
+  ipcMain.handle("window:toggle-maximize", (event) => {
+    if (!shellOnly(event)) return false;
     if (win.isMaximized()) win.unmaximize();
     else win.maximize();
     return win.isMaximized();
   });
-  ipcMain.handle("window:close", () => {
+  ipcMain.handle("window:close", (event) => {
+    if (!shellOnly(event)) return false;
     win.close();
     return true;
   });
 
   // 主题切换时同步窗口底色。无边框窗口在缩放/最大化/还原的瞬间会露出底色，
   // 不同步的话换个主题就会闪一下另一种颜色。
-  ipcMain.handle("window:background", (_event, color) => {
+  ipcMain.handle("window:background", (event, color) => {
+    if (!shellOnly(event)) return false;
     if (typeof color === "string" && /^#[0-9a-fA-F]{3,8}$/.test(color)) {
       win.setBackgroundColor(color);
     }
     return true;
   });
 
-  ipcMain.handle("browser:set-bounds", (_event, bounds) => {
+  ipcMain.handle("browser:set-bounds", (event, bounds) => {
+    if (!shellOnly(event)) return false;
     placeBrowserView(bounds);
     return true;
   });
 
-  ipcMain.handle("browser:set-visible", (_event, visible) => {
+  ipcMain.handle("browser:set-visible", (event, visible) => {
+    if (!shellOnly(event)) return false;
     viewVisible = Boolean(visible);
     if (!viewVisible) placeBrowserView(null);
     return true;
@@ -796,7 +671,8 @@ function registerIpc(win) {
    * 用户看到的就是"点了清空 Cookie 但没生效"。
    * 清完顺手刷一次当前页面，否则页面里还挂着旧的登录状态。
    */
-  ipcMain.handle("browser:clear-cookies", async () => {
+  ipcMain.handle("browser:clear-cookies", async (event) => {
+    if (!shellOnly(event)) return { ok: false, error: "来源不是外壳页面" };
     if (!browserView) return { ok: false, error: "浏览器视图尚未就绪" };
     try {
       const { session } = browserView.webContents;
@@ -804,8 +680,8 @@ function registerIpc(win) {
       const url = browserView.webContents.getURL();
       if (/^https?:/i.test(url)) browserView.webContents.reload();
       // 浏览器清干净了，库里那份也要跟着清：指纹先作废，否则"和上次一样"会被跳过
-      cookieSignature = "";
-      await pushCookies("cleared");
+      cookieBridge.resetSignature();
+      await cookieBridge.pushCookies("cleared");
       return { ok: true };
     } catch (error) {
       log("清空内嵌浏览器 Cookie 失败：", error);
@@ -814,7 +690,7 @@ function registerIpc(win) {
   });
 
   ipcMain.handle("app:info", (event) => {
-    if (!isShellFrame(event, win)) {
+    if (!shellOnly(event)) {
       const from = ((event.senderFrame && event.senderFrame.url) || "").slice(0, 120);
       log("app:info 被拒（来源不是外壳页面）：", from);
       kernelNote(`app:info 调用被拒（来源不是外壳页面：${from || "未知"}）`, "warn");
@@ -829,7 +705,8 @@ function registerIpc(win) {
     };
   });
 
-  ipcMain.handle("app:update-info", () => updateSnapshot());
+  ipcMain.handle("app:update-info", (event) =>
+    shellOnly(event) ? updateSnapshot() : {});
 
   /**
    * 进程内存读数（T12）。界面只在「数据与诊断」打开时轮询，主进程不推、不常驻。
@@ -842,7 +719,7 @@ function registerIpc(win) {
    * 与内核侧 bytes 口径一致，界面只负责格式化。
    */
   ipcMain.handle("app:metrics", (event) => {
-    if (!isShellFrame(event, win)) return { ok: false, processes: [], total: 0, at: "" };
+    if (!shellOnly(event)) return { ok: false, processes: [], total: 0, at: "" };
     try {
       const processes = app.getAppMetrics().map((item) => {
         const memory = item.memory || {};
@@ -861,7 +738,8 @@ function registerIpc(win) {
     }
   });
 
-  ipcMain.handle("app:update-check", async () => {
+  ipcMain.handle("app:update-check", async (event) => {
+    if (!shellOnly(event)) return {};
     if (!updaterInstance) return updateSnapshot();
     if (manualUpdatePromise) return manualUpdatePromise;
 
@@ -885,7 +763,8 @@ function registerIpc(win) {
 
   // 用户在确认框上点了「立即更新」。只有安装版走得到这里 —— portable/fallback
   // 压根不允许程序改写自己所在的目录（见 updater.js 顶部那段）。
-  ipcMain.handle("app:update-download", () => {
+  ipcMain.handle("app:update-download", (event) => {
+    if (!shellOnly(event)) return {};
     if (!updaterInstance || updaterMode !== "installed") return updateSnapshot();
     if (activeDownload) return updateSnapshot();
     const { promise, cancel } = startUpdateDownload(updaterInstance, { log });
@@ -905,12 +784,14 @@ function registerIpc(win) {
     return updateSnapshot();
   });
 
-  ipcMain.handle("app:update-cancel", () => {
+  ipcMain.handle("app:update-cancel", (event) => {
+    if (!shellOnly(event)) return {};
     if (activeDownload) activeDownload.cancel();
     return updateSnapshot();
   });
 
-  ipcMain.handle("app:update-install", async () => {
+  ipcMain.handle("app:update-install", async (event) => {
+    if (!shellOnly(event)) return {};
     if (!updaterInstance) return updateSnapshot();
     await installUpdateAndQuit(updaterInstance, {
       prepareQuit: () => stopKernel({ wait: true }),
@@ -919,7 +800,8 @@ function registerIpc(win) {
     return updateSnapshot();
   });
 
-  ipcMain.handle("dialog:directory", async () => {
+  ipcMain.handle("dialog:directory", async (event) => {
+    if (!shellOnly(event)) return "";
     const result = await dialog.showOpenDialog({ properties: ["openDirectory"] });
     return result.canceled ? "" : result.filePaths[0] || "";
   });
@@ -1163,6 +1045,8 @@ async function bootstrap() {
   // 「接管浏览器」整条功能砍掉，所以这里不能按 isPackaged 收窄。
   const cdpPort = Number(process.env.DY_CDP_PORT || (await freePort()));
   process.env.DY_CDP_PORT = String(cdpPort);
+  // 只监听回环地址，别把调试端口暴露到局域网。
+  app.commandLine.appendSwitch("remote-debugging-address", "127.0.0.1");
   app.commandLine.appendSwitch("remote-debugging-port", String(cdpPort));
   // Chromium 对 CDP 的 WebSocket 握手做**来源校验**：不带 Origin 头的连接放行，带了
   // 就按 remote-allow-origins 的名单比。Playwright 走的是前者，所以默认**不开**这个
@@ -1174,7 +1058,11 @@ async function bootstrap() {
   // 握手带 Origin，只有开了它才连得上。`remote-debugging-port` 本身不能按
   // isPackaged 收窄（见 D78），这个来源开关可以，而且默认就该关。
   if (process.env.DY_CDP_ALLOW_ORIGINS === "1") {
-    app.commandLine.appendSwitch("remote-allow-origins", "*");
+    const allowOrigin = process.env.DY_CDP_ALLOW_ORIGIN
+      || (DEV_MODE ? new URL(DEV_URL).origin : "");
+    if (allowOrigin) {
+      app.commandLine.appendSwitch("remote-allow-origins", allowOrigin);
+    }
   }
 
   // 数据根判定必须排在 ready 之前：`app.setPath('userData')` 过了这个点就失效，
@@ -1275,9 +1163,9 @@ async function bootstrap() {
 let quitting = false;
 
 async function finishQuit() {
-  stopCookieBridge();
+  cookieBridge.stopCookieBridge();
   await Promise.race([
-    pushCookies("quit").catch(() => {}),
+    cookieBridge.pushCookies("quit").catch(() => {}),
     new Promise((resolve) => setTimeout(resolve, QUIT_COOKIE_BUDGET)),
   ]);
   if (browserView) {

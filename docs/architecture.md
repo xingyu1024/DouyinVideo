@@ -35,7 +35,9 @@ UI 层        ui/            Electron 外壳 + Vue 页面（可整体替换）
   由 `tests/test_downloader.py` 的 `[8] 架构边界` 用例守着（`tests/test_paths.py`
   另有一条更窄的 `core.paths` 检查）。**不是** `test_protocol_guard.py` ——
   那个套件管的是 Electron 侧的外部协议拦截，与分层无关。
-- `app/container.py` 是唯一知道全部具体实现的地方（组合根）。
+- `app/container.py` 是唯一知道全部具体实现的地方（组合根）：`app/api/` 不直接
+  import `adapters/`，短链展开与账号个人页取数由 `Runtime` 注入；`adapters/` 也不
+  反向 import `app/`。
 
 | 目录 | 内容 |
 |---|---|
@@ -48,9 +50,9 @@ UI 层        ui/            Electron 外壳 + Vue 页面（可整体替换）
 | `core/downloader.py` | 多线程下载池 `DownloadPool` |
 | `core/storage/` | SQLite 存储包：`constants`（表/设置 spec/纯函数）、`connection`（并发连接）、`db`（`ConfigDB` 与迁移）、`settings`、`cookies`、`download_list`、`authors`、`records` |
 | `core/services/` | `download_service/`（采集编排包：`service` 门面与入口、`authors`、`collect`、`jobs`、`records`、`task`、`pacing`、`_constants`）、`author_service.py`（档案与改名）、`record_paths.py`（读取侧路径回退解析 `PathResolver`，见 §5） |
-| `adapters/` | `browser.py`（Playwright）、`fetcher.py`（requests）、`self_profile.py`（账号个人页：带库里 cookie 裸 GET 一次 SSR，读昵称与头像直链）、`file_log.py`、`terminal_context.py` |
-| `app/` | `main.py`（终端/CLI）、`server.py`（进程入口与 `main()`）、`container.py`、`api_context.py`、`bootstrap.py` |
-| `app/api/` | `app.py`（`ApiApp` 与共用常量/工具）、`handler.py`（HTTP/SSE 路由）、`server.py`（`ThreadingHTTPServer`） |
+| `adapters/` | `browser.py`（Playwright）、`fetcher.py`（requests）、`self_profile.py`（账号个人页：带库里 cookie 裸 GET 一次 SSR，读昵称与头像直链）、`url_resolver.py`（短链展开，唯一在链接识别链路里发 HTTP 的适配器）、`file_log.py`、`terminal_context.py` |
+| `app/` | `main.py`（终端/CLI）、`server.py`（进程入口与 `main()`）、`container.py`（组合根）、`api_context.py`、`bootstrap.py` |
+| `app/api/` | `app.py`（`ApiApp` 与共享状态）、`handler.py`（HTTP/SSE 路由）、`paths.py`（路径护栏与媒体白名单）、`tasks.py`（排队键与可续判定）、`server.py`（`ThreadingHTTPServer`） |
 
 ## 3. 核心契约
 
@@ -82,9 +84,9 @@ JSON 的一律不留。页面上一轮滚动里绝大多数响应是图片/JS/CS
 主因。拿不到 content-type 时照旧留存（宁可多留也不改行为）。
 
 硬约束：
-- 连接前必须清代理环境变量。进程级实现只有一处：`app/bootstrap.py::strip_proxy_env`
-  （`adapters/browser.py` 直接重导出它，`tools/netutil.py` 复用同一份
-  `PROXY_ENV_KEYS` 清单）；否则 `webSocketDebuggerUrl` 会被本机代理改写到陌生端口。
+- 连接前必须清代理环境变量。唯一实现在 `core/env.py::clear_proxy_env`（就地清，
+  返回被删键名）/ `strip_proxy_env`（环境副本）；`adapters/browser.py`、`tools/netutil.py`
+  与 `app/main.py` 都从这里引用，否则 `webSocketDebuggerUrl` 会被本机代理改写到陌生端口。
 - 抖音短链是页面内 JS 跳转，导航统一走 `_safe_goto()`（`domcontentloaded` +
   容忍 "interrupted by another navigation" / `ERR_ABORTED`）。
 - 接管模式下内核**不读写** Playwright 上下文的 cookie（登录态真身在外壳分区，见 ui.md §5）。
@@ -170,8 +172,8 @@ Electron 主进程（ui/electron/main.js）
  │    解析 stdout 的 READY 行拿端口（同一数据根只许一个实例，见 ui.md §1）
  ├─ BrowserWindow（Vue 界面）+ WebContentsView（内嵌浏览器，persist:douyin 分区）
  ├─ CDP：remote-debugging-port 常开（打包态也要，见 D78）；
- │    remote-allow-origins **默认不开**，只 DY_CDP_ALLOW_ORIGINS=1 时开 ——
- │    Playwright 的握手不带 Origin，本来就不需要它（见 D118）
+ │    remote-allow-origins **默认不开**，DY_CDP_ALLOW_ORIGINS=1 时只放行
+ │    具体 Origin（默认开发态 vite origin）；Playwright 的握手不带 Origin，本来就不需要它（见 D118/D150）
  └─ Cookie 桥：session cookies changed → POST /api/cookies/import（见 ui.md §5）
 
 Python 内核（app/server.py → app/api/）
@@ -242,8 +244,10 @@ Python 内核（app/server.py → app/api/）
 `app.getAppMetrics()` 只在主进程拿得到，内核看不见渲染进程与 GPU 的账。
 
 读本地文件的三条接口（静态资源、`/api/media`、`/api/logs/<file>`）共用
-`app/api/app.py::_within()` 做包含判断：必须用路径语义，字符串前缀会让
+`app/api/paths.py::_within()` 做包含判断：必须用路径语义，字符串前缀会让
 `C:\...\Log_evil` 通过 `C:\...\Log` 的检查（兄弟目录被当成自家文件）。
+`/api/logs/<file>` 只读日志目录下的直接 `*.log` 文件（拒绝 `config.db` 等非日志文件），
+且 `log_dir` 落库前不允许直接指向数据根/程序根。
 
 **根以内不等于能读**（D117）：`/api/media` 与「直接打开」（`/api/system/open-dir`
 的 `select=false`，它会真的启动外部程序）还过一道媒体后缀白名单
@@ -253,7 +257,9 @@ Python 内核（app/server.py → app/api/）
 "文件在不在"，把存在的非媒体文件标成"已不在磁盘上"是更坏的假消息。
 收口的另一半在**写入侧**：`save_dir` / `log_dir` 与每个主播的覆写目录直接决定
 读取侧的放行范围，所以落库前过 `core.paths.save_dir_error`（盘根、程序或数据目录
-的上级、已有同名文件一律拒）。
+的上级、已有同名文件一律拒；`log_dir` 额外禁止直接指向数据根/程序根）。
+`core.storage.settings.ConfigDB.save_download_settings()` 统一调用 `setting_error`，
+API、CLI 与 tools 走同一条校验路径。
 
 放行名单是**缓存**的（`ApiApp._save_roots()`，`SAVE_ROOTS_TTL = 5.0`）：`/api/media`
 每帧都要过一遍名单，媒体库滚一轮就是几十次，而每次都要读设置项 + 全表扫主播档案。

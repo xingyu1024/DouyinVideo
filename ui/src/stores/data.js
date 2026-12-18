@@ -91,6 +91,8 @@ export const data = reactive({
    * 老内核不带这个键时它是空数组，`taskTypeLabel()` 退回显示原始 key。
    */
   modes: [],
+  /** 日志级别词表，由 `/api/bootstrap` 的 `log_levels` 下发。 */
+  logLevels: [],
 });
 
 /**

@@ -48,6 +48,7 @@ class RecordsMixin:
                     height = excluded.height,
                     status = excluded.status,
                     error_message = excluded.error_message,
+                    task_run_id = excluded.task_run_id,
                     downloaded_at = excluded.downloaded_at,
                     published_at = CASE WHEN excluded.published_at <> ''
                                         THEN excluded.published_at

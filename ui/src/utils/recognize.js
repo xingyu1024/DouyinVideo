@@ -104,6 +104,11 @@ export function extractUrls(text) {
   return result;
 }
 
+function hostIs(host, domain) {
+  const value = String(host || "").toLowerCase().replace(/\.$/, "");
+  return value === domain || value.endsWith(`.${domain}`);
+}
+
 export function classify(raw) {
   const url = String(raw || "");
   if (!url) return "unknown";
@@ -117,11 +122,11 @@ export function classify(raw) {
   const path = parsed.pathname || "/";
   const tab = (parsed.searchParams.get("showTab") || "").toLowerCase();
 
-  if (host.endsWith("v.douyin.com")) return "short";
+  if (hostIs(host, "v.douyin.com")) return "short";
 
   // 老分享域：短链展开后就是这种形式，用户也可能直接粘它。
   // 路径是 /share/user/… 而不是 /user/… ，漏掉就认不出主页。
-  if (host.endsWith("iesdouyin.com")) {
+  if (hostIs(host, "iesdouyin.com")) {
     if (path.startsWith("/share/user/") || path.startsWith("/user/")) {
       if (tab === "like") return "like";
       if (tab.includes("favorite")) return "favorite";
@@ -136,6 +141,8 @@ export function classify(raw) {
     if (parsed.searchParams.get("sec_uid")) return "home";
     return "unknown";
   }
+
+  if (!hostIs(host, "douyin.com")) return "unknown";
 
   if (path.startsWith("/user/self")) return "favorite";
   if (path.startsWith("/user/")) {

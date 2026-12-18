@@ -953,6 +953,18 @@ def test_codec_choice() -> None:
     item = MediaItem.from_aweme(no_flag, best_quality=True)
     check("字段缺席时不丢源", item.video_url.endswith("mystery.mp4"), item.video_url)
 
+    weird = video_aweme()
+    weird["video"]["bit_rate"] = [
+        {"bit_rate": "2100000", "play_addr": {"url_list": ["https://cdn.example.com/a.mp4"],
+                                              "width": "1080", "height": None}},
+        {"bit_rate": None, "play_addr": {"url_list": ["https://cdn.example.com/b.mp4"],
+                                         "width": 720, "height": "1280"}},
+    ]
+    item = MediaItem.from_aweme(weird, best_quality=True)
+    check("height/bit_rate 为 None 或字符串时不抛错且安全归零",
+          item.video_url.endswith("b.mp4") and item.height == 1280,
+          f"{item.video_url} {item.width}x{item.height}")
+
 
 def test_min_file_size_threshold() -> None:
     """min_file_size_kb 的设置范围下界是 0，含义是"关掉这个阈值"。

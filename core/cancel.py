@@ -35,10 +35,6 @@ class CancellationToken(CancellationTokenPort):
         """可被中断的 sleep：返回 True 表示在等待期间被取消。"""
         return self._event.wait(timeout)
 
-    def __bool__(self) -> bool:
-        """`if token:` 表示未取消，读起来更自然。"""
-        return not self.is_cancelled()
-
 
 class CancelledError(RuntimeError):
     """任务被用户取消时抛出，服务层捕获后做收尾并正常返回。"""

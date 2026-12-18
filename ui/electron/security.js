@@ -20,20 +20,7 @@
  */
 
 const { shell } = require("electron");
-
-const ALLOWED_SCHEMES = new Set([
-  "http:", "https:", "about:", "file:", "chrome:", "devtools:",
-]);
-
-/** URL 是否属于允许在窗口内导航的协议。解析失败一律视为不允许。 */
-function isAllowedUrl(url) {
-  try {
-    return ALLOWED_SCHEMES.has(new URL(url).protocol);
-  } catch {
-    // javascript:、空的、畸形的都归到这里
-    return false;
-  }
-}
+const { ALLOWED_SCHEMES, isAllowedUrl } = require("./url-policy");
 
 /**
  * 给一个 webContents 装上协议白名单。

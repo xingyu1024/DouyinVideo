@@ -16,7 +16,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from tools.netutil import safe_url, strip_proxy_env
+from core.env import strip_proxy_env
+from tools.netutil import safe_url
 
 
 ROOT = Path(__file__).resolve().parents[3]

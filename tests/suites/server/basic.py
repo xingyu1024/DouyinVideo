@@ -9,6 +9,8 @@ import io
 import json
 import subprocess
 import sys
+import threading
+import time
 import types
 import urllib.error
 import urllib.parse
@@ -368,6 +370,51 @@ def scenario_misc(client: Client, app: ApiApp) -> None:
 
     _, data = client.request("GET", "/api/nonexistent")
     check("未知接口 404", data.get("ok") is False, f"{data}")
+    status, _ = client.request("HEAD", "/api/health")
+    check("HEAD 走鉴权/路由且回 200", status == 200, str(status))
+    status, _ = client.request("HEAD", "/api/nonexistent")
+    check("HEAD 未知接口回 404（不再无条件 200）", status == 404, str(status))
+    status, _ = client.request("HEAD", "/api/events")
+    check("HEAD 不支持事件流（405）", status == 405, str(status))
+    original_health = app.health
+    app.health = lambda: (_ for _ in ()).throw(RuntimeError("INTERNAL-SECRET"))
+    try:
+        status, data = client.request("GET", "/api/health")
+    finally:
+        app.health = original_health
+    check("内部异常回 500 且不回显内部文本",
+          status == 500 and data.get("ok") is False
+          and "INTERNAL-SECRET" not in str(data)
+          and "请求号" in str(data.get("error", "")),
+          f"{status} {data}")
+    gate = threading.Event()
+    called = []
+    try:
+        app.executor.submit(gate.wait, 5)
+        timeout_result = app.in_kernel_thread(lambda: called.append(1), timeout=0.05)
+    finally:
+        gate.set()
+    time.sleep(0.1)
+    check("排队超时后过期操作不会稍后悄悄执行",
+          isinstance(timeout_result, dict) and timeout_result.get("ok") is False
+          and not called, f"{timeout_result} {called}")
+    ask_result = []
+    ask_thread = threading.Thread(
+        target=lambda: ask_result.append(
+            app.ask_channel.ask("测试提问", timeout=5, token=app.runtime.token)
+        ),
+        daemon=True,
+    )
+    ask_thread.start()
+    for _ in range(100):
+        if app.ask_channel._pending:
+            break
+        time.sleep(0.01)
+    app.runner.cancel()
+    ask_thread.join(2.0)
+    check("取消任务会打断等待中的 ask", not ask_thread.is_alive() and ask_result == [""],
+          f"alive={ask_thread.is_alive()} result={ask_result}")
+    app.runtime.token.reset()
 
     _, data = client.request("GET", "/api/authors")
     check("作者档案接口可用", isinstance(data.get("rows"), list), str(data)[:160])
@@ -491,6 +538,10 @@ def scenario_path_guard(client: Client, app: ApiApp, tmp: Path) -> None:
                                  {"items": {"save_dir": str(guard)}})
         check("普通目录照样存得下（白名单没把正当用法一起挡掉）",
               data.get("ok") is True, str(data)[:160])
+        _, data = client.request("POST", "/api/settings/batch",
+                                 {"items": {"log_dir": str(old_data_root)}})
+        check("日志目录不能直接指向数据根", data.get("ok") is False,
+              str(data)[:160])
 
         # ---- P15：媒体响应要能被浏览器复用。
         #      这条守的是一个**只在真机上量得出来**的回归：一律 `no-store` 时，
@@ -597,6 +648,9 @@ def scenario_path_guard(client: Client, app: ApiApp, tmp: Path) -> None:
     logs = guard / "logs"
     logs.mkdir(parents=True)
     (logs / "app.log").write_text("hello log", encoding="utf-8")
+    (logs / "many.log").write_text(
+        "\n".join(f"line-{i}" for i in range(10)), encoding="utf-8")
+    (logs / "config.db").write_text("CANARY-DB-BYTES", encoding="utf-8")
     logs_evil = guard / "logs_evil"
     logs_evil.mkdir(parents=True)
     (logs_evil / "secret.log").write_text("top secret log", encoding="utf-8")
@@ -610,5 +664,12 @@ def scenario_path_guard(client: Client, app: ApiApp, tmp: Path) -> None:
             "GET", "/api/logs/..%2Flogs_evil%2Fsecret.log")
         check("日志接口拒绝兄弟目录",
               status == 200 and data.get("ok") is False, f"{status} {data}")
+        status, data = client.request("GET", "/api/logs/config.db")
+        check("日志接口拒绝日志目录里的非 .log 文件（如 config.db）",
+              data.get("ok") is False, f"{status} {data}")
+        status, data = client.request("GET", "/api/logs/many.log?tail=3")
+        check("日志接口尊重 tail 参数",
+              data.get("ok") is True and data.get("lines") == ["line-7", "line-8", "line-9"],
+              f"{status} {data}")
     finally:
         app.runtime.log.path = real_log_path

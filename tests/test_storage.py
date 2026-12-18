@@ -8,6 +8,7 @@
 """
 
 import os
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -17,6 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import core.storage as storage  # noqa: E402
+from core.paths import DATA_ROOT  # noqa: E402
 from core.storage import ConfigDB, get_db  # noqa: E402
 
 from tests.testkit import check, finish, section, skip  # noqa: E402
@@ -39,6 +41,45 @@ def test_temp_db():
         check("force_best_quality 写入", db.get_download_settings()["force_best_quality"] == 1)
         check("init_url 写入", db.get_download_settings()["init_url"] == "https://x/")
 
+        section("[2b] 临时库：设置校验下沉到存储层（CLI / tools 不能绕过）")
+        bad_settings = [
+            ("save_dir", str(Path(DATA_ROOT).anchor)),
+            ("log_dir", str(DATA_ROOT)),
+            ("log_dir", str(Path(DATA_ROOT).parent)),
+            ("log_level", "TRACE"),
+            ("init_url", "ftp://example.com"),
+            ("thread_count", 9999),
+        ]
+        for key, bad in bad_settings:
+            raised = False
+            try:
+                db.set_setting(key, bad)
+            except ValueError:
+                raised = True
+            check(f"非法设置被存储层拒绝：{key}={str(bad)[:40]}", raised,
+                  "没有抛 ValueError")
+        check("被拒后原值不被污染",
+              db.get_download_settings()["init_url"] == "https://x/"
+              and db.get_download_settings()["log_level"] == "INFO",
+              str(db.get_download_settings())[:200])
+        capped = False
+        try:
+            db.conn.execute("SELECT 1 UNION SELECT 2", (), max_rows=1)
+        except RuntimeError:
+            capped = True
+        check("查询结果超过预取上限时显式报错（防止未来无界 SELECT 顶爆内存）", capped)
+        check("流式导出可按批取回（不触发预取上限）",
+              [len(batch) for batch in db.conn.fetch_batches(
+                  "SELECT 1 UNION SELECT 2 UNION SELECT 3", batch_size=2)] == [2, 1],
+              str(list(db.conn.fetch_batches(
+                  "SELECT 1 UNION SELECT 2 UNION SELECT 3", batch_size=2))))
+        query_error = False
+        try:
+            db.conn.execute("SELECT * FROM table_that_does_not_exist")
+        except sqlite3.OperationalError:
+            query_error = True
+        check("查询错误原样抛出（不再被当空结果集吞掉）", query_error)
+
         section("[3] 临时库：cookie 往返")
         cookies = [
             {"name": "odin_tt", "value": "abc", "domain": ".douyin.com", "path": "/",
@@ -57,6 +98,32 @@ def test_temp_db():
         check("JSON 可被 json.loads", isinstance(__import__("json").loads(db.get_cookies_json()), list))
         check("header 字符串形式", db.get_cookie_header().startswith("odin_tt=abc;"),
               db.get_cookie_header()[:40])
+        check("按目标 host 精确选择：douyin.com 命中",
+              "odin_tt=abc;" in db.get_cookie_header("https://www.douyin.com/"),
+              db.get_cookie_header("https://www.douyin.com/")[:60])
+        check("负向：evil-douyin.com 不携带任何 cookie",
+              db.get_cookie_header("https://evil-douyin.com/") == "",
+              db.get_cookie_header("https://evil-douyin.com/"))
+        check("负向：douyin.com.evil.com 不携带任何 cookie",
+              db.get_cookie_header("https://douyin.com.evil.com/") == "",
+              db.get_cookie_header("https://douyin.com.evil.com/"))
+        if os.name == "nt":
+            raw_value = db.conn.execute(
+                "SELECT value FROM cookies WHERE name = 'odin_tt'").fetchone()["value"]
+            check("Windows 下 cookie 值以 DPAPI 密文落库",
+                  str(raw_value).startswith("dpapi:"), str(raw_value)[:30])
+        dup_n = db.save_cookies([
+            {"name": "odin_tt", "value": "old", "domain": ".douyin.com", "path": "/"},
+            {"name": "odin_tt", "value": "new", "domain": ".douyin.com", "path": "/"},
+            {"name": "other", "value": "x", "domain": ".evil.com", "path": "/"},
+        ])
+        got_dup = db.get_cookies()
+        check("重复 (name,domain,path) 去重且保留最后值",
+              dup_n == 2 and [c["value"] for c in got_dup if c["name"] == "odin_tt"] == ["new"],
+              f"n={dup_n} {got_dup}")
+        check("导出给外壳的 cookie 只含抖音域",
+              all("evil.com" not in c["domain"] for c in db.get_cookies_for_shell()),
+              str(db.get_cookies_for_shell()))
 
         section("[4] 临时库：cookie 容错解析")
         check("name=value; 形式", len(ConfigDB.parse_cookie_text("a=1; b=2;")) == 2)
@@ -132,6 +199,46 @@ def test_real_db():
     print(f"  init_url = {ds['init_url']}")
     print(f"  force_best_quality = {ds['force_best_quality']}")
     print(f"  cookie 条数 = {db.cookie_count()}，下载列表 = {db.download_list_count()} 条")
+
+
+def test_schema_rollback_and_wal():
+    """迁移中途失败整体回滚；正常 close() 触发 WAL checkpoint。"""
+    section("[9] 迁移原子性与退出 WAL checkpoint")
+    import sqlite3
+    import core.storage.db as storage_db
+
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td) / "rollback.db"
+        original = storage_db.POST_MIGRATE_SQL
+        storage_db.POST_MIGRATE_SQL = original + "\nCREATE TABLE broken (;"
+        failed = False
+        db = ConfigDB(path)
+        try:
+            db.init_schema()
+        except sqlite3.Error:
+            failed = True
+        finally:
+            storage_db.POST_MIGRATE_SQL = original
+            db.close()
+        check("迁移中途抛错", failed)
+        raw = sqlite3.connect(path)
+        try:
+            tables = {r[0] for r in raw.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
+        finally:
+            raw.close()
+        check("失败后建表整体回滚（不留半套结构）",
+              "meta" not in tables and "cookies" not in tables, str(sorted(tables)))
+
+        path2 = Path(td) / "wal.db"
+        db2 = ConfigDB(path2)
+        db2.init_schema()
+        db2.save_download_settings(init_url="https://wal/")
+        db2.close()
+        wal = Path(str(path2) + "-wal")
+        check("close() 后 WAL 被截断/清理",
+              (not wal.exists()) or wal.stat().st_size == 0,
+              f"exists={wal.exists()} size={wal.stat().st_size if wal.exists() else 0}")
 
 
 def test_inplace_upgrade():
@@ -430,6 +537,7 @@ if __name__ == "__main__":
     print("=" * 60)
     test_temp_db()
     test_real_db()
+    test_schema_rollback_and_wal()
     test_inplace_upgrade()
     test_query_authors()
     test_concurrent_read()

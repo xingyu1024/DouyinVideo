@@ -15,35 +15,9 @@
 
 from __future__ import annotations
 
-import os
 import urllib.parse
-from typing import Dict, Optional
 
-from app.bootstrap import PROXY_ENV_KEYS as PROXY_KEYS
-
-# PROXY_KEYS 与进程级实现（app.bootstrap.strip_proxy_env）共用同一份清单，
-# 避免两处各写一遍漏改。
-
-
-def _clean(mapping: Dict[str, str]) -> Dict[str, str]:
-    for key in PROXY_KEYS:
-        mapping.pop(key, None)
-    mapping["NO_PROXY"] = "*"
-    return mapping
-
-
-def clear_proxy_env() -> None:
-    """**就地**清掉本进程的代理变量。
-
-    Playwright 直接读 os.environ，所以调它之前必须先清——只清理一份副本
-    是没用的。这条铁律在 POC 阶段查了一整轮（见 POC 报告）。
-    """
-    _clean(os.environ)
-
-
-def strip_proxy_env(env: Optional[Dict[str, str]] = None) -> Dict[str, str]:
-    """返回一份拍掉代理变量的环境（用于启动子进程，不改自己的环境）。"""
-    return _clean(dict(os.environ if env is None else env))
+from core.env import PROXY_ENV_KEYS, clear_proxy_env, strip_proxy_env  # noqa: F401
 
 
 def safe_url(url: str) -> str:

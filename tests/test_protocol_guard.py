@@ -32,7 +32,7 @@ ROOT = Path(__file__).resolve().parent.parent
 UI = ROOT / "ui"
 sys.path.insert(0, str(ROOT))
 
-from app.bootstrap import PROXY_ENV_KEYS  # noqa: E402
+from core.env import PROXY_ENV_KEYS  # noqa: E402
 
 from tests.testkit import check, find_spellcheck_shells, finish, section, skip  # noqa: E402
 

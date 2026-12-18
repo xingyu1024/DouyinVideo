@@ -42,9 +42,9 @@ from core.storage import (  # noqa: E402
     NAME_RULE_LABELS,
     NAME_RULE_ORDER,
     SETTING_GROUPS,
-    SETTING_LABELS,
     SETTING_SPECS,
     get_db,
+    setting_label,
 )
 
 
@@ -63,7 +63,7 @@ def cmd_show(db, args):
             hint = ""
             if spec[0] == "INTEGER" and (spec[2], spec[3]) != (0, 1):
                 hint = f"（{spec[2]}~{spec[3]}）"
-            print(f"    {key:<22}{SETTING_LABELS.get(key, key):<14}{values.get(key)}{hint}")
+            print(f"    {key:<22}{setting_label(key):<14}{values.get(key)}{hint}")
     print("\n[cookie]")
     print(f"  条数：{db.cookie_count()}")
     print("\n[下载列表]")
@@ -364,9 +364,15 @@ def main():
 
     args = parser.parse_args()
     db = get_db(args.db)
-    args.func(db, args)
-    db.close()
+    try:
+        args.func(db, args)
+    except ValueError as exc:
+        print(f"错误：{exc}")
+        return 1
+    finally:
+        db.close()
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main() or 0)

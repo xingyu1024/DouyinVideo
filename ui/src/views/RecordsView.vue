@@ -26,6 +26,7 @@ import NumberTicker from "../components/inspira/NumberTicker.vue";
 import TextShimmer from "../components/inspira/TextShimmer.vue";
 import Timeline from "../components/inspira/Timeline.vue";
 import { canPreview, mediaLabel } from "../utils/media";
+import { useRecordsScroll } from "../composables/useRecordsScroll";
 import {
   clearRecords,
   clearRuns,
@@ -409,301 +410,16 @@ const opsEl = ref(null);
 const cardEl = ref(null);
 const gridCardEl = ref(null);
 const footEl = ref(null);
-const tableMax = ref(320);
-let resizeWatch = null;
-
-function measureTableMax() {
-  const page = pageEl.value;
-  const card = cardEl.value;
-  if (!page || !card) return;
-  const pageRect = page.getBoundingClientRect();
-  const cardRect = card.getBoundingClientRect();
-  // 另一个标签页/封面视图时卡片不在 DOM 里，量出来是 0，别拿它写值
-  if (!pageRect.height || !cardRect.height) return;
-  const pageStyle = getComputedStyle(page);
-  const paneStyle = getComputedStyle(card.parentElement || page);
-  const gap = parseFloat(paneStyle.rowGap) || 0;
-  const footH = footEl.value ? footEl.value.getBoundingClientRect().height : 0;
-  /* 卡片这一版是**铺满**的（`flex: 1 1 auto`），高度就是页面剩下的空间 ——
-     直接读卡片自己的盒子，比"页面高减去上面那一串"稳：串算里任何一项变了
-     （页头换行、控制带折行、说明长了一行）都要等一次 ResizeObserver 才追上，
-     而卡片盒子永远是当下的真值。取两者较小值，串算留着当上限。 */
-  const cardOuter = Math.min(
-    cardRect.height,
-    pageRect.height - (parseFloat(pageStyle.paddingBottom) || 0) - gap - footH -
-      (cardRect.top - pageRect.top)
-  );
-  const cardStyle = getComputedStyle(card);
-  const inner =
-    cardOuter -
-    (parseFloat(cardStyle.paddingTop) || 0) -
-    (parseFloat(cardStyle.paddingBottom) || 0) -
-    (parseFloat(cardStyle.borderTopWidth) || 0) -
-    (parseFloat(cardStyle.borderBottomWidth) || 0);
-  const head = card.querySelector("thead");
-  const headerH = head ? head.getBoundingClientRect().height : 0;
-  let next = Math.max(160, Math.floor(inner - headerH));
-  /* 对齐到整行：不对齐时表格体的下边界会从某一行中间切过去，屏幕上留一条
-     "半行"（2026-10-07 铺满之后才暴露 —— 按内容收的时候卡片高恒等于内容高，
-     量出来必然正好够，一旦改成铺满就会差几十像素）。 */
-  const rowEl = card.querySelector("tbody tr");
-  const rowH = rowEl ? rowEl.getBoundingClientRect().height : 0;
-  if (rowH > 1) next = Math.round(Math.floor(next / rowH) * rowH);
-  if (Math.abs(next - tableMax.value) > 2) tableMax.value = next;
-}
-
-function watchLayout() {
-  if (resizeWatch) resizeWatch.disconnect();
-  resizeWatch = new ResizeObserver(() => {
-    measureTableMax();
-    measureGridWindow();
-  });
-  for (const el of [pageEl, headEl, opsEl, cardEl, gridCardEl, footEl]) {
-    if (el.value) resizeWatch.observe(el.value);
-  }
-  nextTick(() => {
-    measureTableMax();
-    measureGridWindow();
-  });
-}
-
-/* ---------------------------------------------------------- 封面虚拟窗口
-   无限滚动把 rows 越攒越多，但墙上只挂"可视区 ±2 行"：上下各一根撑杆撑住
-   整面墙的高度，滚动条长度与手感跟全量铺开时一致，DOM 与 MediaGrid 的缩略图
-   对账却只面对一屏 —— 与媒体库（MediaView）同一条做法。三个数全靠量：
-   `gridCols` 读 grid-template-columns，`gridRowStride` 量第一格高 + 行距，
-   `gridViewH` 读卡片可视高；格子高只由列宽决定，所以量一次就稳。 */
-const gridScrollTop = ref(0);
-const gridViewH = ref(0);
-const gridCols = ref(1);
-const gridRowStride = ref(0);
-const gridRowGap = ref(0);
-const GRID_OVERSCAN = 2;
-let lastGridRow = -1;
-
-const gridTotalRows = computed(() =>
-  Math.ceil(data.records.rows.length / Math.max(1, gridCols.value))
-);
-const gridStartRow = computed(() => {
-  if (!gridRowStride.value) return 0;
-  const raw = Math.max(0, Math.floor(gridScrollTop.value / gridRowStride.value) - GRID_OVERSCAN);
-  // 行数变少（清空/筛选收窄）时把起点夹回内容范围，否则窗口会切到空气里
-  return Math.min(raw, Math.max(0, gridTotalRows.value - 1));
+const {
+  tableMax, measureTableMax, watchLayout, stopLayoutWatch,
+  gridScrollTop, gridViewH, gridCols, gridRowStride, gridRowGap,
+  gridTotalRows, gridStartRow, gridEndRow, gridWindowRows,
+  gridTopStrut, gridBottomStrut, measureGridWindow, syncGridScroll, resetGridWindowTop,
+  loadingRuns, loadingRecords, refreshRecordsView, fillRuns, fillRecords,
+  onPageScroll, resetListScroll, onTableReady,
+} = useRecordsScroll({
+  pageEl, headEl, opsEl, cardEl, gridCardEl, footEl, tab, view,
 });
-const gridEndRow = computed(() => {
-  if (!gridRowStride.value) return gridTotalRows.value;
-  const span = Math.ceil(gridViewH.value / gridRowStride.value) + GRID_OVERSCAN * 2 + 1;
-  return Math.min(gridTotalRows.value, gridStartRow.value + span);
-});
-/** 交给 MediaGrid 的那一小段：整行切，否则窗口一挪首行会从第二列开始排。 */
-const gridWindowRows = computed(() => {
-  const list = data.records.rows;
-  if (!list.length || !gridRowStride.value) return list;
-  const cols = Math.max(1, gridCols.value);
-  return list.slice(gridStartRow.value * cols, gridEndRow.value * cols);
-});
-const gridTopStrut = computed(() => gridStartRow.value * gridRowStride.value);
-const gridBottomStrut = computed(() =>
-  Math.max(0, (gridTotalRows.value - gridEndRow.value) * gridRowStride.value + gridRowGap.value)
-);
-
-function measureGridWindow() {
-  const card = gridCardEl.value;
-  if (!card || !card.clientHeight) return;
-  gridViewH.value = card.clientHeight;
-  const grid = card.querySelector(".media-grid");
-  if (!grid) return;
-  const template = getComputedStyle(grid).gridTemplateColumns;
-  const n = template.split(" ").filter(Boolean).length;
-  if (n > 0 && n !== gridCols.value) gridCols.value = n;
-  const tile = grid.querySelector("[data-tile]");
-  if (tile) {
-    const gap = parseFloat(getComputedStyle(grid).rowGap) || 0;
-    gridRowGap.value = gap;
-    const stride = tile.getBoundingClientRect().height + gap;
-    if (Math.abs(stride - gridRowStride.value) > 0.5) gridRowStride.value = stride;
-  }
-  if (gridRowStride.value > 0) {
-    const row = Math.floor(card.scrollTop / gridRowStride.value);
-    lastGridRow = row;
-    const snapped = row * gridRowStride.value;
-    if (snapped !== gridScrollTop.value) gridScrollTop.value = snapped;
-  }
-}
-
-function syncGridScroll() {
-  const card = gridCardEl.value;
-  if (!card) return;
-  const stride = gridRowStride.value;
-  if (stride > 0) {
-    const row = Math.floor(card.scrollTop / stride);
-    if (row !== lastGridRow) {
-      lastGridRow = row;
-      gridScrollTop.value = row * stride;
-    }
-  } else if (gridScrollTop.value !== card.scrollTop) {
-    gridScrollTop.value = card.scrollTop;
-  }
-}
-
-function resetGridWindowTop() {
-  gridScrollTop.value = 0;
-  lastGridRow = 0;
-}
-
-/* ---------------------------------------------------------- 无限滚动
-   任务历史在 `.tl-card` 里滚，作品记录在表格体（虚拟列表的 `.v-vl`，非虚拟时
-   退回 `.n-scrollbar-container`）或封面网格的 `.grid-card` 里滚。三者都是本页
-   后代，所以只在 `.page` 上挂一个捕获阶段的 scroll 监听，并在 rAF 里合并处理
-   （滚动事件一帧能来好几次，没必要每次都量一遍 DOM）。
-   判据两条：离底 <=160px 触发下一页；容器还没撑出滚动条时也触发（否则用户没处滚）。 */
-const MORE_MARGIN = 160;
-const RETRY_COOLDOWN_MS = 1200;
-const loadingRuns = ref(false);
-const loadingRecords = ref(false);
-let loadRetryAfter = 0;
-
-function nearBottom(el) {
-  return Boolean(el) && el.scrollHeight - el.scrollTop - el.clientHeight <= MORE_MARGIN;
-}
-
-function runsBox() {
-  return pageEl.value ? pageEl.value.querySelector(".tl-card") : null;
-}
-
-/** 表格体滚动容器：开启虚拟滚动后是 `.v-vl`，没有虚拟滚动时是 Naive 的
- *  `.n-scrollbar-container`；两种都认，免得依赖某一种内部结构。 */
-function tableBox() {
-  const root = pageEl.value;
-  if (!root) return null;
-  const table = root.querySelector('[data-test="records-table"]');
-  if (!table) return null;
-  return table.querySelector(".v-vl") || table.querySelector(".n-scrollbar-container");
-}
-
-function recordsBox() {
-  if (!pageEl.value) return null;
-  if (view.value === "table") return tableBox();
-  return pageEl.value.querySelector(".grid-card");
-}
-
-/** 换筛选/排序/从任务跳进来：先把记录列表滚回顶部再重取第 1 页。
- *  否则用户原本停在底部，新结果一回来就"贴底"触发无限滚动，一口气把新条件
- *  下面的所有页全拉下来。 */
-async function refreshRecordsView(patch = {}) {
-  const box = recordsBox();
-  if (box) box.scrollTop = 0;
-  resetGridWindowTop();
-  return refreshRecords(patch);
-}
-
-async function fillRuns() {
-  if (loadingRuns.value || tab.value !== "runs") return;
-  if (performance.now() < loadRetryAfter) return;
-  if (!nearBottom(runsBox())) return;
-  loadingRuns.value = true;
-  try {
-    while (data.runs.page < data.runs.pages) {
-      const el = runsBox();
-      if (!el || !nearBottom(el)) break;
-      const before = data.runs.page;
-      await loadMoreRuns();
-      await nextTick();
-      if (data.runs.page <= before) {
-        // 失败 / 被更新的刷新顶掉：别在触底处每帧重试
-        loadRetryAfter = performance.now() + RETRY_COOLDOWN_MS;
-        break;
-      }
-    }
-  } finally {
-    loadingRuns.value = false;
-  }
-}
-
-/** 封面网格是异步组件：切到封面视图的头一两帧 `.grid-card` 里还没格子，
- *  此时量 scrollHeight 会误判成"没撑满"，一进封面就自动多拉一页。等格子真的
- *  落进 DOM 再量（最多等 30 帧，超时就当没准备好）。 */
-async function waitForGridItems() {
-  for (let i = 0; i < 30; i += 1) {
-    const card = pageEl.value ? pageEl.value.querySelector(".grid-card") : null;
-    if (!card) return false;
-    if (!data.records.rows.length || card.querySelector('[data-test="grid-item"]')) {
-      return true;
-    }
-    await new Promise((resolve) => requestAnimationFrame(resolve));
-  }
-  return false;
-}
-
-async function fillRecords() {
-  if (loadingRecords.value || tab.value !== "records") return;
-  if (performance.now() < loadRetryAfter) return;
-  loadingRecords.value = true;
-  try {
-    if (view.value === "grid") {
-      if (!(await waitForGridItems())) return;
-      if (!gridRowStride.value) measureGridWindow();
-      if (tab.value !== "records" || view.value !== "grid") return;
-    }
-    if (!nearBottom(recordsBox())) return;
-    while (data.records.page < data.records.pages) {
-      const el = recordsBox();
-      if (!el || !nearBottom(el)) break;
-      const before = data.records.page;
-      await loadMoreRecords();
-      await nextTick();
-      if (data.records.page <= before) {
-        loadRetryAfter = performance.now() + RETRY_COOLDOWN_MS;
-        break;
-      }
-    }
-  } finally {
-    loadingRecords.value = false;
-  }
-}
-
-let scrollRaf = 0;
-let scrollTarget = "";
-
-function onPageScroll(event) {
-  const el = event.target;
-  if (!(el instanceof HTMLElement)) return;
-  if (el.classList.contains("grid-card")) scrollTarget = "grid";
-  else if (el.classList.contains("tl-card")) scrollTarget = "runs";
-  else if (el.closest('[data-test="records-table"]')
-           && (el.classList.contains("v-vl") || el.classList.contains("n-scrollbar-container"))) {
-    scrollTarget = "table";
-  } else return;
-  if (scrollRaf) return;
-  scrollRaf = requestAnimationFrame(() => {
-    scrollRaf = 0;
-    const kind = scrollTarget;
-    scrollTarget = "";
-    if (kind === "grid") {
-      syncGridScroll();
-      fillRecords();
-    } else if (kind === "runs") {
-      fillRuns();
-    } else if (kind === "table") {
-      fillRecords();
-    }
-  });
-}
-
-function resetListScroll() {
-  const root = pageEl.value;
-  if (!root) return;
-  const boxes = [root.querySelector(".tl-card"), root.querySelector(".grid-card"), tableBox()];
-  for (const el of boxes) if (el) el.scrollTop = 0;
-  resetGridWindowTop();
-}
-
-function onTableReady() {
-  nextTick(() => {
-    measureTableMax();
-    fillRecords();
-  });
-}
 
 /* 数据这一路也要盯一次：ResizeObserver 管的是"盒子变了"，管不到"内容变了但盒子
    没变"那一档；追加/筛选重置后顺手补一次"容器还没撑满就继续取"的判据。
@@ -916,8 +632,7 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
-  if (resizeWatch) resizeWatch.disconnect();
-  resizeWatch = null;
+  stopLayoutWatch();
 });
 </script>
 

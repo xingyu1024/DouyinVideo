@@ -51,6 +51,20 @@ jobs:
       - name: 全量回归（跳过必须真起 Electron 的两套）
         run: uv run python tests/run_tests.py --skip-electron
 
+      # 纯 Node / 源码层的 headless 冒烟：协议白名单、IPC 守卫、Cookie 域过滤、
+      # 前端 store 与样式守卫，都不需要图形环境，作为独立信号纳入 CI。
+      - name: Headless 冒烟（协议白名单 + 界面/Store 源码守卫）
+        run: uv run python tests/run_tests.py kernel_launch stores ui_style
+
+      # 覆盖率先做可观测：只报告，不因为历史基线波动把普通 PR 染红。
+      # 后续把 core/adapters 的实测行覆盖写进基线后再加 --fail-under。
+      - name: 覆盖率（可观测）
+        run: uv run --with coverage python tests/run_tests.py --skip-electron --coverage
+      - name: 合并并输出覆盖率报告
+        run: |
+          uv run --with coverage coverage combine
+          uv run --with coverage coverage report -m
+
       # 版本号唯一真源是 pyproject.toml，tag 必须与它一致；
       # 对不上时宁可在这里红掉，也别发一个 exe 名与 tag 不符的 Release。
       - name: 校验 tag 与版本单源一致

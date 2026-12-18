@@ -35,6 +35,9 @@ MAIN_JS = (ROOT / "ui" / "electron" / "main.js").read_text(encoding="utf-8")
 PRELOAD_JS = (ROOT / "ui" / "electron" / "preload.js").read_text(encoding="utf-8")
 DESKTOP_JS = (ROOT / "ui" / "src" / "utils" / "desktop.js").read_text(encoding="utf-8")
 SETTINGS_VUE = (ROOT / "ui" / "src" / "views" / "SettingsView.vue").read_text(encoding="utf-8")
+MEMORY_JS = (ROOT / "ui" / "src" / "composables" / "useMemoryMetrics.js").read_text(
+    encoding="utf-8"
+)
 UPDATE_STORE_JS = (ROOT / "ui" / "src" / "stores" / "update.js").read_text(encoding="utf-8")
 UPDATE_DIALOG_VUE = (ROOT / "ui" / "src" / "components" / "UpdateDialog.vue").read_text(encoding="utf-8")
 APP_SHELL_VUE = (ROOT / "ui" / "src" / "layouts" / "AppShell.vue").read_text(encoding="utf-8")
@@ -874,7 +877,8 @@ def test_shell_metrics() -> None:
     check("读的是 app.getAppMetrics()（不从内核绕）",
           bool(block) and "app.getAppMetrics()" in block.group(0))
     check("只认外壳 frame（与 app:info 同一条来源校验）",
-          bool(block) and "isShellFrame(event, win)" in block.group(0))
+          bool(block) and ("isShellFrame(event, win)" in block.group(0)
+                           or "shellOnly(event)" in block.group(0)))
     check("KB 换成字节再交给界面（两端口径一致，界面只管格式化）",
           bool(block) and "(memory.workingSetSize || 0) * 1024" in block.group(0))
     check("工作集与峰值都带上（峰值是「跑完不回落」的唯一证据）",
@@ -888,14 +892,14 @@ def test_shell_metrics() -> None:
           and 'if (typeof api?.metrics !== "function") return { ...NO_METRICS };' in DESKTOP_JS)
 
     check("界面 3 秒采一次（命名常量，不散落 3000）",
-          "const MEMORY_POLL_MS = 3000;" in SETTINGS_VUE
-          and "setInterval(pullMemory, MEMORY_POLL_MS)" in SETTINGS_VUE)
+          "export const MEMORY_POLL_MS = 3000;" in MEMORY_JS
+          and "setInterval(pullMemory, MEMORY_POLL_MS)" in MEMORY_JS)
     check("只在「数据与诊断」这一页采（切走就停）",
           'if (value === "diagnostics") startMemory();' in SETTINGS_VUE
           and "else stopMemory();" in SETTINGS_VUE)
     check("卸载时清掉定时器（常驻定时器一个都不留）",
           "onUnmounted(stopMemory)" in SETTINGS_VUE
-          and "clearInterval(memoryTimer)" in SETTINGS_VUE)
+          and "clearInterval(memoryTimer)" in MEMORY_JS)
     check("读数块有锚点，且没读数时给一句准话而不是空白",
           'data-test="mem-readout"' in SETTINGS_VUE
           and "读不到进程读数" in SETTINGS_VUE)

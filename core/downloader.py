@@ -151,42 +151,56 @@ class DownloadPool:
     def submit_many(self, jobs: Iterable[DownloadJob]) -> List[Future]:
         return [self.submit(job) for job in jobs]
 
+    def _result_for(self, future: Future) -> DownloadResult:
+        """把 Future 翻成结果；被取消（未执行）的 Future 合成一条 cancelled 结果。"""
+        if future.cancelled():
+            result = DownloadResult(job=self._job_for(future), ok=False,
+                                    error="已取消", cancelled=True)
+            self._record(result)
+            return result
+        try:
+            return future.result()
+        except Exception as exc:  # noqa: BLE001 - 单个任务异常不影响整批
+            return DownloadResult(job=self._job_for(future), ok=False,
+                                  error=str(exc))
+
     def run(self, jobs: Sequence[DownloadJob], message: str = "") -> List[DownloadResult]:
-        """提交一批任务并阻塞等待全部完成。按批使用，便于控制内存与滚动节奏。"""
+        """提交一批任务并阻塞等待全部完成。取消时取消未执行的 Future 并收齐结果。"""
         jobs = [j for j in jobs if j and j.url]
         if not jobs:
             return []
         total = len(jobs)
         results: List[DownloadResult] = []
         futures = self.submit_many(jobs)
+        seen: set = set()
         for index, future in enumerate(as_completed(futures), start=1):
-            try:
-                results.append(future.result())
-            except CancelledError:
-                break
-            except Exception as exc:  # 单个任务异常不影响整批
-                results.append(DownloadResult(job=self._job_for(future),
-                                              ok=False, error=str(exc)))
+            seen.add(future)
+            results.append(self._result_for(future))
             if self.ctx:
-                # 这是"当前这一步"的量：一批文件的完成数，不是整个任务的完成数。
-                # 走 step 而不是 progress，后者留给批量任务报「第几位/共几位」，
-                # 两条通道各占界面上的一根条子，谁也不覆盖谁。
                 self.ctx.step(index, total, message)
+            if self.token.is_cancelled():
+                for item in futures:
+                    if not item.done():
+                        item.cancel()
+                break
+        # 取消后未执行的 Future 已取消；仍在跑的 Future 等它们返回，结果集保持完整。
+        for future in futures:
+            if future not in seen:
+                seen.add(future)
+                results.append(self._result_for(future))
         with self._lock:
             self._drop_done_locked()
         return results
 
     def wait(self) -> List[DownloadResult]:
-        """等待此前提交的所有任务完成。"""
+        """等待此前提交的所有任务完成；取消时同样收齐所有 Future 的结果。"""
         with self._lock:
             futures = list(self._pending)
-        results = []
-        for future in as_completed(futures):
-            try:
-                results.append(future.result())
-            except Exception as exc:
-                results.append(DownloadResult(job=self._job_for(future),
-                                              ok=False, error=str(exc)))
+        if self.token.is_cancelled():
+            for future in futures:
+                if not future.done():
+                    future.cancel()
+        results = [self._result_for(future) for future in futures]
         with self._lock:
             self._drop_done_locked()
         return results

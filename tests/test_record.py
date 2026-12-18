@@ -107,6 +107,14 @@ def scenario_record_written() -> None:
             check("下载记录挂到了这次任务上",
                   row.get("task_run_id") == run.get("id"),
                   f"{row.get('task_run_id')} vs {run.get('id')}")
+            run2 = db.start_task_run("home", URL, "二次任务")
+            db.add_download_record(aweme_id="1001", media_type="video",
+                                   file_path=row.get("file_path", ""),
+                                   task_run_id=run2)
+            updated = db.get_download_records()[0]
+            check("同键二次写入后 task_run_id 跟随最新任务",
+                  updated.get("task_run_id") == run2,
+                  f"{updated.get('task_run_id')} vs {run2}")
         finally:
             service.close()
             service.db.close()

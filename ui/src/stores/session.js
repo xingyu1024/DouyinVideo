@@ -182,6 +182,7 @@ async function bootstrap() {
     ? { ...result.authors, rows: markRaw(result.authors.rows || []) }
     : data.authors;
   data.modes = result.modes || data.modes;
+  data.logLevels = result.log_levels || data.logLevels;
   if (result.task) {
     task.running = Boolean(result.task.running);
     if (result.task.label) task.label = result.task.label;

@@ -34,6 +34,9 @@ LOG_STREAM_VUE = (ROOT / "ui" / "src" / "components" / "LogStream.vue").read_tex
     encoding="utf-8"
 )
 MAIN_JS = (ROOT / "ui" / "electron" / "main.js").read_text(encoding="utf-8")
+COOKIE_BRIDGE_JS = (ROOT / "ui" / "electron" / "cookie-bridge.js").read_text(
+    encoding="utf-8"
+)
 PREVIEW_VUE = (ROOT / "ui" / "src" / "components" / "MediaPreview.vue").read_text(
     encoding="utf-8"
 )
@@ -189,7 +192,8 @@ def scenario_cookie_push_lands_after_success() -> None:
     "刚登录完界面还显示未登录"，且 null 这条路一行日志都没有，查也无从查起。
     """
     section("[7] Cookie 桥：推成功之后才落地指纹")
-    match = re.search(r"async function pushCookies\(reason\) \{([\s\S]*?)\n\}\n", MAIN_JS)
+    match = re.search(r"async function pushCookies\(reason\) \{([\s\S]*?)\n  \}\n",
+                      COOKIE_BRIDGE_JS)
     check("找得到 pushCookies", match is not None)
     if not match:
         return
@@ -207,7 +211,9 @@ def scenario_cookie_push_lands_after_success() -> None:
     check("内核没就绪（null）这条有日志，不再是静默失败",
           bool(re.search(r"if \(!result\) \{\s*log\(", body)))
     check("清空浏览器那一路仍然手动作废指纹（作废才有机会重推）",
-          bool(re.search(r'cookieSignature = "";\s*await pushCookies\("cleared"\);', MAIN_JS)))
+          "function resetSignature()" in COOKIE_BRIDGE_JS
+          and bool(re.search(r'cookieBridge\.resetSignature\(\);\s*'
+                             r'await cookieBridge\.pushCookies\("cleared"\);', MAIN_JS)))
 
 
 def scenario_preview_undecodable() -> None:

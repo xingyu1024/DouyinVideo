@@ -10,9 +10,10 @@
 from __future__ import annotations
 
 import os
+import random
 import threading
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 import requests
 
@@ -49,6 +50,14 @@ class UnplayableCodecError(RuntimeError):
     """视频流本身能下完，但编码解不了（如 ByteVC2）：不值得重试。"""
 
 
+class _HttpStatusError(RuntimeError):
+    """下载响应 HTTP 状态错误；保留状态码供重试策略判断。"""
+
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+
+
 class RequestsFetcher(FetcherPort):
     """requests 实现的下载器。"""
 
@@ -60,6 +69,10 @@ class RequestsFetcher(FetcherPort):
         chunk_size: int = 64 * 1024,
         skip_existing: bool = True,
         on_log=None,
+        sleep_fn: Optional[Callable[[float], None]] = None,
+        backoff_base: float = 5.0,
+        backoff_max: float = 30.0,
+        jitter: float = 0.2,
     ) -> None:
         self.headers = dict(headers or DEFAULT_HEADERS)
         self.timeout = max(5, int(timeout))
@@ -67,17 +80,23 @@ class RequestsFetcher(FetcherPort):
         self.chunk_size = max(1024, int(chunk_size))
         self.skip_existing = skip_existing
         self._on_log = on_log
+        self._sleep_fn = sleep_fn or time.sleep
+        self.backoff_base = max(0.0, float(backoff_base))
+        self.backoff_max = max(self.backoff_base, float(backoff_max))
+        self.jitter = max(0.0, min(1.0, float(jitter)))
         self._local = threading.local()
 
     # ---------- 内部 ----------
 
     def _session(self) -> requests.Session:
-        """每线程一个 Session；每次取用都同步一次 headers（cookie 会刷新）。"""
+        """每线程一个 Session；同步默认头，但不把 cookie 放进 session 默认头。"""
         session = getattr(self._local, "session", None)
         if session is None:
             session = requests.Session()
             self._local.session = session
-        session.headers.update(self.headers)
+        session.headers.update(
+            {k: v for k, v in self.headers.items() if k.lower() not in ("cookie", "authorization")}
+        )
         return session
 
     def _log(self, message: str, level: str = "warn") -> None:
@@ -88,15 +107,21 @@ class RequestsFetcher(FetcherPort):
         except TypeError:  # 兼容只接受一个参数的旧回调
             self._on_log(message)
 
-    @staticmethod
-    def _sleep(token: Optional[CancellationTokenPort], seconds: float) -> bool:
-        """可中断 sleep，返回 True 表示被取消。"""
+    def _sleep(self, token: Optional[CancellationTokenPort], seconds: float) -> bool:
+        """可中断 sleep，返回 True 表示被取消；无 token 时走可注入的 sleep_fn。"""
         if seconds <= 0:
-            return bool(token and token.is_cancelled())
+            return token is not None and token.is_cancelled()
         if token is not None and hasattr(token, "wait"):
             return bool(token.wait(seconds))
-        time.sleep(seconds)
-        return bool(token and token.is_cancelled())
+        self._sleep_fn(seconds)
+        return token is not None and token.is_cancelled()
+
+    def _backoff_seconds(self, attempt: int) -> float:
+        """指数退避 + 抖动，封顶 backoff_max；attempt 从 0 开始。"""
+        base = min(self.backoff_max, self.backoff_base * (2 ** attempt))
+        if self.jitter:
+            base *= random.uniform(1.0 - self.jitter, 1.0 + self.jitter)
+        return max(0.0, min(self.backoff_max, base))
 
     # ---------- FetcherPort ----------
 
@@ -132,10 +157,10 @@ class RequestsFetcher(FetcherPort):
                 head = handle.read(65536)
         except OSError:
             return ""
-        for codec in UNPLAYABLE_VIDEO_CODECS + PLAYABLE_VIDEO_CODECS:
-            if codec.encode("ascii") in head:
-                return codec
-        return ""
+        playable = next((c for c in PLAYABLE_VIDEO_CODECS if c.encode("ascii") in head), "")
+        if playable:
+            return playable
+        return next((c for c in UNPLAYABLE_VIDEO_CODECS if c.encode("ascii") in head), "")
 
     def download(
         self,
@@ -160,11 +185,15 @@ class RequestsFetcher(FetcherPort):
         headers = dict(self.headers)
         if job.headers:
             headers.update(job.headers)
+        # 媒体下载绝不携带登录凭据：CDN 不需要 cookie，也不能把它发给非抖音域。
+        for key in list(headers):
+            if key.lower() in ("cookie", "authorization"):
+                headers.pop(key, None)
 
         last_error = ""
         next_url = job.url_for_attempt(1)
         for attempt in range(self.retries + 1):
-            if token and token.is_cancelled():
+            if token is not None and token.is_cancelled():
                 self._remove(part)
                 return DownloadResult(job=job, ok=False, error="已取消", cancelled=True)
             # 重试换一个 CDN 节点：抖音偶发对某个节点返回 403，换一个常常立刻成功
@@ -176,17 +205,17 @@ class RequestsFetcher(FetcherPort):
                     self._remove(part)
                     last_error = f"文件异常，仅 {size} 字节"
                     raise ValueError(last_error)
-                os.replace(part, dest)
                 if job.kind == "video":
-                    codec = self.sniff_video_codec(dest)
+                    # 先在 .part 上嗅探编码，确认可播后再原子替换；失败时旧文件
+                    # 原封不动，不能先覆盖再删（画质升级会因此丢旧文件）。
+                    codec = self.sniff_video_codec(part)
                     if codec in UNPLAYABLE_VIDEO_CODECS:
-                        # 下完了也播不了：删掉并直接失败，别让它长成"下好了"的记录。
-                        # 不重试 —— 字节已经完整，重试只会拿到同一种流。
-                        self._remove(dest)
+                        self._remove(part)
                         raise UnplayableCodecError(
                             f"这段视频是 {codec} 编码（ByteVC2），内置播放器解不了，"
                             "已丢弃；换一条作品或稍后重试"
                         )
+                os.replace(part, dest)
                 observer.on_finish(slot, DownloadResult(job=job, ok=True, size=size))
                 return DownloadResult(job=job, ok=True, size=size)
             except UnplayableCodecError as exc:
@@ -204,7 +233,9 @@ class RequestsFetcher(FetcherPort):
                 self._remove(part)
                 if attempt >= self.retries:
                     break
-                wait_seconds = 5 + 10 * attempt  # 5s / 15s / 25s ...
+                # 下载链路的 403 可能是某个 CDN 节点抽风，换节点往往立刻成功，
+                # 所以继续重试；只有 fetch_json 的普通 4xx 才快速失败。
+                wait_seconds = self._backoff_seconds(attempt)
                 tip = ""
                 if len(job.urls) > 1:
                     tip = f"，下次换节点（{self._host(next_url)}）"
@@ -240,9 +271,10 @@ class RequestsFetcher(FetcherPort):
             )
             if resp.status_code >= 400:
                 # 带上状态码与响应类型，日志里一眼能看出是 403 风控还是 404 失效
-                raise RuntimeError(
+                raise _HttpStatusError(
+                    resp.status_code,
                     f"HTTP {resp.status_code}"
-                    f"（{content_type or '无 content-type'}，{self._host(url)}）"
+                    f"（{content_type or '无 content-type'}，{self._host(url)}）",
                 )
             if job.kind in MEDIA_KINDS and content_type.startswith("text/html"):
                 # 必须失败，不能只 warn：抖音的登录/验证页有几十 KB，能过
@@ -269,7 +301,7 @@ class RequestsFetcher(FetcherPort):
             with open(part, "wb") as handle:
                 try:
                     for chunk in resp.iter_content(chunk_size=self.chunk_size):
-                        if token and token.is_cancelled():
+                        if token is not None and token.is_cancelled():
                             # 用 CancelledError 而不是普通异常：download() 里它走"立刻
                             # 收工"分支，不会被当成一次可重试的失败
                             raise CancelledError("已取消")
@@ -335,10 +367,8 @@ class RequestsFetcher(FetcherPort):
                 resp = self._session().get(url, headers=merged, timeout=self.timeout)
                 self._log(f"[诊断] 接口 HTTP {resp.status_code} host={self._host(url)}",
                           "debug")
-                # 4xx 是"再发一次也是同样结果"的错（频控/下架/cookie 失效），
-                # 退避 5/15/25 秒只是白等。立即退出，把真实原因摆给调用方；
-                # 5xx 与网络异常才值得走重试。
-                if 400 <= resp.status_code < 500:
+                # 4xx 里只有 408/429 值得重试（超时/频控）；其余快速失败。
+                if 400 <= resp.status_code < 500 and resp.status_code not in (408, 429):
                     raise _FatalStatusError(
                         f"接口返回 HTTP {resp.status_code}（{self._host(url)}）"
                     )
@@ -356,8 +386,8 @@ class RequestsFetcher(FetcherPort):
                 last_error = str(exc) or exc.__class__.__name__
                 if attempt >= self.retries:
                     break
-                wait_seconds = 5 + 10 * attempt  # 5s / 15s / 25s ...
-                self._log(f"接口请求失败（{last_error}），{wait_seconds}s 后重试")
+                wait_seconds = self._backoff_seconds(attempt)
+                self._log(f"接口请求失败（{last_error}），{wait_seconds:.1f}s 后重试")
                 if self._sleep(token, wait_seconds):
                     raise CancelledError("已取消")
         raise RuntimeError(last_error or "接口请求失败")

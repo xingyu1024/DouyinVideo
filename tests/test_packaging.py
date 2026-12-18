@@ -519,6 +519,20 @@ def main() -> int:
               "unwrap_volta" in text,
               "补 unwrap_volta(shutil.which(\"node\"))，见 testkit.unwrap_volta")
 
+    section("【12】文档路径引用纳入 CI 检查")
+    stale_patterns = (
+        "core/storage.py", "core/services/download_service.py",
+        "app/bootstrap.py::strip_proxy_env", "app/server.py::_within",
+        "download_service.py",
+    )
+    stale_hits = []
+    for doc in sorted((ROOT / "docs").glob("*.md")):
+        text = doc.read_text(encoding="utf-8")
+        for pat in stale_patterns:
+            if pat in text:
+                stale_hits.append(f"{doc.name}: {pat}")
+    check("现役文档不再引用已不存在的旧路径", not stale_hits, str(stale_hits[:5]))
+
     return summary()
 
 

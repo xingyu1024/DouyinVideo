@@ -79,13 +79,17 @@ def _is_strict_ancestor(candidate: Path, target: Path) -> bool:
 
 
 def save_dir_error(value: os.PathLike[str] | str,
-                   label: str = "保存位置") -> str:
+                   label: str = "保存位置", *,
+                   forbid_data_root: bool = False) -> str:
     """保存位置/日志目录落库前先过一遍；回空串表示放行，空值也放行（=不覆写）。
 
     这条拦的是"一次设置写入把整块盘变成可预览的根"：读取侧（`/api/media`、
     打开目录）的放行范围直接由这些根决定，所以根不能是盘根、不能是程序或数据
     目录的上级（那等于把整个用户目录纳进白名单），也不能撞上已有的同名文件。
     相对串按数据根解析，跟 `_save_roots` 与 `data_path` 同一套基准。
+
+    `forbid_data_root=True` 用于日志目录：日志接口只按该目录做包含判断，
+    把日志目录指到数据根或程序根会让整个数据/源码树进入读取范围。
     """
     text = str(value or "").strip()
     if not text:
@@ -98,8 +102,11 @@ def save_dir_error(value: os.PathLike[str] | str,
     if target.parent == target:
         return f"{label}不能是整个磁盘或共享的根目录，要指一个具体的文件夹"
     for root in (DATA_ROOT, APP_ROOT):
-        if _is_strict_ancestor(target, Path(root).resolve()):
+        resolved_root = Path(root).resolve()
+        if _is_strict_ancestor(target, resolved_root):
             return f"{label}不能是程序目录或数据目录的上一级（{root} 以外）"
+        if forbid_data_root and target == resolved_root:
+            return f"{label}不能直接指向程序目录或数据目录（{root}）"
     if target.exists() and not target.is_dir():
         return f"{label}那个位置上已经有个文件了，换一个目录"
     return ""

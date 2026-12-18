@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """下载服务的模式、接口与等待常量。"""
 
+from core.mode_dirs import MODE_DIRS  # noqa: F401 - 门面重导出，磁盘目录名唯一来源
+
 # 任务模式 -> 中文名。**全仓唯一一份**：core 自己打日志与收尾播报用它，
 # `app/api` 把它经 `/api/bootstrap` 的 `modes` 下发，界面记录页的「类型」列也读
 # 那份（历史上有过三份表：core 一份、app 一份、RecordsView 手抄一份，同一次任务
@@ -25,18 +27,7 @@ MODE_LABELS = {
     "refresh": "检测更新",
 }
 
-# 磁盘目录名。**别跟上面那张表合并**：目录是落盘约定（用户磁盘上已经躺着
-# 「主页/」「喜欢/」「收藏/」「合集/」），改一个显示名不该连带把老目录变成孤儿；
-# 反过来 `save_dir` 的越界校验与权威目录集合（core.services.author_service.MODE_DIRS）
-# 也按这四个名字判。
-MODE_DIRS = {
-    "home": "主页",
-    "like": "喜欢",
-    "collection": "合集",
-    "favorite": "收藏",
-    # 单条作品落在主页目录下：它本来就属于某个作者的主页
-    "single": "主页",
-}
+# 磁盘目录名定义在 core/mode_dirs.py：显示名与落盘目录名分开，但映射只有一份。
 
 # 各模式要监听的接口路径
 LISTEN_PATHS = {

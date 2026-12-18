@@ -14,6 +14,7 @@ from .constants import (
     _normalize_name_rule,
     _RANGE_FIELDS,
     _to_int,
+    setting_error,
 )
 
 
@@ -55,8 +56,8 @@ class SettingsMixin:
             return {}
         fields["updated_at"] = _now()
         assignments = ", ".join(f"{k} = :{k}" for k in fields)
-        self.conn.execute(f"UPDATE name_rule SET {assignments} WHERE id = 1", fields)
-        self.conn.commit()
+        with self.tx() as conn:
+            conn.execute(f"UPDATE name_rule SET {assignments} WHERE id = 1", fields)
         return {k: v for k, v in fields.items() if k != "updated_at"}
 
     def get_download_settings(self) -> Dict[str, Any]:
@@ -83,27 +84,30 @@ class SettingsMixin:
         return self.save_download_settings(**{key: value}).get(key)
 
     def save_download_settings(self, **kwargs) -> Dict[str, Any]:
-        """批量写入设置。返回实际写入的 {键: 值}，便于调用方回显。"""
+        """批量写入设置。返回实际写入的 {键: 值}，便于调用方回显。
+
+        校验在这里统一做：API、CLI、tools 只要落库就必经 setting_error，
+        不允许某个入口绕过 save_dir/log_dir/日志级别等约束。
+        """
         fields: Dict[str, Any] = {}
         for key, value in kwargs.items():
             if key not in SETTING_SPECS:
                 continue
+            error = setting_error(key, value)
+            if error:
+                raise ValueError(error)
             typ = SETTING_SPECS[key][0]
-            if key == "log_level":
-                level = str(value).strip().upper()
-                if level not in ("DEBUG", "INFO", "WARN", "ERROR"):
-                    raise ValueError(
-                        f"日志级别只能是 DEBUG / INFO / WARN / ERROR，收到：{value}"
-                    )
-                fields[key] = level
-                continue
-            fields[key] = str(value) if typ == "TEXT" else self._clamp_int(key, value)
+            if typ == "TEXT":
+                text = str(value if value is not None else "").strip()
+                fields[key] = text.upper() if key == "log_level" else text
+            else:
+                fields[key] = self._clamp_int(key, value)
         if not fields:
             return {}
         fields["updated_at"] = _now()
         assignments = ", ".join(f"{k} = :{k}" for k in fields)
-        self.conn.execute(f"UPDATE download_settings SET {assignments} WHERE id = 1", fields)
-        self.conn.commit()
+        with self.tx() as conn:
+            conn.execute(f"UPDATE download_settings SET {assignments} WHERE id = 1", fields)
         fields.pop("updated_at", None)
         return fields
 

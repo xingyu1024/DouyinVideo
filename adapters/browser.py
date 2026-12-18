@@ -28,15 +28,10 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from core.domain import AuthorInfo
+from core.env import clear_proxy_env
 from core.paths import APP_ROOT, IS_FROZEN
 from core.ports import BrowserPort, NullContext, TaskContext
-# 代理清理只保留一处实现（app/bootstrap.py），这里重导出以兼容既有调用方
-# （tools/diagnose_frontpage.py 等仍从本模块 import）。
-from app.bootstrap import strip_proxy_env
-
-# Electron 的内嵌浏览器视图会先加载一个带这个标记的本地页面，
-# 本适配器据此从 /json/list 的众多 target 里认出它（UI 窗口本身也在列表里）。
-BROWSER_VIEW_MARKER = "__browser_view"
+from core.protocol import BROWSER_VIEW_MARKER
 
 # 仅端到端测试使用：受限环境可能禁止访问外网，但仍要验收 CDP 接管与标记页识别。
 # 生产路径不设置这个变量，仍会打开个人页完成登录检测与账号昵称同步。
@@ -168,6 +163,7 @@ class PlaywrightBrowser(BrowserPort):
         self.context = None
         self.page = None
         self._responses: List[Any] = []
+        self._response_times: List[float] = []
         # 响应订阅的两枚状态：`_capturing` 是"页面上现在挂着监听器吗"，
         # `_capture_paused` 是"这一趟任务要不要订阅"。断线重接会换掉整个 page，
         # 建连时得照着后者决定挂不挂，否则半批偷偷开始发货。
@@ -264,6 +260,7 @@ class PlaywrightBrowser(BrowserPort):
         self._capture_paused = True
         self._set_response_capture(False)
         self._responses = []
+        self._response_times = []
 
     def resume_response_capture(self) -> None:
         """恢复订阅。调用方必须 `try/finally` 包住暂停区间（见 `BrowserPort`）。"""
@@ -310,7 +307,8 @@ class PlaywrightBrowser(BrowserPort):
         重新加载要一两秒；不等就接，多半赶上「页面还没回来」的失败。重连成功
         后 `_bootstrap` 会重新注入 cookie、认登录态，与首次接管同一条路。
         """
-        self._abort_init()
+        with self._init_lock:
+            self._abort_init()
         deadline = time.monotonic() + 8.0
         last: Optional[BaseException] = None
         while True:
@@ -348,7 +346,7 @@ class PlaywrightBrowser(BrowserPort):
         self.ctx.state("starting", "初始化浏览器")
         # 必须在 launch() **之前**清：Chromium 启动时就把 HTTP(S)_PROXY 读进去了，
         # 启动后再清对它没用（接管那条路是在 connect 之前清的，两条路要一致）。
-        cleared = strip_proxy_env()
+        cleared = clear_proxy_env()
         if cleared:
             self.ctx.log(f"已临时清理代理变量：{', '.join(cleared)}")
         self.playwright = sync_playwright().start()
@@ -421,7 +419,7 @@ class PlaywrightBrowser(BrowserPort):
         先加载本地占位页 `/__browser_view`，这里按它逐字筛选（见 _is_marker_page）。
         """
         self.ctx.state("starting", "连接内嵌浏览器")
-        cleared = strip_proxy_env()
+        cleared = clear_proxy_env()
         if cleared:
             self.ctx.log(f"已临时清理代理变量：{', '.join(cleared)}")
 
@@ -433,8 +431,8 @@ class PlaywrightBrowser(BrowserPort):
         except Exception as exc:  # noqa: BLE001
             self.ctx.log(f"连接内嵌浏览器失败：{exc}", "error")
             raise RuntimeError(
-                f"无法连接到 {self._cdp_endpoint}，请确认 Electron 已带上 "
-                "remote-debugging-port 与 remote-allow-origins 开关"
+                f"无法连接到 {self._cdp_endpoint}，请确认 Electron 外壳已正常启动"
+                "（默认不需要 remote-allow-origins；只有外部 DevTools 调试才需要显式开启）"
             ) from exc
 
         pages: List[Any] = []
@@ -706,14 +704,34 @@ class PlaywrightBrowser(BrowserPort):
             content_type = (response.headers.get("content-type") or "").lower()
             if content_type and "json" not in content_type:
                 return
+            now = time.monotonic()
+            kept = [
+                (item, at) for item, at in zip(self._responses, self._response_times)
+                if now - at <= 120.0
+            ]
+            self._responses = [item for item, _ in kept][-199:]
+            self._response_times = [at for _, at in kept][-199:]
             self._responses.append(response)
+            self._response_times.append(now)
         except Exception:
             pass
 
     def take_responses(self, url_contains: str) -> List[Dict[str, Any]]:
-        """取出匹配 url 的响应并解析为 dict；取完即清空队列。"""
-        matched = [r for r in self._responses if url_contains in r.url]
-        self._responses = []
+        """取出匹配 url 的响应并解析；未匹配的响应保留（带 TTL 与条数上限）。"""
+        now = time.monotonic()
+        matched: List[Any] = []
+        kept_responses: List[Any] = []
+        kept_times: List[float] = []
+        for response, at in zip(self._responses, self._response_times):
+            if now - at > 120.0:
+                continue
+            if url_contains in response.url:
+                matched.append(response)
+            else:
+                kept_responses.append(response)
+                kept_times.append(at)
+        self._responses = kept_responses[-200:]
+        self._response_times = kept_times[-200:]
         parsed: List[Dict[str, Any]] = []
         for response in matched:
             try:

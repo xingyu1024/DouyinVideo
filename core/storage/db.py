@@ -29,6 +29,11 @@ from .records import RecordsMixin
 from .settings import SettingsMixin
 
 
+def _sql_statements(script: str) -> List[str]:
+    """把只含普通 DDL 的脚本拆成单条语句（避开 executescript 的隐式提交）。"""
+    return [part.strip() for part in script.split(";") if part.strip()]
+
+
 class StorageBase:
     """连接、事务与结构迁移。"""
 
@@ -39,6 +44,7 @@ class StorageBase:
         self._guarded: Optional[_GuardedConnection] = None
         # 读与写共用一把可重入锁：tx 允许嵌套，且读不会被自己锁死
         self._write_lock = threading.RLock()
+        self._tx_depth = 0
 
     # ---------- 连接管理 ----------
 
@@ -62,21 +68,42 @@ class StorageBase:
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA busy_timeout=10000")
             self._conn.execute("PRAGMA foreign_keys=ON")
+            self._harden_permissions()
         if self._guarded is None:
-            self._guarded = _GuardedConnection(self._conn, self._write_lock)
+            self._guarded = _GuardedConnection(
+                self._conn, self._write_lock, self.db_path
+            )
         return self._guarded
 
     @contextmanager
     def tx(self):
-        """事务上下文：正常提交，异常回滚。写操作带锁，避免并发写撞锁。"""
+        """事务上下文：正常提交，异常回滚；最外层显式 BEGIN 保证 DDL 也原子。"""
         conn = self.conn
         with self._write_lock:
+            outer = self._tx_depth == 0
+            if outer and not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            self._tx_depth += 1
             try:
                 yield conn
-                conn.commit()
+                if outer:
+                    conn.commit()
             except Exception:
-                conn.rollback()
+                if outer:
+                    conn.rollback()
                 raise
+            finally:
+                self._tx_depth -= 1
+
+    def _harden_permissions(self) -> None:
+        """数据文件尽量设成仅当前用户可读写（Windows 上 chmod 能力有限，失败忽略）。"""
+        for suffix in ("", "-wal", "-shm"):
+            path = Path(str(self.db_path) + suffix)
+            if path.exists():
+                try:
+                    os.chmod(path, 0o600)
+                except OSError:
+                    pass
 
     def close(self) -> None:
         if self._conn is not None:
@@ -110,9 +137,10 @@ class StorageBase:
     # ---------- 初始化 ----------
 
     def init_schema(self) -> None:
-        """建表、补齐结构并写入默认行。"""
+        """建表、补齐结构并写入默认行（单事务，失败时结构整体回滚）。"""
         with self.tx() as conn:
-            conn.executescript(SCHEMA_SQL)
+            for statement in _sql_statements(SCHEMA_SQL):
+                conn.execute(statement)
             conn.execute(
                 "INSERT OR IGNORE INTO name_rule (id, updated_at) VALUES (1, ?)", (_now(),)
             )
@@ -127,20 +155,29 @@ class StorageBase:
             conn.execute(
                 "INSERT OR IGNORE INTO meta (key, value) VALUES ('created_at', ?)", (_now(),)
             )
-
-        # 旧库补齐新增列（幂等）：v1 -> v2 增加并发/网络/路径相关设置，
-        # v2 -> v3 增加 author 表与 download_list.author_id
-        self._ensure_columns()
-        self.conn.executescript(POST_MIGRATE_SQL)
-        self.conn.commit()
-        if self.get_meta("schema_version") != SCHEMA_VERSION:
-            self.set_meta("schema_version", SCHEMA_VERSION)
-            self.set_meta("schema_upgraded_at", _now())
+            # 旧库补齐新增列（幂等），与建表/索引在同一事务里，迁移中途失败整体回滚。
+            self._ensure_columns(conn)
+            for statement in _sql_statements(POST_MIGRATE_SQL):
+                conn.execute(statement)
+            version = conn.execute(
+                "SELECT value FROM meta WHERE key = 'schema_version'"
+            ).fetchone()
+            if not version or version["value"] != SCHEMA_VERSION:
+                conn.execute(
+                    "INSERT INTO meta (key, value) VALUES ('schema_version', ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (SCHEMA_VERSION,),
+                )
+                conn.execute(
+                    "INSERT INTO meta (key, value) VALUES ('schema_upgraded_at', ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (_now(),),
+                )
 
     # ---------- 结构迁移 ----------
 
-    def _ensure_columns(self) -> List[str]:
-        """补齐缺失列，返回新增列名。
+    def _ensure_columns(self, conn=None) -> List[str]:
+        """补齐缺失列，返回新增列名；传入 conn 时并入调用方事务。
 
         两类来源：SETTING_SPECS / NAME_RULE_SPECS（列 → 规格），
         以及 EXTRA_COLUMNS（表 → 列 → 完整 DDL）。统一摊平成 (表, 列, DDL) 再执行。
@@ -154,18 +191,26 @@ class StorageBase:
             for column, ddl in columns.items():
                 plan.append((table, column, ddl))
 
+        query_conn = conn or self.conn
         existing = {
-            table: {r["name"] for r in self.conn.execute(f"PRAGMA table_info({table})")}
+            table: {r["name"] for r in query_conn.execute(f"PRAGMA table_info({table})")}
             for table in {t for t, _, _ in plan}
         }
 
         added: List[str] = []
-        with self.tx() as conn:
+
+        def apply(target) -> None:
             for table, column, ddl in plan:
                 if column in existing.get(table, set()):
                     continue
-                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+                target.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
                 added.append(f"{table}.{column}")
+
+        if conn is not None:
+            apply(conn)
+        else:
+            with self.tx() as local_conn:
+                apply(local_conn)
         return added
 
     # ---------- meta ----------
@@ -175,12 +220,12 @@ class StorageBase:
         return row["value"] if row else None
 
     def set_meta(self, key: str, value: str) -> None:
-        self.conn.execute(
-            "INSERT INTO meta (key, value) VALUES (?, ?) "
-            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            (key, value),
-        )
-        self.conn.commit()
+        with self.tx() as conn:
+            conn.execute(
+                "INSERT INTO meta (key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, value),
+            )
 
 
 class ConfigDB(

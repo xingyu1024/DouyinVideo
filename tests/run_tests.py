@@ -150,10 +150,15 @@ def _preflight_warning(python: str) -> Optional[str]:
     )
 
 
-def _run_suite(python: str, suite: Path, env: Dict[str, str]) -> Dict[str, object]:
+def _run_suite(python: str, suite: Path, env: Dict[str, str],
+               coverage: bool = False) -> Dict[str, object]:
     started = time.time()
+    command = [python, str(suite)]
+    if coverage:
+        command = [python, "-m", "coverage", "run", "--parallel-mode",
+                   "--source=core,adapters", str(suite)]
     proc = subprocess.run(
-        [python, str(suite)],
+        command,
         cwd=str(ROOT),
         env=env,
         capture_output=True,
@@ -178,6 +183,11 @@ def main() -> int:
     parser.add_argument("--jobs", type=int, default=1,
                         help="并行跑几个套件，默认 1（串行）。各套件互相隔离，"
                              "但会一起抢 CPU 与磁盘，按机器情况调。")
+    parser.add_argument("--json-summary", action="store_true",
+                        help="在汇总末尾输出一行 JSON（供文档/CI 生成项数表）")
+    parser.add_argument("--coverage", action="store_true",
+                        help="让每个套件在 coverage run 下执行（需已安装 coverage；"
+                             "之后运行 coverage combine 再 report）")
     args = parser.parse_args()
 
     # 回放失败套件的输出时，里面可能有本控制台编码装不下的字符（GBK 控制台
@@ -202,6 +212,7 @@ def main() -> int:
     total_pass = total_fail = total_skip = 0
     failed_suites: List[str] = []
     slowest: List[Tuple[float, str]] = []
+    json_rows: List[Dict[str, object]] = []
     print("=" * 64)
     print(f"批量测试：{len(suites)} 个套件（解释器：{sys.executable}）")
     if jobs > 1:
@@ -226,7 +237,8 @@ def main() -> int:
     runs: Dict[str, Dict[str, object]] = {}
     if jobs > 1:
         with ThreadPoolExecutor(max_workers=jobs, thread_name_prefix="suite") as pool:
-            futures = {pool.submit(_run_suite, sys.executable, suite, child_env): suite
+            futures = {pool.submit(_run_suite, sys.executable, suite, child_env,
+                                   args.coverage): suite
                        for suite in suites}
             for future in as_completed(futures):
                 suite = futures[future]
@@ -237,7 +249,8 @@ def main() -> int:
                                         "elapsed": 0.0}
     else:
         for suite in suites:
-            runs[suite.name] = _run_suite(sys.executable, suite, child_env)
+            runs[suite.name] = _run_suite(sys.executable, suite, child_env,
+                                          args.coverage)
 
     # 输出按套件顺序，与串行时逐行一致（并行也不打乱可读性）
     for suite in suites:
@@ -265,6 +278,11 @@ def main() -> int:
             detail = "未识别到结果行（按失败处理）"
 
         ok = returncode == 0 and failed == 0 and counts is not None
+        json_rows.append({
+            "suite": suite.name, "passed": passed, "failed": failed,
+            "skipped": skipped, "ok": ok, "elapsed": round(elapsed, 2),
+            "returncode": returncode,
+        })
         if not ok:
             failed_suites.append(suite.name)
         print(f"  [{'OK ' if ok else 'FAIL'}] {suite.name:<28} {detail}"
@@ -299,6 +317,13 @@ def main() -> int:
     if failed_suites:
         print("失败套件：" + "，".join(failed_suites))
     print("=" * 64)
+    if args.json_summary:
+        import json as _json
+        print("JSON_SUMMARY " + _json.dumps({
+            "suites": json_rows,
+            "total": {"passed": total_pass, "failed": total_fail,
+                      "skipped": total_skip, "failed_suites": failed_suites},
+        }, ensure_ascii=False))
     return 1 if failed_suites else 0
 
 

@@ -222,8 +222,11 @@
 
 ## 6. 设置项（download_settings，22 项）
 
-由 `core/storage/constants.py::SETTING_SPECS` 驱动：**新增设置只加一行**，建表、迁移、读写、
-范围校验、CLI 展示自动跟上。`get_name_rule()` 逐键取值，缺列的键退回默认。
+由 `core/storage/constants.py::SETTING_SPECS` 驱动：每项包含类型、默认值、范围、中文标签与
+说明；新增设置时在 `SETTING_SPECS` 加一行、在 `SETTING_GROUPS` 登记分组，建表、迁移、读写、
+范围校验、CLI 展示与界面标签自动跟上（标签不再另维护一份 `SETTING_LABELS`）。
+`ConfigDB.save_download_settings()` 在存储层统一调用 `setting_error`，CLI/tools 也无法绕过
+`save_dir` / `log_dir` 校验。`get_name_rule()` 逐键取值，缺列的键退回默认。
 
 | 分组 | 键（默认 / 范围） |
 |---|---|

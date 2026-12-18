@@ -31,12 +31,10 @@ import {
   confirmAction,
   data,
   dialogOpen,
-  fmt,
   hasNews,
   motionPref,
   notify,
   openPath,
-  readLog,
   refreshLogs,
   refreshNameRule,
   refreshSettings,
@@ -54,12 +52,13 @@ import {
   taskbarTall,
   update,
 } from "../api";
-import { appMetrics, inDesktop, pickDirectory, copyText } from "../utils/desktop";
+import { pickDirectory, copyText } from "../utils/desktop";
+import { useMemoryMetrics } from "../composables/useMemoryMetrics";
+import { useLogViewer } from "../composables/useLogViewer";
 
 const route = useRoute();
 const active = ref("");
-const logLines = ref([]);
-const currentLog = ref("");
+const { logLines, currentLog, loadLog, autoLoadLatestLog } = useLogViewer();
 
 /** 命令面板可直达某个分区：/settings?section=appearance 或 group-0。 */
 function applySectionFromRoute() {
@@ -212,11 +211,10 @@ function stageRule(item, value) {
   else ruleDraft[item.key] = value;
 }
 
-/** 日志级别的下拉选项：与内核 LOG_LEVELS 同一套四档。 */
-const LOG_LEVEL_OPTIONS = ["DEBUG", "INFO", "WARN", "ERROR"].map((value) => ({
-  label: value,
-  value,
-}));
+/** 日志级别下拉只读内核下发的词表，界面不另抄一份四档。 */
+const logLevelOptions = computed(() =>
+  (data.logLevels || []).map((value) => ({ label: value, value }))
+);
 
 function stepRange(item) {
   const low = item.min == null ? 0 : Number(item.min);
@@ -338,6 +336,7 @@ let flashTimer = 0;
 async function saveSwitch(item, on) {
   const result = await setSetting(item.key, on ? 1 : 0);
   if (result.ok) {
+    if (result.applies_next) notify(true, "已保存，下次任务生效", item.label || item.key);
     flashedKey.value = item.key;
     clearTimeout(flashTimer);
     flashTimer = setTimeout(() => { flashedKey.value = ""; }, 1600);
@@ -356,7 +355,8 @@ async function saveGroup() {
     const result = await setSettings(items);
     if (result.ok) {
       for (const item of dirty) delete settingDraft[item.key];
-      notify(true, "已保存", `${group.name} · ${dirty.length} 项`);
+      notify(true, result.applies_next ? "已保存，下次任务生效" : "已保存",
+             `${group.name} · ${dirty.length} 项`);
     } else {
       notify(false, "没有保存", result.error || "");
     }
@@ -384,7 +384,8 @@ async function saveRules() {
     const result = await setNameRules(items);
     if (result.ok) {
       for (const key of Object.keys(items)) delete ruleDraft[key];
-      notify(true, "已保存", `文件名模板 · ${Object.keys(items).length} 项`);
+      notify(true, result.applies_next ? "已保存，下次任务生效" : "已保存",
+             `文件名模板 · ${Object.keys(items).length} 项`);
       if (result.warning) notify(true, "已保存（有提醒）", result.warning);
     } else {
       notify(false, "没有保存", result.error || "");
@@ -419,6 +420,7 @@ async function resetGroup() {
     const items = Object.fromEntries(switches.map((item) => [item.key, item.default]));
     const result = await setSettings(items);
     if (!result.ok) notify(false, "开关未恢复", result.error || "");
+    else if (result.applies_next) notify(true, "已恢复，下次任务生效", group.name);
   }
   for (const item of inputs) settingDraft[item.key] = item.default;
 }
@@ -447,72 +449,10 @@ const DATA_STATS = computed(() => [
   { label: "日志文件", value: `${data.logs.rows.length} 份` },
 ]);
 
-/* ------------------------------------------------------- 进程内存读数（T12）
- *
- * 用户报"内存高"时，界面上此前一个数都没有 —— 只能另起探针按 pid 去采。
- * 这里把外壳的几块（主进程 / 界面 / GPU，外加辅助进程）直接摆出来。
- *
- * 三条规矩：
- *  1. 只在「数据与诊断」这一页开着时采（3 秒一次），切走或卸载立刻停 ——
- *     常驻动画预算是 0，常驻定时器同理；
- *  2. 只读、拿不到就显示「—」，不弹错（浏览器调试、老外壳没有这条通道）；
- *  3. 口径是**工作集**（与运行与排查 §9 的探针同口径），不是 RSS。
- */
-const MEMORY_POLL_MS = 3000;
-/** Electron 的进程类型 → 界面上的说法。Utility 之类一律归「其它」。 */
-const MEMORY_TYPE_LABEL = { Browser: "主进程", Tab: "界面", GPU: "GPU" };
-const MEMORY_ORDER = ["主进程", "界面", "GPU", "其它"];
-
-const memory = ref(null);
-const memoryAt = ref("");
-let memoryTimer = null;
-
-const MEMORY_ROWS = computed(() => {
-  const groups = new Map();
-  for (const item of memory.value?.processes || []) {
-    const label = MEMORY_TYPE_LABEL[item.type] || "其它";
-    const current = groups.get(label) || { label, workingSet: 0, peak: 0 };
-    current.workingSet += item.workingSet || 0;
-    current.peak += item.peak || 0;
-    groups.set(label, current);
-  }
-  return MEMORY_ORDER.filter((label) => groups.has(label)).map((label) => {
-    const row = groups.get(label);
-    return {
-      label,
-      value: fmt.fmtBytes(row.workingSet),
-      detail: row.peak ? `峰值 ${fmt.fmtBytes(row.peak)}` : "",
-    };
-  });
-});
-
-const MEMORY_TOTAL = computed(() =>
-  memory.value?.ok ? fmt.fmtBytes(memory.value.total || 0) : "—");
-
-async function pullMemory() {
-  const result = await appMetrics();
-  memory.value = result;
-  if (!result?.at) return;
-  const at = new Date(result.at);
-  memoryAt.value = Number.isNaN(at.getTime())
-    ? ""
-    : at.toLocaleTimeString("zh-CN", { hour12: false });
-}
-
-function stopMemory() {
-  if (memoryTimer) {
-    clearInterval(memoryTimer);
-    memoryTimer = null;
-  }
-}
-
-/** 只在诊断页活着时跑（见上面三条规矩第 1 条）。 */
-function startMemory() {
-  stopMemory();
-  if (!inDesktop) return;
-  pullMemory();
-  memoryTimer = setInterval(pullMemory, MEMORY_POLL_MS);
-}
+/* 进程内存读数（T12）：实现在 composables/useMemoryMetrics.js，
+   只在诊断页可见时按 3 秒轮询，离开或卸载即停。 */
+const { MEMORY_ROWS, MEMORY_TOTAL, memoryAt, startMemory, stopMemory } =
+  useMemoryMetrics();
 
 /** 路径行：mono 展示 + 复制；目录类再给「打开」。配置文件不给打开（避免用无关程序打开 .db）。 */
 const PATHS = computed(() => [
@@ -603,38 +543,6 @@ async function askClearCookies() {
   refreshSystemInfo();
 }
 
-/** 日志行形如 `2026-09-24 00:42:40 INFO  [MainThread] xxx`，解析成结构化行。 */
-const LOG_LINE = /^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\s+(\w+)\s+(.*)$/;
-
-function parseLines(raw) {
-  return raw.map((text, index) => {
-    const matched = LOG_LINE.exec(text);
-    if (matched) {
-      return {
-        id: index,
-        ts: matched[1].slice(11),
-        level: matched[2].toLowerCase(),
-        text: matched[3],
-      };
-    }
-    return { id: index, ts: "", level: "info", text };
-  });
-}
-
-let logSeq = 0;
-
-async function loadLog(name) {
-  const seq = ++logSeq;
-  const result = await readLog(name, 500);
-  if (seq !== logSeq) return;
-  if (!result.ok) {
-    notify(false, "读不了这个日志", result.error || "");
-    return;
-  }
-  currentLog.value = result.name;
-  logLines.value = parseLines(result.lines || []);
-}
-
 /**
  * 进诊断区就自动载入最新一份日志，不再出现"选择一个日志文件"的空态；
  * 同时每 5 秒刷新一次运行信息，让「已运行」是活的。离开分区就停表。
@@ -646,23 +554,6 @@ function stopUptimeTimer() {
     clearInterval(uptimeTimer);
     uptimeTimer = 0;
   }
-}
-
-async function autoLoadLatestLog({ refresh = false } = {}) {
-  const rows = data.logs.rows;
-  if (!rows.length) {
-    currentLog.value = "";
-    logLines.value = [];
-    return;
-  }
-  if (currentLog.value && rows.some((row) => row.name === currentLog.value)) {
-    if (refresh) await loadLog(currentLog.value);
-    return;
-  }
-  const preferred = rows.some((row) => row.name === data.logs.current)
-    ? data.logs.current
-    : rows[0].name;
-  await loadLog(preferred);
 }
 
 function isLogView(key) {
@@ -717,13 +608,13 @@ watch(active, async (value, prev) => {
   if (value === "diagnostics") {
     refreshLogs();
     refreshSystemInfo();
-    autoLoadLatestLog();
+    autoLoadLatestLog(data.logs);
     stopUptimeTimer();
     uptimeTimer = setInterval(refreshSystemInfo, 5000);
   } else if (isLogView(value)) {
     stopUptimeTimer();
     await refreshLogs();
-    await autoLoadLatestLog({ refresh: true });
+    await autoLoadLatestLog(data.logs, { refresh: true });
   } else {
     stopUptimeTimer();
   }
@@ -743,7 +634,7 @@ onMounted(async () => {
     active.value = data.settings.groups.length ? "group:0" : "diagnostics";
   }
   refreshLogs();
-  autoLoadLatestLog();
+  autoLoadLatestLog(data.logs);
 });
 
 watch(() => route.query.section, applySectionFromRoute);
@@ -844,7 +735,7 @@ onUnmounted(() => {
                 <n-select
                   v-if="item.key === 'log_level'"
                   :value="String(settingValue(item) ?? 'INFO').toUpperCase()"
-                  :options="LOG_LEVEL_OPTIONS"
+                  :options="logLevelOptions"
                   size="small" class="ctl-select"
                   @update:value="(value) => stageSetting(item, value)"
                 />

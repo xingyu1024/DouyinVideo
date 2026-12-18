@@ -1,23 +1,15 @@
 # -*- coding: utf-8 -*-
 """
-启动时的环境引导：编码、Windows 控制台、代理清理。
+启动时的环境引导：编码、Windows 控制台。
 
 只做"让程序能正常跑起来"的事，不放业务逻辑。被 main.py 和 server.py
-在入口最开头调用，之后各走各的路。
+在入口最开头调用，之后各走各的路。代理清理的共用实现在 core/env.py。
 """
 
 from __future__ import annotations
 
 import os
 import sys
-from typing import List
-
-# 代理环境变量统一清单：Electron 自起的 Chromium 与 Python 里的 Playwright
-# 都会读它们，把本地回环的 CDP WebSocket 地址改写成代理端口。
-PROXY_ENV_KEYS = (
-    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
-    "http_proxy", "https_proxy", "all_proxy",
-)
 
 
 def fix_windows_encoding() -> None:
@@ -59,24 +51,3 @@ def fix_windows_encoding() -> None:
                 reconfigure(encoding="utf-8", errors="replace")
             except Exception:
                 pass
-
-
-def strip_proxy_env() -> List[str]:
-    """
-    清掉代理环境变量 —— Electron 自己起的 Chromium 和 Python 里的
-    Playwright.connect_over_cdp() 都会读它们，把 CDP 的 WebSocket 地址
-    改写成代理端口，表现为 socket hang up。
-
-    POC 阶段已经踩过这个坑（见 docs/pitfalls.md N13）：
-    CDP 连接是本地回环，不应该走代理。
-
-    返回被清掉的键名，调用方需要时可以提示用户。
-    """
-    removed: List[str] = []
-    for key in PROXY_ENV_KEYS:
-        if os.environ.pop(key, None) is not None:
-            removed.append(key)
-    # 用 setdefault：用户显式设过的 NO_PROXY 不覆盖
-    os.environ.setdefault("NO_PROXY", "*")
-    os.environ.setdefault("no_proxy", "*")
-    return removed

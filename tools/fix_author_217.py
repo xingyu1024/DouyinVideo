@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
-"""一次性修复：把错挂到「🍁」档案（id 217）下的作品记录与文件并回煜煜丝贝（id 228）。
+"""一次性修复：把错挂到「错误档案」下的作品记录与文件并回「正确档案」。
 
 ## 事故形状（2026-11-13 建档、2026-11-22 定位）
 
-SSR 主解析失败后走兜底数据，那份数据里有多个用户节点，旧解析挑了另一个用户（🍁），
-而「sec_uid 优先取页面字段」让错节点的主键赢过了地址栏 —— 于是「煜煜丝贝的主页」
-建出一份叫 🍁 的档案，82 条作品记录与整个磁盘目录都挂错了主键。代码侧已修
+SSR 主解析失败后走兜底数据，那份数据里有多个用户节点，旧解析挑了另一个用户，
+而「sec_uid 优先取页面字段」让错节点的主键赢过了地址栏 —— 于是「正确档案的主页」
+建出一份错误档案，作品记录与整个磁盘目录都挂错了主键。代码侧已修
 （`AuthorInfo.from_front_page` 的 `expected_sec_uid` 身份闸 + 服务层不建档），
 这个脚本只负责把已经错掉的那份数据搬回去。
 
@@ -52,9 +52,10 @@ sys.path.insert(0, str(ROOT))
 from core.storage import ConfigDB  # noqa: E402
 
 #: 事故里错档案的主键。脚本只认它，不按昵称找（昵称可能被再次改掉）。
-WRONG_SEC_UID = "MS4wLjABAAAAGrq1WFRekmO-CfzU6SryOSdkFCCd0KGsy5-eIlpWcQmV4VfPFC9CPdl5u6W43b0m"
-#: 正确档案的主键。事故时它是 id 228，但 id 会随库不同而变，所以按主键找。
-RIGHT_SEC_UID = "MS4wLjABAAAAMTEzbhQ4EpNzto8e8D7EEee6aZUE-JJqRP2VIq3sxfw"
+#: 占位主键：真实值不写进仓库，执行时用 --wrong-sec-uid / --right-sec-uid 传入。
+WRONG_SEC_UID = "SEC_WRONG_PLACEHOLDER"
+#: 正确档案的主键；id 会随库不同而变，所以按主键找。
+RIGHT_SEC_UID = "SEC_RIGHT_PLACEHOLDER"
 
 
 def _author(db: ConfigDB, sec_uid: str) -> Dict[str, Any] | None:
@@ -74,7 +75,7 @@ def _records_under(db: ConfigDB, sec_uid: str) -> List[Dict[str, Any]]:
 def _rewrite_folder(file_path: str, old_folder: str, new_folder: str) -> str:
     """只换路径里的**目录段**，文件名一个字节不动。
 
-    记录里的相对路径长这样：`video\\主页\\🍁\\煜煜丝贝_#…\\xxx.jpeg`。
+    记录里的相对路径长这样：`video\\主页\\旧目录\\新目录_#…\\xxx.jpeg`。
     目录段只有一个（第 3 段），换成新目录后其余原样拼回；万一形状不认识就原样返回，
     由调用方按"这行没改"处理并报出来。分隔符沿用原路径的写法（老库两种都出现过）。
     """
@@ -91,7 +92,7 @@ def _rewrite_folder(file_path: str, old_folder: str, new_folder: str) -> str:
 def _path_subdir(file_path: str) -> str:
     """记录路径里的**磁盘子目录**（主页 / 喜欢 / 合集 / 收藏）。
 
-    记录存的是相对路径 `video\\主页\\🍁\\…`：第 1 段是 `video`，第 2 段是模式目录。
+    记录存的是相对路径 `video\\主页\\旧目录\\…`：第 1 段是 `video`，第 2 段是模式目录。
     按路径取而不是按 `media_type` 猜 —— 同一个作品类型可以从主页下、也可以从
     「喜欢」下，落在哪个目录由**下载当时的任务模式**决定，路径自己记着这件事。
     """
@@ -268,7 +269,7 @@ def verify(db: ConfigDB, data_root: Path) -> int:
     print(f"  正确档案下的记录：{bad_name} 条；作品去重 {unique} 个")
     print(f"  已下载数：{right['downloaded_count'] if right else '（档案不存在）'}"
           f"（应等于 {unique}）")
-    wrong_folder = wrong["folder_name"] if wrong else "🍁"
+    wrong_folder = wrong["folder_name"] if wrong else "旧目录"
     leftover = [p for p in (data_root / "video").glob(f"*/{wrong_folder}")
                 if p.is_dir()] if (data_root / "video").is_dir() else []
     print(f"  旧目录残留：{'无' if not leftover else leftover}")
@@ -279,11 +280,17 @@ def verify(db: ConfigDB, data_root: Path) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="订正 🍁/煜煜丝贝 档案错乱（一次性）")
+    global WRONG_SEC_UID, RIGHT_SEC_UID
+    parser = argparse.ArgumentParser(description="订正错挂作者档案（一次性）")
     parser.add_argument("--data-root", required=True,
                         help="便携版数据根（含 config/config.db 与 video/）")
+    parser.add_argument("--wrong-sec-uid", default=WRONG_SEC_UID,
+                        help="错挂档案的 sec_uid（真实值不入库，执行时传）")
+    parser.add_argument("--right-sec-uid", default=RIGHT_SEC_UID,
+                        help="正确档案的 sec_uid")
     parser.add_argument("--apply", action="store_true", help="真正写库、搬文件（默认只演练）")
     args = parser.parse_args()
+    WRONG_SEC_UID, RIGHT_SEC_UID = args.wrong_sec_uid, args.right_sec_uid
 
     data_root = Path(args.data_root).resolve()
     db_path = data_root / "config" / "config.db"

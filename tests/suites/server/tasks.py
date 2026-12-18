@@ -10,7 +10,6 @@ import urllib.request
 from concurrent.futures import Future, ThreadPoolExecutor
 from unittest.mock import patch
 
-from app.api import app as api_app_module
 from app.api.app import QUEUEABLE_MODES, queue_key
 from app.api_context import ApiObserver, EventBroadcaster, TaskRunner
 from app.server import ApiApp
@@ -122,8 +121,8 @@ def scenario_task_and_events(client: Client, app: ApiApp) -> None:
     # 命中去重，而且真正执行的是展开后的长链。
     short_url = "https://v.douyin.com/abc/"
     long_url = "https://www.douyin.com/user/MS4wLjABAAAATaskTest"
-    original_resolve_short = api_app_module.resolve_short
-    api_app_module.resolve_short = lambda url, timeout=10: long_url
+    original_resolve_short = app.url_resolver
+    app.url_resolver = lambda url, timeout=10: long_url
     try:
         app.service.calls.clear()
         status, short_data = client.request(
@@ -146,7 +145,7 @@ def scenario_task_and_events(client: Client, app: ApiApp) -> None:
               and ("home", short_url) not in app.service.calls,
               str(app.service.calls)[:200])
     finally:
-        api_app_module.resolve_short = original_resolve_short
+        app.url_resolver = original_resolve_short
 
     status, data = client.request("POST", "/api/tasks", {"mode": "authors"})
     check("主页批量模式被受理", status == 200 and data.get("ok") is True, str(data)[:160])
@@ -192,7 +191,7 @@ def scenario_task_and_events(client: Client, app: ApiApp) -> None:
 
     # 「只加入清单」走的是同一条任务通道：它也要开一次页面认身份，不能并发。
     # 短链同样先展开，保证短链/长链不会把同一位主播建档两次。
-    original_resolve_short = api_app_module.resolve_short
+    original_resolve_short = app.url_resolver
     original_register_author = app.service.register_author
     author_entered = threading.Event()
     author_release = threading.Event()
@@ -203,7 +202,7 @@ def scenario_task_and_events(client: Client, app: ApiApp) -> None:
             raise TimeoutError("author 测试没有及时放行")
         return original_register_author(url)
 
-    api_app_module.resolve_short = lambda url, timeout=10: long_url
+    app.url_resolver = lambda url, timeout=10: long_url
     app.service.register_author = blocking_register_author
     try:
         app.service.calls.clear()
@@ -229,7 +228,7 @@ def scenario_task_and_events(client: Client, app: ApiApp) -> None:
     finally:
         author_release.set()
         app.service.register_author = original_register_author
-        api_app_module.resolve_short = original_resolve_short
+        app.url_resolver = original_resolve_short
     # 界面靠 task begin 的 name 认出「这趟没有文件可数」，把进度条换成一行字；
     # 这个键名丢了不会报错，只会在建档时又冒出那根 0% 的条子。
     begins = [e for e in app.bus.recent()

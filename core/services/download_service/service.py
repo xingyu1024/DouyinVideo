@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import functools
 from typing import Any, Dict, List, Optional
 
 from core.cancel import CancellationToken, CancellationTokenPort
@@ -41,6 +42,21 @@ from .jobs import JobsMixin
 from .pacing import monotonic, sleep
 from .records import RecordMixin
 from .task import TaskHistoryMixin
+
+
+def _task_boundary(method):
+    """公开任务入口：只在任务边界刷新一次配置快照，任务中改动不生效。"""
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        first = getattr(self, "_task_depth", 0) == 0
+        if first:
+            self.apply_settings()
+        self._task_depth = getattr(self, "_task_depth", 0) + 1
+        try:
+            return method(self, *args, **kwargs)
+        finally:
+            self._task_depth = max(0, getattr(self, "_task_depth", 1) - 1)
+    return wrapper
 
 
 class DownloadService(
@@ -106,17 +122,17 @@ class DownloadService(
         self.resume_of: Optional[int] = None
         self.last_run: Dict[str, Any] = {}
         self._resumed_from: Optional[int] = None
+        self._task_depth = 0
         self.apply_settings()
 
     # ---------- 配置 ----------
 
     def _request_headers(self) -> Dict[str, str]:
-        """下载请求头。
+        """媒体下载请求头。
 
         Referer 是抖音 CDN 防盗链的硬门槛：缺失就是 403（实测确认）。
-        优先用浏览器当前页面地址，拿不到时回落到站点根域。
+        媒体下载**不带 cookie**：CDN 不需要登录态，避免凭据发给第三方域名。
         """
-        headers = {"cookie": self.db.get_cookie_header()}
         referer = DEFAULT_REFERER
         try:
             current = self.browser.current_url()
@@ -124,11 +140,20 @@ class DownloadService(
                 referer = current
         except Exception:  # noqa: BLE001
             pass
-        headers["referer"] = referer
-        return headers
+        return {"referer": referer}
+
+    def _api_headers(self, url: str) -> Dict[str, str]:
+        """接口请求头：按目标 URL host 精确选择 cookie。"""
+        return {"cookie": self.db.get_cookie_header(url)}
 
     def apply_settings(self) -> None:
-        """（重新）读取数据库设置并应用到下载池与下载器。"""
+        """（重新）读取数据库设置并应用到下载池与下载器。
+
+        任务进行中（_task_depth > 0）拒绝刷新：配置是不可变快照，只在任务边界
+        生效，避免同一次任务的新文件落到不同目录或 headers 交错。
+        """
+        if getattr(self, "_task_depth", 0) > 0:
+            return
         self.settings = self.db.get_download_settings()
         self.name_rule = self.db.get_name_rule()
 
@@ -512,7 +537,11 @@ class DownloadService(
 
     def close(self) -> None:
         if self.pool:
-            self.pool.shutdown(wait=False)
+            try:
+                self.token.cancel("程序退出")
+            except Exception:  # noqa: BLE001
+                pass
+            self.pool.shutdown(wait=True)
 
     @staticmethod
     def _legacy_txt_list() -> List[Dict[str, Any]]:
@@ -545,3 +574,13 @@ class DownloadService(
                     }
                 )
         return items
+
+
+# 公开任务入口统一在任务边界取配置快照（内层调用不会重复刷新）。
+for _task_method in (
+    "download_home", "download_like", "download_favorite", "download_my_like",
+    "download_single", "download_collection", "download_batch",
+    "download_authors", "register_author", "check_authors",
+):
+    setattr(DownloadService, _task_method,
+            _task_boundary(getattr(DownloadService, _task_method)))

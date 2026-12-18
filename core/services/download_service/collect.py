@@ -166,7 +166,8 @@ class CollectMixin:
                 f"?reflow_source=reflow_page&mix_id={mix_id}&count=10&cursor={cursor}"
             )
             try:
-                payload = self.fetcher.fetch_json(url, token=self.token)
+                payload = self.fetcher.fetch_json(
+                    url, headers=self._api_headers(url), token=self.token)
             except CancelledError:
                 # 用户在退避等待里点了停止：这不是接口失败，别再报一条"请求失败"
                 self.ctx.log("收到停止信号，结束合集下载", "warn")
@@ -206,7 +207,10 @@ class CollectMixin:
                     aweme, bool(self.settings.get("force_best_quality")),
                 )
             except Exception as exc:  # noqa: BLE001
-                self.ctx.log(f"作品解析失败，跳过：{exc}", "warn")
+                self.ctx.log(
+                    f"作品解析失败，跳过（aweme_id={aweme.get('aweme_id', '?')}）：{exc}",
+                    "warn",
+                )
                 continue
             if not item.aweme_id:
                 continue

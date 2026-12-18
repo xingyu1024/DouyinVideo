@@ -190,6 +190,24 @@ def _to_count(node: Dict[str, Any], *keys: str) -> int:
 DEFAULT_REFERER = "https://www.douyin.com/"
 
 
+def _to_int(value: Any, default: int = 0) -> int:
+    """把接口里可能为 None/字符串/浮点的数值安全转成 int。"""
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, (int, float)):
+        return int(value)
+    if isinstance(value, str):
+        text = value.strip()
+        try:
+            return int(text)
+        except ValueError:
+            try:
+                return int(float(text))
+            except ValueError:
+                return default
+    return default
+
+
 def _all_urls(node: Any) -> List[str]:
     """从 {'url_list': [...]} 结构或字符串里取出全部候选地址。
 
@@ -268,7 +286,7 @@ class MediaItem:
         item = cls(
             aweme_id=str(aweme.get("aweme_id", "") or ""),
             desc=aweme.get("desc", "") or "",
-            create_time=int(aweme.get("create_time", 0) or 0),
+            create_time=_to_int(aweme.get("create_time", 0), 0),
             author=AuthorInfo.from_aweme(aweme),
         )
 
@@ -287,23 +305,25 @@ class MediaItem:
             bit_rate = video.get("bit_rate") or []
             if best_quality and bit_rate:
                 max_height = max(
-                    (b.get("play_addr", {}) or {}).get("height", 0) for b in bit_rate
+                    _to_int((b.get("play_addr", {}) or {}).get("height"), 0)
+                    for b in bit_rate
                 )
                 candidates = [
                     b for b in bit_rate
-                    if (b.get("play_addr", {}) or {}).get("height") == max_height
+                    if _to_int((b.get("play_addr", {}) or {}).get("height"), 0)
+                    == max_height
                 ]
-                best = max(candidates, key=lambda b: b.get("bit_rate", 0))
+                best = max(candidates, key=lambda b: _to_int(b.get("bit_rate"), 0))
                 addr = best.get("play_addr", {}) or {}
                 item.video_urls = _all_urls(addr)
-                item.width = addr.get("width", 0) or 0
-                item.height = addr.get("height", 0) or 0
+                item.width = _to_int(addr.get("width"), 0)
+                item.height = _to_int(addr.get("height"), 0)
                 item.ratio = str(best.get("gear_name", "") or "")
             else:
                 addr = video.get("play_addr", {}) or {}
                 item.video_urls = _all_urls(addr)
-                item.width = video.get("width", 0) or 0
-                item.height = video.get("height", 0) or 0
+                item.width = _to_int(video.get("width"), 0)
+                item.height = _to_int(video.get("height"), 0)
                 item.ratio = str(video.get("ratio", "") or "")
             item.video_url = item.video_urls[0] if item.video_urls else ""
             item.cover_url = _first_url(video.get("cover", {})) or _first_url(
@@ -319,8 +339,8 @@ class MediaItem:
                 item.images.append(
                     ImageRef(
                         url=urls[0],
-                        width=int(image.get("width", 0) or 0),
-                        height=int(image.get("height", 0) or 0),
+                        width=_to_int(image.get("width"), 0),
+                        height=_to_int(image.get("height"), 0),
                     )
                 )
             if not item.images:

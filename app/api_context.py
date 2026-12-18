@@ -86,26 +86,48 @@ class AskChannel:
     终端模式下由 TerminalUI 的 input() 接管，这里只需在无 UI 应答时超时返回空串。
     """
 
-    def __init__(self, publish: Callable[..., Any], timeout: float = 600.0) -> None:
+    def __init__(self, publish: Callable[..., Any], timeout: float = 120.0) -> None:
         self._publish = publish
         self._timeout = timeout
         self._pending: Dict[str, queue.Queue] = {}
         self._lock = threading.Lock()
 
-    def ask(self, prompt: str, timeout: Optional[float] = None) -> str:
+    def ask(self, prompt: str, timeout: Optional[float] = None,
+            token: Any = None) -> str:
         key = uuid.uuid4().hex
         box: queue.Queue = queue.Queue(maxsize=1)
+        wait = float(timeout or self._timeout)
         with self._lock:
             self._pending[key] = box
-        self._publish("ask", key=key, prompt=prompt,
-                      timeout=timeout or self._timeout)
+        self._publish("ask", key=key, prompt=prompt, timeout=wait)
         try:
-            return str(box.get(timeout=timeout or self._timeout))
-        except queue.Empty:
-            return ""
+            deadline = time.monotonic() + wait
+            while True:
+                if token is not None and token.is_cancelled():
+                    return ""
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return ""
+                try:
+                    return str(box.get(timeout=min(0.2, remaining)))
+                except queue.Empty:
+                    continue
         finally:
             with self._lock:
                 self._pending.pop(key, None)
+
+    def cancel_all(self) -> int:
+        """停止任务时唤醒所有等待回话的 ask（返回空串）。"""
+        with self._lock:
+            boxes = list(self._pending.values())
+        count = 0
+        for box in boxes:
+            try:
+                box.put_nowait("")
+                count += 1
+            except queue.Full:
+                pass
+        return count
 
     def answer(self, key: str, text: str) -> bool:
         with self._lock:
@@ -162,10 +184,10 @@ class ApiContext(TaskContext):
     def ask(self, prompt: str) -> str:
         if self.ask_channel is None:
             return ""
-        return self.ask_channel.ask(prompt)
+        return self.ask_channel.ask(prompt, token=self._token)
 
     def is_stopped(self) -> bool:
-        return bool(self._token and self._token.is_cancelled())
+        return self._token is not None and self._token.is_cancelled()
 
 
 class ApiObserver(DownloadObserver):
@@ -251,9 +273,11 @@ class TaskRunner:
         cancel_token: Any = None,
         executor: Optional[Any] = None,
         run_status: Optional[Callable[[], Dict[str, Any]]] = None,
+        ask_channel: Optional[AskChannel] = None,
     ) -> None:
         self.bus = bus
         self.token = cancel_token
+        self.ask_channel = ask_channel
         self._executor = executor or ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="kernel"
         )
@@ -493,6 +517,8 @@ class TaskRunner:
                 self._home_done = 0
         # 同样得写 `is not None`：`if self.token:` 在"已经取消过"时判为假，
         # 连按两次停止就会得到 ok:False，界面于是弹一句"没能停止"的假警报。
+        if self.ask_channel is not None:
+            self.ask_channel.cancel_all()
         if self.token is not None:
             self.token.cancel()
             return {"ok": True, "dropped": dropped}

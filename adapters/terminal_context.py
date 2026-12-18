@@ -177,7 +177,7 @@ class TerminalUI(TaskContext, DownloadObserver):
             return ""
 
     def is_stopped(self) -> bool:
-        return bool(self._token and self._token.is_cancelled())
+        return self._token is not None and self._token.is_cancelled()
 
     def summary(self) -> Dict[str, Any]:
         return dict(self._stats)

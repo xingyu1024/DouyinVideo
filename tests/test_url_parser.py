@@ -1,6 +1,10 @@
 # -*- coding: utf-8 -*-
 """链接解析测试。用法：python tests/test_url_parser.py"""
 
+import json
+import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -13,12 +17,13 @@ from core.url_parser import (  # noqa: E402
     classify_url,
     clean_url,
     describe,
+    extract_sec_uid,
     extract_urls,
     parse_share_text,
     with_query_param,
 )
 
-from tests.testkit import check, finish, section  # noqa: E402
+from tests.testkit import check, finish, section, skip, unwrap_volta  # noqa: E402
 
 
 def test_share_text():
@@ -84,6 +89,22 @@ def test_kinds():
     for url, expect in cases:
         got = classify_url(url)
         check(f"{url[:52]} → {expect.value}", got == expect, got.value)
+
+    # 严格域名匹配：evil-douyin.com / douyin.com.evil.com 不能当抖音链接。
+    for bad in (
+        "https://evil-douyin.com/user/MS4wLjABAAAA1234",
+        "https://douyin.com.evil.com/video/7123456789",
+        "https://www.iesdouyin.com.evil.com/share/video/7123456789",
+        "https://evil-v.douyin.com/abc",
+    ):
+        check(f"仿冒域不识别：{bad[:44]}",
+              classify_url(bad) == LinkKind.UNKNOWN,
+              classify_url(bad).value)
+    check("仿冒域 extract_sec_uid 返回空",
+          extract_sec_uid("https://evil-douyin.com/user/SECRET") == "")
+    check("仿冒域 canonical_url 不改写",
+          canonical_url("https://www.iesdouyin.com.evil.com/share/video/1")
+          == "https://www.iesdouyin.com.evil.com/share/video/1")
 
 
 def test_edge():
@@ -160,6 +181,60 @@ def test_iesdouyin():
     check("认不出的原样返回", canonical_url("https://example.com/a/b") == "https://example.com/a/b")
 
 
+def test_frontend_parity():
+    """界面侧 recognize.js 与内核 core.url_parser 的识别结果必须一致。"""
+    section("[10] 前后端 URL 识别一致性")
+    node = unwrap_volta(shutil.which("node") or "")
+    if not node:
+        skip("前后端 URL 识别一致性", "找不到 node")
+        return
+    fixtures = [
+        "长按复制此条消息，打开抖音搜索，查看TA的更多作品。 https://v.douyin.com/Arg0O9617Rg/",
+        "https://v.douyin.com/Arg0O9617Rg/长按复制此条消息",
+        "分享 [作品甲](https://www.douyin.com/video/111) https://www.douyin.com/video/222",
+        "[甲](https://www.douyin.com/video/111) v.douyin.com/BBB/ https://www.douyin.com/video/222",
+        "https://www.douyin.com/user/MS4wLjABAAAA1234",
+        "https://www.douyin.com/user/MS4wLjABAAAA1234?showTab=like",
+        "https://www.douyin.com/user/self?showTab=favorite_collection",
+        "https://www.douyin.com/collection/7123456789",
+        "https://www.douyin.com/video/7123456789",
+        "https://www.iesdouyin.com/share/user/MS4wLjABAAAA1234",
+        "https://www.iesdouyin.com/share/video/7688662851338952827",
+        "https://www.iesdouyin.com/share/mix/7123456789",
+        "v.douyin.com/Arg0O9617Rg/。",
+        "https://example.com/a/b",
+        "https://evil-douyin.com/user/MS4wLjABAAAA1234",
+        "https://douyin.com.evil.com/video/7123456789",
+    ]
+    recognize_js = ROOT / "ui" / "src" / "utils" / "recognize.js"
+    script = (
+        "import * as m from " + json.dumps(recognize_js.as_uri()) + ";"
+        "const cases = JSON.parse(process.env.DY_CASES);"
+        "const out = cases.map((t) => {"
+        "  const urls = m.extractUrls(t);"
+        "  const r = m.recognize(t);"
+        "  return { urls, kind: r.kind, ok: r.ok, mode: r.mode };"
+        "});"
+        "console.log(JSON.stringify(out));"
+    )
+    proc = subprocess.run(
+        [node, "-e", script],
+        env={**os.environ, "DY_CASES": json.dumps(fixtures, ensure_ascii=False)},
+        capture_output=True, text=True, encoding="utf-8", timeout=30,
+    )
+    if proc.returncode != 0:
+        check("recognize.js 可被 node 执行", False, (proc.stderr or proc.stdout)[:300])
+        return
+    front = json.loads(proc.stdout)
+    mismatches = []
+    for text, got in zip(fixtures, front):
+        urls = extract_urls(text)
+        kind = classify_url(urls[0]).value if urls else "unknown"
+        if got.get("urls") != urls or got.get("kind") != kind:
+            mismatches.append((text[:60], got, {"urls": urls, "kind": kind}))
+    check("前后端 URL 列表与类型完全一致", not mismatches, str(mismatches[:3]))
+
+
 if __name__ == "__main__":
     print("=" * 60)
     print("链接解析测试")
@@ -169,4 +244,5 @@ if __name__ == "__main__":
     test_edge()
     test_query_param()
     test_iesdouyin()
+    test_frontend_parity()
     finish()

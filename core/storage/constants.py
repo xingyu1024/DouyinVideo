@@ -7,7 +7,7 @@ import time
 from typing import Any, Dict, Optional, Tuple
 
 from core.naming import TEMPLATE_SPECS, check_datetime_format, check_template
-from core.paths import DATA_ROOT
+from core.paths import DATA_ROOT, save_dir_error
 
 # 配置库跟着数据根走：源码态它就是仓库根，打包态由 DY_DATA_ROOT 决定
 CONFIG_DIR = DATA_ROOT / "config"
@@ -137,30 +137,55 @@ DEFAULT_DOWNLOAD_SETTINGS = {k: v[1] for k, v in SETTING_SPECS.items()}
 _INT_FIELDS = {k for k, spec in SETTING_SPECS.items() if spec[0] == "INTEGER"}
 _RANGE_FIELDS = {k: (spec[2], spec[3]) for k, spec in SETTING_SPECS.items()}
 
-SETTING_LABELS = {
-    "user_avatar_download": "下载作者头像",
-    "video_cover_download": "下载视频封面",
-    "video_music_download": "下载视频音乐",
-    "video_desc_download": "保存视频描述",
-    "image_music_download": "下载图集音乐",
-    "image_desc_download": "保存图集描述",
-    "quick_download": "快速下载",
-    "frontpage_only": "只下载主页作品",
-    "force_best_quality": "最佳画质",
-    "skip_existing": "跳过已存在文件",
-    "thread_count": "下载线程数",
-    "request_timeout": "请求超时(秒)",
-    "retry_count": "失败重试次数",
-    "chunk_size_kb": "分块大小(KB)",
-    "min_file_size_kb": "异常阈值(KB)",
-    "scroll_wait": "滚动等待(秒)",
-    "headless": "无头模式",
-    "save_dir": "保存目录",
-    "init_url": "初始页面",
-    "log_level": "日志级别",
-    "log_dir": "日志目录",
-    "log_keep_days": "日志保留天数",
-}
+# 日志级别只有这一份：文件日志、设置校验、API 与界面下拉都从这里派生。
+LOG_LEVELS = ("DEBUG", "INFO", "WARN", "ERROR")
+
+
+def setting_label(key: str) -> str:
+    """设置项的中文标签；唯一来源是 SETTING_SPECS 的第 5 个元素。"""
+    spec = SETTING_SPECS.get(key)
+    return str(spec[4]) if spec and len(spec) > 4 else str(key)
+
+
+def setting_error(key: str, value: Any) -> str:
+    """校验单项设置，返回错误消息；空串表示合法。
+
+    这是 API、CLI、tools 共用的唯一校验入口：存储层写入前也会调用它，
+    避免只靠 HTTP 层校验时 CLI 把 save_dir/log_dir 写成危险根。
+    """
+    spec = SETTING_SPECS.get(key)
+    if spec is None:
+        return f"未知设置项：{key}"
+    label = setting_label(key)
+    if spec[0] != "INTEGER":
+        text = str(value if value is not None else "").strip()
+        if key == "log_level":
+            if text.upper() not in LOG_LEVELS:
+                return f"日志级别只能是 {' / '.join(LOG_LEVELS)}，收到：{value}"
+            return ""
+        if key in ("save_dir", "log_dir"):
+            if not text:
+                return f"{label}不能为空"
+            return save_dir_error(text, label, forbid_data_root=(key == "log_dir"))
+        if key == "init_url" and text and not text.lower().startswith(("http://", "https://")):
+            return f"{label}要以 http:// 或 https:// 开头，不用就留空"
+        return ""
+    if isinstance(value, bool):
+        return ""
+    if isinstance(value, str) and value.strip().lower() in (
+        "true", "false", "yes", "no", "on", "off",
+    ):
+        return ""
+    try:
+        num = int(value)
+    except (TypeError, ValueError):
+        return f"{key} 需要一个数字，收到：{value}"
+    low, high = spec[2], spec[3]
+    if low is not None and num < low:
+        return f"{key} 不能小于 {low}"
+    if high is not None and num > high:
+        return f"{key} 不能大于 {high}"
+    return ""
 
 SETTING_GROUPS = {
     "下载内容": ["user_avatar_download", "video_cover_download", "video_music_download",

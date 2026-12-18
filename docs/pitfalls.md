@@ -315,8 +315,8 @@
   留下一个没人负责停的 Playwright 驱动线程。约定要靠结构兜住（可重入锁 + 进锁先复查
   `_ready`，`_bootstrap` 里还会再走 `_safe_goto` 回到本方法，所以必须可重入）。
 - **现状引用**：`adapters/browser.py`（`_is_marker_page` / `_init_lock`）、
-  `app/api/handler.py`（`_attach_browser` / `_browser_open` / `_open_url_ok` /
-  `OPEN_URL_HOSTS`）；`architecture.md` §3.2 §5、`ui.md` §5；`tests/test_browser.py`【14】【15】、
+  `app/api/handler.py`（`_attach_browser` / `_browser_open`）、`app/api/http.py`
+  （`_open_url_ok` / `OPEN_URL_HOSTS`）；`architecture.md` §3.2 §5、`ui.md` §5；`tests/test_browser.py`【14】【15】、
   `tests/suites/server/boundary.py`【浏览器闸】；D122、D117、N36（"约定不等于结构"同源）。
 
 ---
@@ -355,7 +355,7 @@
 
 - **现象**：界面显示"已登录（45 条）"，任务却取不到喜欢/收藏列表。
 - **根因**：抖音匿名访问同样下发几十条 cookie，**条数与登录没有因果关系**。
-- **修法**：`core/storage.py:774` `has_login()`——`LOGIN_COOKIE_NAMES`
+- **修法**：`core/storage/cookies.py` `has_login()`——`LOGIN_COOKIE_NAMES`
   （`sessionid` / `sessionid_ss` / `sid_tt` / `sid_guard` / `uid_tt`）之一**且值非空**才算登录；
   统一通过 `health.logged_in` 下发，界面不再自己数。
 - **现状引用**：`ui.md` §5、`operations.md` §7。
@@ -390,7 +390,7 @@
 - **现象**：明明登录着、库里有条数，副本打开是空的。
 - **根因**：库跑 **WAL** 模式（引入多线程访问时开的），已提交数据可能还在 `config.db-wal` 里，
   主文件只是旧快照。**同一个原因还让人把 409 条读成 226 条**——裸 sqlite3 连主文件读的是快照。
-- **修法**：`core/storage.py:573` `backup_to()` 走 SQLite backup API；
+- **修法**：`core/storage/db.py` `backup_to()` 走 SQLite backup API；
   `close()` 执行 `PRAGMA wal_checkpoint(TRUNCATE)`，正常退出后主文件即完整快照。
   **读真实库数字一律走 `ConfigDB`。**
 - **现状引用**：`data-layer.md` §3.1、`operations.md` §8。
@@ -404,7 +404,7 @@
   原注释写着"安全性由 libsqlite3 serialized 模式保证"——**这个假设是错的**，
   serialized 挡 C 层调用，挡不住 Python 层 cursor 被覆盖。
 - **修法**：`ConfigDB.conn` 发的不是裸连接而是 `_GuardedConnection`
-  （`core/storage.py:470`）：每次 `execute()` 在同一把可重入锁里**立刻取完结果**，
+  （`core/storage/connection.py`）：每次 `execute()` 在同一把可重入锁里**立刻取完结果**，
   包成 `_PrefetchedCursor`（`:430`）再往外给，保留 `lastrowid` / `rowcount` / 迭代语义。
 - **为什么不改调用点**：`self.conn.execute` 有 30 处，逐个加锁迟早漏；
   包一层连接是唯一能保证"现在和将来都不漏"的做法。

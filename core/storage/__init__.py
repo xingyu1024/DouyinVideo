@@ -31,6 +31,7 @@ from .constants import (
     DEFAULT_NAME_RULE_SPECS,
     EXTRA_COLUMNS,
     LIST_TYPES,
+    LOG_LEVELS,
     LOGIN_COOKIE_NAMES,
     NAME_RULE_EXTS,
     NAME_RULE_HINTS,
@@ -43,8 +44,9 @@ from .constants import (
     SCHEMA_SQL,
     SCHEMA_VERSION,
     SETTING_GROUPS,
-    SETTING_LABELS,
     SETTING_SPECS,
+    setting_error,
+    setting_label,
 )
 from .db import ConfigDB
 
@@ -56,6 +58,7 @@ __all__ = [
     "DEFAULT_NAME_RULE_SPECS",
     "EXTRA_COLUMNS",
     "LIST_TYPES",
+    "LOG_LEVELS",
     "LOGIN_COOKIE_NAMES",
     "NAME_RULE_EXTS",
     "NAME_RULE_HINTS",
@@ -68,10 +71,12 @@ __all__ = [
     "SCHEMA_SQL",
     "SCHEMA_VERSION",
     "SETTING_GROUPS",
-    "SETTING_LABELS",
     "SETTING_SPECS",
+    "setting_error",
+    "setting_label",
     "ConfigDB",
     "get_db",
+    "close_db",
 ]
 
 _DB: Optional[ConfigDB] = None
@@ -84,6 +89,15 @@ def get_db(db_path: Optional[os.PathLike | str] = None) -> ConfigDB:
         _DB = ConfigDB(db_path)
         _DB.init_schema()
     return _DB
+
+
+def close_db() -> None:
+    """显式关闭并清空进程单例（退出时调用，触发 WAL checkpoint）。"""
+    global _DB
+    db = _DB
+    _DB = None
+    if db is not None:
+        db.close()
 
 
 if __name__ == "__main__":

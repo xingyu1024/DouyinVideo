@@ -20,7 +20,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from enum import Enum
-from typing import List, Optional
+from typing import List
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 
@@ -127,6 +127,17 @@ def _mask_spans(text: str, spans: List[tuple]) -> str:
     return "".join(chars)
 
 
+def _host_is(host: str, domain: str) -> bool:
+    """严格域名匹配：精确等于或真正的子域，不能是 evil-douyin.com 这种后缀。"""
+    host = (host or "").lower().rstrip(".")
+    domain = (domain or "").lower().rstrip(".")
+    return bool(host and domain) and (host == domain or host.endswith("." + domain))
+
+
+def _is_douyin_host(host: str) -> bool:
+    return _host_is(host, "douyin.com") or _host_is(host, "iesdouyin.com")
+
+
 def _query(url: str) -> dict:
     try:
         return {k: v[0] for k, v in parse_qs(urlparse(url).query).items()}
@@ -146,7 +157,7 @@ def classify_url(url: str) -> LinkKind:
     host = (p.hostname or "").lower()
     path = p.path or "/"
 
-    if host.endswith("v.douyin.com"):
+    if _host_is(host, "v.douyin.com"):
         return LinkKind.SHORT
 
     q = _query(url)
@@ -157,7 +168,7 @@ def classify_url(url: str) -> LinkKind:
     # https://www.iesdouyin.com/share/user/MS4wLjABAAAA... ，路径是 /share/user/
     # 而不是 /user/ —— 漏掉这条规则就判成 UNKNOWN，界面随即把主页当"单条作品"
     # 去下载，表现为"识别不出主页、下载解析失败"。
-    if host.endswith("iesdouyin.com"):
+    if _host_is(host, "iesdouyin.com"):
         if path.startswith(("/share/user/", "/user/")):
             if tab == "like":
                 return LinkKind.LIKE
@@ -171,6 +182,12 @@ def classify_url(url: str) -> LinkKind:
         # 其余老分享路径里带 sec_uid 的一律当主页
         if q.get("sec_uid"):
             return LinkKind.HOME
+        return LinkKind.UNKNOWN
+
+    # 不是抖音域名：无论路径长什么样都不能按抖音链接识别，防止 evil-douyin.com
+    # 这类仿冒域被当成主页/作品并携带登录态请求。
+    if not _host_is(host, "douyin.com"):
+        return LinkKind.UNKNOWN
 
     if path.startswith("/user/self"):
         # 自己的主页固定是「我的收藏」入口；「我的喜欢」由调用方显式传 like 模式，
@@ -187,8 +204,6 @@ def classify_url(url: str) -> LinkKind:
         return LinkKind.COLLECTION
     if path.startswith("/video/") or path.startswith("/note/") or path.startswith("/slide/"):
         return LinkKind.VIDEO
-    if host.endswith("douyin.com"):
-        return LinkKind.UNKNOWN
     return LinkKind.UNKNOWN
 
 
@@ -208,7 +223,7 @@ def canonical_url(url: str) -> str:
     except Exception:
         return url
     host = (p.hostname or "").lower()
-    if not host.endswith("iesdouyin.com"):
+    if not _host_is(host, "iesdouyin.com"):
         return url
 
     seg = [s for s in (p.path or "/").split("/") if s]
@@ -251,6 +266,9 @@ def extract_sec_uid(url: str) -> str:
     try:
         p = urlparse(text if "://" in text else "https://" + text)
     except Exception:
+        return ""
+    host = (p.hostname or "").lower()
+    if not _is_douyin_host(host):
         return ""
     seg = [s for s in (p.path or "/").split("/") if s]
     if len(seg) >= 2 and seg[0] == "user":
@@ -295,32 +313,6 @@ def with_query_param(url: str, **params) -> str:
     p = urlparse(url)
     merged = {**_query(url), **{k: str(v) for k, v in params.items()}}
     return urlunparse(p._replace(query=urlencode(merged)))
-
-
-def resolve_short(url: str, headers: Optional[dict] = None, timeout: int = 10) -> str:
-    """
-    把 v.douyin.com 短链解析成最终 URL（需要联网）。
-
-    失败时原样返回，调用方不应因解析失败而中断。
-    """
-    try:
-        import requests
-
-        # 带一个浏览器 UA：裸请求没有 UA 时抖音更容易不给 302（直接回中间页），
-        # 拿不到最终 URL 就判不出主页还是作品。
-        default_ua = (
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-            "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-        )
-        resp = requests.get(
-            url,
-            headers=headers or {"User-Agent": default_ua},
-            timeout=timeout,
-            allow_redirects=True,
-        )
-        return resp.url or url
-    except Exception:
-        return url
 
 
 def describe(text: str) -> str:

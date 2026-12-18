@@ -28,8 +28,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from adapters.browser import PlaywrightBrowser, strip_proxy_env  # noqa: E402
+from adapters.browser import PlaywrightBrowser  # noqa: E402
 from core.domain import AuthorInfo  # noqa: E402
+from core.env import clear_proxy_env  # noqa: E402
 from core.services.author_service import AuthorRegistry, records_as_rows  # noqa: E402
 from core.storage import ConfigDB  # noqa: E402
 from core.url_parser import classify_url, extract_sec_uid  # noqa: E402
@@ -75,7 +76,7 @@ def main() -> int:
                         help="配置库路径（默认 config/config.db）")
     args = parser.parse_args()
 
-    removed = strip_proxy_env()
+    removed = clear_proxy_env()
     if removed:
         print(f"已清理代理变量：{', '.join(removed)}（本机代理会让 Playwright 连不上浏览器）")
 

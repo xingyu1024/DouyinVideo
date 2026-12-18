@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -25,6 +26,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 MODULE = ROOT / "ui" / "electron" / "kernel-launch.js"
 MAIN_JS = (ROOT / "ui" / "electron" / "main.js").read_text(encoding="utf-8")
+IPC_GUARD_JS = (ROOT / "ui" / "electron" / "ipc-guard.js").read_text(encoding="utf-8")
 LAUNCH_JS = MODULE.read_text(encoding="utf-8")
 SERVER_PY = (ROOT / "app" / "server.py").read_text(encoding="utf-8")
 HARNESS_PY = (ROOT / "tests" / "suites" / "ui_e2e" / "harness.py").read_text(encoding="utf-8")
@@ -242,7 +244,7 @@ def main() -> int:
           f"{MAIN_JS.count(origins)} 处")
     at = MAIN_JS.index(origins)
     check("那一处就在 DY_CDP_ALLOW_ORIGINS 守卫里面（没有无条件开的路径）",
-          'if (process.env.DY_CDP_ALLOW_ORIGINS === "1") {' in MAIN_JS[at - 200:at],
+          'if (process.env.DY_CDP_ALLOW_ORIGINS === "1") {' in MAIN_JS[max(0, at - 320):at],
           MAIN_JS[at - 90:at + 60].strip())
     check("调试端口本身照旧无条件开（内核靠它接管浏览器视图，见 D78）",
           'appendSwitch("remote-debugging-port"' in MAIN_JS
@@ -273,9 +275,81 @@ def main() -> int:
           'ipcMain.handle("app:info", (event) =>' in MAIN_JS
           and "isShellFrame(event, win)" in MAIN_JS)
     check("认的是外壳自己那两页（生产与内核同源、开发是 vite）",
-          '[DEV_MODE ? DEV_URL : "", apiBase]' in MAIN_JS)
+          '[devMode ? devUrl : "", apiBase]' in IPC_GUARD_JS
+          and "devMode: DEV_MODE, devUrl: DEV_URL, apiBase" in MAIN_JS)
     check("非外壳来源拿到的是空令牌（什么都开不了）",
           'return { apiBase: "", token: "", cdpPort: 0' in MAIN_JS)
+    handlers = re.findall(r'ipcMain\.(?:on|handle)\("([^"]+)"', MAIN_JS)
+    guarded = len(re.findall(r"shellOnly\(event\)", MAIN_JS))
+    check("所有 IPC handler 都校验外壳来源（不只 app:info / app:metrics）",
+          bool(handlers) and len(handlers) == guarded,
+          f"handlers={len(handlers)} guarded={guarded}")
+    check("主窗口拒绝导航到非外壳 origin",
+          'win.webContents.on("will-navigate"' in MAIN_JS
+          and 'win.webContents.on("will-redirect"' in MAIN_JS
+          and "isShellUrl(targetUrl)" in MAIN_JS)
+    guard_js = ROOT / "ui" / "electron" / "ipc-guard.js"
+    script = (
+        "const g=require(process.argv[1]);"
+        "const opts={devMode:false,devUrl:'http://127.0.0.1:5173',"
+        "apiBase:'http://127.0.0.1:9999'};"
+        "const win={webContents:{}};"
+        "const ev=(url,sender=win.webContents)=>({sender,senderFrame:{url}});"
+        "console.log(JSON.stringify({"
+        "prod:g.isShellUrl('http://127.0.0.1:9999/index.html',opts),"
+        "evil:g.isShellUrl('https://evil.example/',opts),"
+        "data:g.isShellUrl('data:text/html,x',opts),"
+        "file:g.isShellUrl('file:///C:/secret.txt',opts),"
+        "blank:g.isShellUrl('about:blank',opts),"
+        "dev:g.isShellUrl('http://127.0.0.1:5173/',{...opts,devMode:true}),"
+        "devOff:g.isShellUrl('http://127.0.0.1:5173/',opts),"
+        "frameOk:g.isShellFrame(ev('http://127.0.0.1:9999/index.html'),win,opts),"
+        "frameBad:g.isShellFrame(ev('https://evil.example/'),win,opts),"
+        "senderBad:g.isShellFrame(ev('http://127.0.0.1:9999/',{}),win,opts)"
+        "}));"
+    )
+    proc = subprocess.run([NODE, "-e", script, str(guard_js)],
+                          capture_output=True, text=True, encoding="utf-8")
+    got = json.loads(proc.stdout) if proc.returncode == 0 else {}
+    check("IPC/导航来源校验纯函数行为正确（生产/开发/外部/不透明来源）",
+          got == {"prod": True, "evil": False, "data": False, "file": False,
+                  "blank": True, "dev": True, "devOff": False,
+                  "frameOk": True, "frameBad": False, "senderBad": False},
+          str(got or proc.stderr)[:300])
+    cookie_js = ROOT / "ui" / "electron" / "cookie-bridge.js"
+    cookie_script = (
+        "const c=require(process.argv[1]);"
+        "console.log(JSON.stringify({"
+        "douyin:c.isAllowedCookieDomain('.douyin.com'),"
+        "sub:c.isAllowedCookieDomain('www.douyin.com'),"
+        "ies:c.isAllowedCookieDomain('www.iesdouyin.com'),"
+        "evil:c.isAllowedCookieDomain('evil-douyin.com'),"
+        "suffix:c.isAllowedCookieDomain('douyin.com.evil.com'),"
+        "other:c.isAllowedCookieDomain('example.com')"
+        "}));"
+    )
+    proc2 = subprocess.run([NODE, "-e", cookie_script, str(cookie_js)],
+                           capture_output=True, text=True, encoding="utf-8")
+    got2 = json.loads(proc2.stdout) if proc2.returncode == 0 else {}
+    check("cookie 桥只接受 douyin.com / iesdouyin.com 及其子域",
+          got2 == {"douyin": True, "sub": True, "ies": True,
+                   "evil": False, "suffix": False, "other": False},
+          str(got2 or proc2.stderr)[:300])
+    policy_js = ROOT / "ui" / "electron" / "url-policy.js"
+    policy_script = (
+        "const p=require(process.argv[1]);"
+        "const cases=['https://www.douyin.com/user/self',"
+        "'http://127.0.0.1:8000/__browser_view','about:blank','douyin://x',"
+        "'snssdk1128://feed','ms-windows-store://home','javascript:alert(1)',"
+        "'data:text/html,x','blob:https://www.douyin.com/a',''];"
+        "console.log(JSON.stringify(cases.map(u=>p.isAllowedUrl(u))));"
+    )
+    proc3 = subprocess.run([NODE, "-e", policy_script, str(policy_js)],
+                           capture_output=True, text=True, encoding="utf-8")
+    got3 = json.loads(proc3.stdout) if proc3.returncode == 0 else []
+    check("协议白名单纯函数（headless CI 可跑）",
+          got3 == [True, True, True, False, False, False, False, False, False, False],
+          str(got3 or proc3.stderr)[:300])
 
     check("同一数据根只许一个实例", "if (!app.requestSingleInstanceLock()) {" in MAIN_JS)
     check("第二实例只把已有窗口叫到眼前，不再起第二个内核",

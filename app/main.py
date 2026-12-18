@@ -23,9 +23,10 @@ from typing import Any, List, Optional
 # 先于一切：修 Windows 控制台编码 + 清代理
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app.bootstrap import fix_windows_encoding, strip_proxy_env  # noqa: E402
+from app.bootstrap import fix_windows_encoding  # noqa: E402
+from core.env import clear_proxy_env  # noqa: E402
 fix_windows_encoding()
-strip_proxy_env()
+clear_proxy_env()
 
 # 允许以脚本方式直接运行：python app/main.py
 if __package__ in (None, ""):
@@ -41,9 +42,9 @@ from core.storage import (  # noqa: E402
     NAME_RULE_LABELS,
     NAME_RULE_ORDER,
     SETTING_GROUPS,
-    SETTING_LABELS,
     SETTING_SPECS,
     ConfigDB,
+    setting_label,
 )
 
 MODES = ("home", "like", "collection", "favorite", "batch")
@@ -114,7 +115,7 @@ def print_settings(db: ConfigDB) -> None:
     for group, keys in SETTING_GROUPS.items():
         print(f"\n[{group}]")
         for key in keys:
-            label = SETTING_LABELS.get(key, key)
+            label = setting_label(key)
             spec = SETTING_SPECS[key]
             hint = ""
             if spec[0] == "INTEGER" and (spec[2], spec[3]) != (0, 1):

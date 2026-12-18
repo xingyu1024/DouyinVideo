@@ -575,8 +575,15 @@ check("图片/JS/CSS 不再留存", not any(
 check("拿不到 content-type 时照旧留存（宁可多留不改行为）",
       any("no-content-type" in u for u in _kept), str(_kept))
 check("非 200 不留", len(_kept) == 2, str(_kept))
-check("取走之后缓冲清空", _resp_browser.take_responses("nothing-matches") == []
-      and _resp_browser._responses == [])
+_taken_json = _resp_browser.take_responses("aweme/post")
+check("取走匹配项后只移除匹配项", len(_taken_json) == 1
+      and len(_resp_browser._responses) == 1
+      and "no-content-type" in _resp_browser._responses[0].url,
+      str([r.url for r in _resp_browser._responses]))
+_taken_other = _resp_browser.take_responses("no-content-type")
+check("未匹配响应保留到下次取走，取完后缓冲清空",
+      len(_taken_other) == 1 and _resp_browser._responses == [],
+      str(_resp_browser._responses))
 
 # ============================================================ 账号个人页取数
 

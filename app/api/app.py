@@ -4,38 +4,33 @@
 from __future__ import annotations
 
 import os
-import socket
 import subprocess
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
-from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
-from urllib.parse import parse_qs, urlparse
 
-from adapters.browser import BROWSER_VIEW_MARKER
-from adapters.self_profile import fetch_self_profile
 from core.naming import PLACEHOLDERS, SAMPLE_VARIABLES, TEMPLATE_SPECS
 from core.naming import check_template, preview_template
-from core.paths import DATA_ROOT, save_dir_error
+from core.paths import DATA_ROOT
+from core.protocol import VIEW_PAGE_PATH
 from core.services import MODE_LABELS as TASK_MODE_LABELS
-from core.services.author_service import effective_dir, find_record_by_url, records_as_rows
+from core.services.author_service import effective_dir, records_as_rows
 from core.services.record_paths import PathResolver
 from core.storage import (
     LIST_TYPES,
+    LOG_LEVELS,
     RECORD_MEDIA_TYPES,
     SETTING_GROUPS,
-    SETTING_LABELS,
     SETTING_SPECS,
+    setting_label,
 )
 from core.url_parser import (
     LinkKind,
     canonical_url,
     classify_url,
-    extract_sec_uid,
     parse_share_text,
-    resolve_short,
 )
 from core.version import APP_VERSION
 
@@ -46,10 +41,22 @@ from app.api_context import (
     EventBroadcaster,
     TaskRunner,
 )
+from app.api.paths import (
+    MEDIA_TYPES,
+    _resolved_root,
+    _within,
+    _within_any,
+    previewable,
+)
+from app.api.tasks import (
+    QUEUEABLE_MODES,
+    RESUMABLE_MODES,
+    queue_key,
+    run_resumable,
+)
 from app.container import Runtime, build_runtime
 
 
-VIEW_PAGE_PATH = f"/{BROWSER_VIEW_MARKER}"
 VIEW_PAGE_HTML = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
 <title>浏览器视图</title><style>
 body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;
@@ -68,29 +75,6 @@ p{margin:0;font-size:12px;color:#6b6b74}
 <p>点界面上的「接管浏览器」后，这里就会显示真正的抖音页面。<br>登录、人机验证、采集都在这个区域里完成。</p>
 </div></body></html>"""
 
-# 预览接口按后缀猜 Content-Type。没列进来的一律 octet-stream ——
-# <img>/<video> 认不出来时自己会报错，界面那边有兜底提示。
-MEDIA_TYPES: Dict[str, str] = {
-    ".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime",
-    ".webm": "video/webm", ".mkv": "video/x-matroska",
-    ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
-    ".webp": "image/webp", ".gif": "image/gif", ".bmp": "image/bmp",
-    ".avif": "image/avif", ".heic": "image/heic",
-    ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".aac": "audio/aac",
-    ".wav": "audio/wav", ".flac": "audio/flac", ".ogg": "audio/ogg",
-}
-
-# 同一张表兼作放行名单：`/api/media` 与「用系统程序打开」只认这些后缀。
-# 数据根里躺着 config\config.db（会话 cookie 明文）与 Log\，只按"落在某个根以内"
-# 判定的话，一个 token 就能把库整份下载走（实测确实回 200 带正文）。
-# 记录那边的 file_exists **不**跟着这条判：它回答的是"文件在不在"，
-# 把一个存在的非媒体文件标成"已不在磁盘上"是更坏的假消息。
-PREVIEW_SUFFIXES = frozenset(MEDIA_TYPES)
-
-
-def previewable(path: Path) -> bool:
-    """这个文件允不允许被 `/api/media` 读出来，或交给系统默认程序打开。"""
-    return path.suffix.lower() in PREVIEW_SUFFIXES
 
 # 任务模式 -> 中文名：**从 core 取，不在这儿再抄一份**。这张表同时经
 # `/api/bootstrap` 的 `modes` 字段下发给界面（记录页「类型」列读它），所以
@@ -98,153 +82,29 @@ def previewable(path: Path) -> bool:
 # 见 core/services/download_service/_constants.py 的注释。
 MODE_LABELS: Dict[str, str] = TASK_MODE_LABELS
 
-# 允许"排队"的任务模式：忙的时候不拒绝，排进 TaskRunner 的待跑队列，
-# 等当前任务收尾再自动开跑（见 app/api_context.TaskRunner）。
-#
-# 判据不是"活大不大"，而是**它要独占那个 Playwright 页面多久**：凡是"一个目标
-# 一件事"的单件任务，排队只是把它往后挪；而 `authors` / `batch` 这类整批任务
-# 本身就是几十分钟的长活，再叠一条长队列既没意义，也掩盖了用户真正想跑的是哪一批，
-# 所以它们仍然忙则拒绝。
-#
-# 主页输入框里能粘出来的五类链接（主页 / 喜欢 / 合集 / 收藏 / 单条作品）全在
-# 这里。2026-11-01 之前只有 `home` 能排，手上还在采集时再粘一条作品链接会被
-# 一句「已有任务在运行」顶回去——而用户想的只是"排着，等它跑完就下"。
-QUEUEABLE_MODES = frozenset({
-    "home", "like", "collection", "favorite", "my_like", "single",
-    "author", "refresh",
-})
-
-# 读的是**自己账号**的那两类：没有目标地址，去重键固定。
-SELF_MODES = frozenset({"favorite", "my_like"})
-
-# 按"这位主播"认身份的模式：地址里那段 sec_uid 才是它们的身份。
-# `like` 与 `home` 可能指向同一位主播，但任务不同（一个读喜欢列表、一个采作品），
-# 命名空间分开——合成一个键就是把用户点的另一件事静默吞掉。
-AUTHOR_KEYED_MODES = frozenset({"home", "author", "refresh", "like"})
-
-# 作品/合集地址把各自的 id 放在第一段后面：/video/<id>、/note/<id>、
-# /slide/<id>、/collection/<id>、/mix/<id>。
-_ID_KINDS = frozenset({"video", "note", "slide", "collection", "mix"})
-
-
-def path_ident(url: str) -> str:
-    """从作品/合集地址里抠出那段 id；认不出来返回空串（不做猜测）。
-
-    为什么单条作品不能像主播那样按 sec_uid 认：同一位主播有无数条作品，用主播
-    身份当键会把两条不同的作品算成同一件，后粘的那条直接被判成重复而吞掉。
-    """
-    text = canonical_url(url)
-    try:
-        parsed = urlparse(text if "://" in text else "https://" + text)
-    except Exception:  # noqa: BLE001 - 畸形地址交给调用方的兜底
-        return ""
-    seg = [s for s in (parsed.path or "/").split("/") if s]
-    if len(seg) >= 2 and seg[0] in _ID_KINDS:
-        return seg[1]
-    # 弹窗类地址（/mix/detail?modal_id=…）把 id 放在查询串里
-    query = parse_qs(parsed.query or "")
-    for key in ("modal_id", "item_id", "mix_id", "collection_id"):
-        value = (query.get(key) or [""])[0]
-        if value:
-            return value
-    return ""
-
-
-def queue_key(url: str, mode: str, db: Any = None) -> str:
-    """排队去重键：同一个目标不排两次、不跑两次。
-
-    键一律按任务类型分命名空间，目标身份则按"这个模式认什么"来取：
-
-    - `home` / `author` / `refresh` / `like` 认 sec_uid（拿不到时先查档，最后
-      退回规范化 URL）；
-    - `single` / `collection` 认那条内容自己的 id（见 `path_ident`）；
-    - `favorite` / `my_like` 读的是自己的账号，固定键。
-
-    抖音的同一个目标有多种地址长相（短链、带 showTab 的主页、iesdouyin 老分享
-    域），按原始串算键会把同一件事算成两件、排队跑两遍。
-    """
-    target = (url or "").strip()
-    if mode in SELF_MODES:
-        return f"{mode}:self"
-    if not target:
-        return ""
-    ident = ""
-    if mode in AUTHOR_KEYED_MODES:
-        ident = extract_sec_uid(target)
-        if not ident and db is not None:
-            try:
-                record = find_record_by_url(db, target)
-            except Exception:  # noqa: BLE001 - 查档失败不阻断任务提交
-                record = None
-            if record:
-                ident = str(record.get("sec_uid") or "")
-    else:
-        ident = path_ident(target)
-    return f"{mode}:{ident or canonical_url(target).strip().rstrip('/')}"
-
-# 可以「继续」的任务模式（断点续传，2026-10-17）：用户停止过的**单件**任务。
-# 批量任务（authors / batch）不产生整流行，历史里每一行本来就是可续的单件
-# ——「继续」一个批量 = 重新点对应的批量按钮（R3）。failed 不给继续（R9）：
-# 可续状态只有 cancelled 一种，它与"用户主动停止"同权（崩溃结算也落它，C9）。
-RESUMABLE_MODES = frozenset({"home", "like", "favorite", "single", "collection"})
-
-
-def run_resumable(row: Dict[str, Any]) -> bool:
-    """这条任务历史能不能「继续」（内核与界面共用的同一判据）。
-
-    `resume_task()` 的校验是权威；`/api/runs` 每行回显的 `resumable` 布尔
-    只是它的回声 —— 界面只读，不自带词表。老内核没有这个键 → 前端拿不到
-    → 按钮不渲染，向前向后都兼容。
-    """
-    return (str(row.get("status") or "") == "cancelled"
-            and str(row.get("task_type") or "") in RESUMABLE_MODES)
-
-
-def free_port() -> int:
-    """向操作系统要一个空闲端口（port=0 时用）。"""
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
-
-
-LOG_LEVELS = ("DEBUG", "INFO", "WARN", "ERROR")
-
-
-def setting_error(key: str, value: Any) -> str:
-    """写设置前自己先校验一遍。
-
-    不能只靠 ConfigDB.set_setting：它对未知键是静默忽略、对超范围是静默截断，
-    终端里无所谓，UI 上用户会以为自己输的 9999 就这么存进去了。
-    """
-    spec = SETTING_SPECS.get(key)
-    if spec is None:
-        return f"未知设置项：{key}"
-    if spec[0] != "INTEGER":
-        if key == "log_level" and str(value).strip().upper() not in LOG_LEVELS:
-            return f"日志级别只能是 {' / '.join(LOG_LEVELS)}，收到：{value}"
-        label = SETTING_LABELS.get(key, key)
-        text = str(value if value is not None else "").strip()
-        if key in ("save_dir", "log_dir"):
-            if not text:
-                return f"{label}不能为空"
-            # 这两个根直接决定读取侧（/api/media、打开目录）的放行范围，
-            # 所以校验放在写入这一步
-            return save_dir_error(text, label)
-        if key == "init_url" and text and not text.lower().startswith(("http://", "https://")):
-            return f"{label}要以 http:// 或 https:// 开头，不用就留空"
-        return ""
-    if isinstance(value, bool):
-        return ""
-    try:
-        num = int(value)
-    except (TypeError, ValueError):
-        return f"{key} 需要一个数字，收到：{value}"
-    low, high = spec[2], spec[3]
-    if low is not None and num < low:
-        return f"{key} 不能小于 {low}"
-    if high is not None and num > high:
-        return f"{key} 不能大于 {high}"
-    return ""
+def _read_tail_lines(path: Path, tail: int, max_bytes: int = 8 * 1024 * 1024) -> List[str]:
+    """从文件尾部读最后 tail 行，最多回溯 max_bytes，避免把大日志整份读进内存。"""
+    tail = max(1, int(tail or 300))
+    with open(path, "rb") as handle:
+        handle.seek(0, os.SEEK_END)
+        size = handle.tell()
+        pos = size
+        chunks: List[bytes] = []
+        newlines = 0
+        while pos > 0 and newlines <= tail and (size - pos) < max_bytes:
+            step = min(64 * 1024, pos, max_bytes - (size - pos))
+            pos -= step
+            handle.seek(pos)
+            chunk = handle.read(step)
+            chunks.append(chunk)
+            newlines += chunk.count(b"\n")
+    data = b"".join(reversed(chunks))
+    if pos > 0:
+        # 截断点可能落在某行中间：丢掉第一段残行，保持返回的行完整。
+        first_nl = data.find(b"\n")
+        if first_nl != -1:
+            data = data[first_nl + 1:]
+    return data.decode("utf-8", errors="replace").splitlines()[-tail:]
 
 
 def _as_row(row: Any) -> Dict[str, Any]:
@@ -279,7 +139,9 @@ class ApiApp:
         cdp_port: int = 0,
     ) -> None:
         self.host = host
-        self.port = port or free_port()
+        # 0 表示由 ApiServer 直接 bind(0) 让内核原子选端口；不再先 free_port()
+        # 再关掉重绑（那是 TOCTOU 竞态，端口可能在两步之间被别的进程抢走）。
+        self.port = int(port or 0)
         self.token = token
         self.static_dir = Path(static_dir).resolve() if static_dir else None
         self.db_path = db_path
@@ -299,7 +161,8 @@ class ApiApp:
         # run_status 回调：TaskRunner 的 end 事件经它带出落库状态（status /
         # resume），TaskRunner 自己不碰数据库（见 _current_run_info）。
         self.runner = TaskRunner(self.bus, executor=self.executor,
-                                 run_status=self._current_run_info)
+                                 run_status=self._current_run_info,
+                                 ask_channel=self.ask_channel)
         self.runtime: Optional[Runtime] = None
         self._lock = threading.Lock()
         # 保存根名单的缓存，见 _save_roots。时间是单调钟，改系统时间不会把它提前失效。
@@ -314,8 +177,14 @@ class ApiApp:
         self.stop_event = threading.Event()
         # 账号信息（昵称 / 头像）那次出站请求的状态，见 refresh_account_profile。
         self._profile_at = 0.0
+        self._profile_force_at = 0.0
         self._profile_thread: Optional[threading.Thread] = None
+        self._profile_lock = threading.Lock()
         self._account_known = False
+        # 账号个人页取数器由组合根注入（adapters.self_profile），API 层不直接认适配器。
+        self.profile_fetcher: Optional[Callable[..., Any]] = None
+        # 短链展开器同样由组合根注入（adapters.url_resolver），core.url_parser 只做纯解析。
+        self.url_resolver: Optional[Callable[..., str]] = None
 
     # ---------- 内核装配 ----------
 
@@ -330,6 +199,19 @@ class ApiApp:
     @property
     def ready(self) -> bool:
         return self.runtime is not None
+
+    def apply_settings_after_change(self) -> bool:
+        """设置已落库后刷新运行时快照；任务运行中则推迟到下次任务。
+
+        返回 True 表示有任务在跑，调用方/界面应提示"下次任务生效"。
+        """
+        if self.runner.busy:
+            return True
+        try:
+            self.service.apply_settings()
+        except Exception:  # noqa: BLE001 - 刷新失败不影响落库结果
+            pass
+        return False
 
     def boot(self) -> None:
         """构建组合根。with_ui=False：终端界面与 Electron 二选一。"""
@@ -347,6 +229,8 @@ class ApiApp:
         # 取消令牌要等 runtime 建好才有，回填到上下文与任务执行器
         self.api_context._token = runtime.token
         self.runner.token = runtime.token
+        self.profile_fetcher = runtime.profile_fetcher
+        self.url_resolver = runtime.url_resolver
         self.runtime = runtime
         # 上次崩溃 / 被杀进程留下的 running 行没人收尾：不开工结算，记录页
         # 会永远显示"还在跑"（G4）。结算成 cancelled（可续），与用户主动
@@ -381,7 +265,7 @@ class ApiApp:
                     continue
                 items.append({
                     "key": key,
-                    "label": SETTING_LABELS.get(key, spec[4] if len(spec) > 4 else key),
+                    "label": setting_label(key),
                     "hint": spec[5] if len(spec) > 5 else "",
                     "type": "bool" if spec[0] == "INTEGER" and spec[2] == 0
                             and spec[3] == 1 else spec[0].lower(),
@@ -700,10 +584,19 @@ class ApiApp:
         线程；直接在 handler 线程里碰 page 会抛
         "cannot switch to a different thread"。这里统一排队解决。
         """
-        future = self.executor.submit(func)
+        expired = threading.Event()
+
+        def guarded() -> Any:
+            if expired.is_set():
+                return {"ok": False, "error": "请求已超时，操作未执行"}
+            return func()
+
+        future = self.executor.submit(guarded)
         try:
             return future.result(timeout=timeout)
         except FutureTimeout:
+            expired.set()
+            future.cancel()
             return {"ok": False, "error": f"内核正忙（{timeout:.0f} 秒内没轮到），"
                                           "可能有任务正在跑"}
         except Exception as exc:  # noqa: BLE001
@@ -763,8 +656,11 @@ class ApiApp:
             return {"ok": False, "error": "内核未就绪"}
         if not db.has_login():
             return {"ok": False, "reason": "未登录"}
-        profile = fetch_self_profile(
-            db.get_cookie_header(),
+        fetcher = self.profile_fetcher
+        if fetcher is None:
+            return {"ok": False, "reason": "账号信息取数器未装配"}
+        profile = fetcher(
+            db.get_cookie_header("https://www.douyin.com/"),
             timeout=self.ACCOUNT_PROFILE_TIMEOUT,
             on_log=self._log_sync,
         )
@@ -790,27 +686,34 @@ class ApiApp:
         47 小时有效），过期后库里那条 URL 就画不出来了。渲染端 `@error` 时会带着
         force 再来要一次，拿一张新的；退避与"同一个时刻只跑一个"两道闸门照旧生效。
         """
-        if not self.db:
-            return
-        if self._account_known and not force:
-            return
-        if self._profile_thread and self._profile_thread.is_alive():
-            return
-        if time.time() - self._profile_at < self.ACCOUNT_PROFILE_RETRY:
-            return
-        self._profile_at = time.time()        # 先占坑再发请求：失败也按退避算
+        with self._profile_lock:
+            if not self.db:
+                return
+            if self._account_known and not force:
+                return
+            if self._profile_thread and self._profile_thread.is_alive():
+                return
+            now = time.time()
+            if force:
+                if now - self._profile_force_at < 10.0:
+                    return
+                self._profile_force_at = now
+            else:
+                if now - self._profile_at < self.ACCOUNT_PROFILE_RETRY:
+                    return
+                self._profile_at = now        # 先占坑再发请求：失败也按退避算
 
-        def worker() -> None:
-            try:
-                outcome = self.refresh_account_profile()
-                if not outcome.get("ok") and outcome.get("reason"):
-                    self._log_sync(f"账号信息未同步（{outcome['reason']}）", "warn")
-            except Exception as exc:  # noqa: BLE001 - 头像读不到不影响任何功能
-                self._log_sync(f"账号信息未同步（{exc}）", "warn")
+            def worker() -> None:
+                try:
+                    outcome = self.refresh_account_profile()
+                    if not outcome.get("ok") and outcome.get("reason"):
+                        self._log_sync(f"账号信息未同步（{outcome['reason']}）", "warn")
+                except Exception as exc:  # noqa: BLE001 - 头像读不到不影响任何功能
+                    self._log_sync(f"账号信息未同步（{exc}）", "warn")
 
-        self._profile_thread = threading.Thread(
-            target=worker, name="account-profile", daemon=True)
-        self._profile_thread.start()
+            self._profile_thread = threading.Thread(
+                target=worker, name="account-profile", daemon=True)
+            self._profile_thread.start()
 
     def _clear_account_meta(self) -> None:
         """把账号信息清干净（登出 / 清空 cookie）。留着会让界面张冠李戴。"""
@@ -885,7 +788,7 @@ class ApiApp:
         """
         if not self.db:
             return {"ok": False, "error": "内核未就绪"}
-        return {"ok": True, "cookies": self.db.get_cookies(),
+        return {"ok": True, "cookies": self.db.get_cookies_for_shell(),
                 "logged_in": self.db.has_login()}
 
     def system_info(self) -> Dict[str, Any]:
@@ -931,6 +834,7 @@ class ApiApp:
             "authors": self.authors_payload(),
             "task": self.runner.status(),
             "modes": [{"key": k, "label": v} for k, v in MODE_LABELS.items()],
+            "log_levels": list(LOG_LEVELS),
         }
 
     # ---------- 任务 ----------
@@ -953,13 +857,19 @@ class ApiApp:
                 candidate = links[0].url
         if classify_url(candidate) != LinkKind.SHORT:
             return target
-        try:
-            expanded = resolve_short(candidate, timeout=8)
-        except Exception:  # noqa: BLE001 - 展开失败不阻断任务提交
-            return target
+        expanded = self.resolve_short_url(candidate, timeout=8)
         if expanded and expanded != candidate:
             return canonical_url(expanded)
         return target
+
+    def resolve_short_url(self, url: str, timeout: int = 8) -> str:
+        """通过组合根注入的适配器展开短链；失败或未装配时原样返回。"""
+        if self.url_resolver is None:
+            return url
+        try:
+            return self.url_resolver(url, timeout=timeout) or url
+        except Exception:  # noqa: BLE001 - 展开失败不阻断任务提交
+            return url
 
     def start_task(self, mode: str, url: str = "", label: str = "",
                    resume_of: Optional[int] = None) -> Dict[str, Any]:
@@ -1212,15 +1122,20 @@ class ApiApp:
     def read_log(self, name: str, tail: int = 300) -> Dict[str, Any]:
         if not self.runtime:
             return {"ok": False, "error": "内核未就绪"}
-        log_dir = Path(self.runtime.log.path).parent
+        log_dir = Path(self.runtime.log.path).parent.resolve()
         path = (log_dir / name).resolve()
-        if not _within(path, log_dir):
+        # 日志接口只读日志目录下的直接 *.log 文件：既不能穿越到兄弟目录，
+        # 也不能把目录里顺手放着的 config.db / 其他文件读成文本。
+        if (not _within(path, log_dir) or path.parent != log_dir
+                or path.suffix.lower() != ".log"):
             return {"ok": False, "error": "不允许读取该路径"}
-        if not path.exists():
+        if not path.exists() or not path.is_file():
             return {"ok": False, "error": f"日志文件不存在：{name}"}
-        text = path.read_text(encoding="utf-8", errors="replace")
-        lines = text.splitlines()
-        return {"ok": True, "name": name, "lines": lines[-tail:], "total": len(lines)}
+        try:
+            lines = _read_tail_lines(path, tail)
+        except OSError as exc:
+            return {"ok": False, "error": f"读取日志失败：{exc}"}
+        return {"ok": True, "name": name, "lines": lines, "total": len(lines)}
 
     def clear_cookies(self) -> Dict[str, Any]:
         """清空配置库里的 cookie。
@@ -1305,74 +1220,3 @@ class ApiApp:
                 "logged_in": self.db.has_login(),
                 "source": "shell" if attached else "none",
                 "health": self.health()}
-
-
-
-
-def _resolve_fast(path: Path) -> Optional[Path]:
-    """解析真实路径（跟随符号链接），尽量只做一次系统调用。
-
-    为什么不用 `Path.resolve()`：Windows 上它为了把 `\\\\?\\` 前缀还原成普通
-    路径，会对同一个文件调用**两次** `nt._getfinalpathname`（每次约 0.27ms）。
-    媒体库一页 60 行、每行都要过根目录护栏，单这一项就占掉整条请求的大头。
-    直接取一次 final path（返回 `\\\\?\\` 形式，去前缀与 resolve 结果一致），
-    拿不到（非 Windows、文件不存在、权限异常）再退回标准 resolve。
-    解析失败返回 None，调用方按越界处理。
-    """
-    if os.name == "nt":
-        try:
-            import nt
-            raw = nt._getfinalpathname(str(path))
-        except (ImportError, AttributeError, OSError, ValueError):
-            pass
-        else:
-            if raw.startswith("\\\\?\\UNC\\"):
-                raw = "\\\\" + raw[8:]
-            elif raw.startswith("\\\\?\\"):
-                raw = raw[4:]
-            return Path(raw)
-    try:
-        return Path(path).resolve()
-    except OSError:
-        return None
-
-
-@lru_cache(maxsize=256)
-def _resolved_root(text: str) -> Optional[Path]:
-    """根目录的解析结果缓存。
-
-    根目录每次请求都要用；Windows 上解析一次约 0.3~0.5ms，而媒体库一页 60 行
-    每行都要比对根 —— 不缓存的话同一批根会被反复解析上百次。根的集合只在改
-    设置/改主播目录时变化（写入侧会调 `invalidate_save_roots()` 清掉这份缓存），
-    缓存它不会让"刚改完目录"读到旧根。解析失败返回 None，调用方按越界处理。
-    """
-    return _resolve_fast(Path(text))
-
-
-def _within(path: Path, root: Path) -> bool:
-    """path 是否落在 root 之内（含 root 自身）。
-
-    必须用**路径语义**判断包含关系，字符串前缀会让 `C:\\...\\Log_evil` 通过
-    `C:\\...\\Log` 的检查——它是兄弟目录，不是子目录。三处读接口
-    （静态资源、媒体文件、日志内容）共用这一个判断，别再各写一份。
-    解析失败（权限/路径过长等）一律按越界处理。
-    """
-    resolved = _resolve_fast(Path(path))
-    base = _resolved_root(str(root))
-    return resolved is not None and base is not None and resolved.is_relative_to(base)
-
-
-def _within_any(path: Path, roots: List[Path]) -> bool:
-    """`any(_within(path, root) for root in roots)`，但待判路径只 resolve 一次。
-
-    媒体记录一页 60 行、每行都要过根目录白名单；逐个根调用 `_within` 会把同一
-    条路径反复 resolve（根越多越贵）。根走 `_resolved_root` 缓存，路径只解析一次。
-    """
-    resolved = _resolve_fast(Path(path))
-    if resolved is None:
-        return False
-    for root in roots:
-        base = _resolved_root(str(root))
-        if base is not None and resolved.is_relative_to(base):
-            return True
-    return False

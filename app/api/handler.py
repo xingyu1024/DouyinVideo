@@ -3,137 +3,40 @@
 
 from __future__ import annotations
 
-import hmac
 import json
-import re
 import threading
 import time
 import traceback
 import urllib.parse
+import uuid
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from core.naming import check_template
 from core.paths import DATA_ROOT, save_dir_error
+from core.protocol import VIEW_PAGE_PATH
+from core.storage import setting_error
 
 from app.api.app import (
-    MEDIA_TYPES,
     VIEW_PAGE_HTML,
-    VIEW_PAGE_PATH,
     ApiApp,
     _as_row,
-    _within,
-    _within_any,
-    previewable,
-    setting_error,
 )
-
-
-# 查询串里带 token 的接口只有这两个，而且是**技术上没别的办法**的那两个：
-# EventSource 与 <img>/<video> 的 src 都设不了自定义 header。其余 /api/* 一律
-# 只认 X-Auth-Token —— 查询串会进各级访问日志、也会留在浏览器历史里。
-QUERY_TOKEN_PATHS = ("/api/events", "/api/media")
-
-# 只回显环回 http 来源。打包态界面由内核自己发（同源，不需要 CORS）；开发态
-# 界面跑在 vite（http://127.0.0.1:5173，端口可由 VITE_DEV_URL 改），跨来源取
-# 接口才需要它，所以按端口放开、不按具体端口写死 —— 写死了会在换端口时把
-# 开发界面静默挡成 CORS 失败。以前无条件回 `*`，等于允许任意公网页面对本地
-# 接口发跨源请求并读到响应体（token 仍是硬门槛，但没必要再送一层便利）。
-_LOOPBACK_ORIGIN = re.compile(r"^http://(?:127\.0\.0\.1|localhost)(?::\d{1,5})?$")
-
-# 请求体上限。真实最大的一路是外壳推 cookie（/api/cookies/import），量级几十 KB；
-# 2 MB 是几十倍余量。定这个数不是为了挡大包，是为了让"Content-Length 说多少就
-# 读多少"这条到此为止 —— 那个长度是对端给的，读之前先按它分配内存，一个失手或
-# 恶意的客户端就能把内核顶爆。
-MAX_BODY_BYTES = 2 * 1024 * 1024
-
-# 一次最多取回多少行。界面自己的档位最大 100 条/页、媒体库一页 60 张，这两个上限
-# 给的是"接口允许被传多大的数"，不是"界面会取多少"：limit 会原样进 SQL 的 LIMIT，
-# 一个 8 位数就是一次全表拉取 + 全表序列化。
-MAX_ROWS = 2000
-MAX_PAGE_SIZE = 200
-
-# /api/browser/open 的落点白名单。内嵌浏览器是"登录态所在的那个 Chromium"，
-# 让它 goto 任意站点等于把这份登录态送到对方眼前（对方能种 cookie、能读跳转）。
-# 递进来的地址不只是清单行那个 homepage_url，还有浏览器停靠条的地址框（默认值
-# 是抖音主页，用户想填什么填什么），所以这道闸要按"什么都可能进来"读。判据只有
-# **协议 + 主机**两层：协议只认 http/https（file: 让登录态去读本地磁盘，
-# javascript:/data: 是现成的自造页面手法），主机限这两个域及其全部子域；路径与
-# "具体是哪一页"更管不到，主播主页、作品页、验证页只是恰好都在这两个域里。
-# 因此它也不管落地：goto 会跟着 302 与页面内的 JS 跳转走（_safe_goto 记的就是这种
-# 跳转），白名单页把自己带去站外不会复查。要收"哪一页"与"落在哪儿"得在导航之后再
-# 判一次 current_url()，改这张表解决不了。
-OPEN_URL_HOSTS = ("douyin.com", "iesdouyin.com")
-
-# 白名单里的第二档：内核自己的那张占位页。它是 http://127.0.0.1:<本端口> 上的一个
-# 固定路径，除了"验一次导航真的可用"没有别的用途 —— 离线端到端测试就靠它
-# （外网不可达时仍能验收 CDP 接管与导航），所以放行，但只放行这一个路径。
-_LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
-
-# 每条连接的 socket 超时（读与写都受它管）。默认值是 None —— 也就是永不超时，
-# 于是"连上来不发请求"可以无限占着连接和线程（Slowloris 就是这么打的），
-# SSE 那边则是"客户端不再读、内核一直往一个没人收的 socket 里写"。
-# 20 秒比界面 SSE 的心跳间隔（15 秒）长，正常连接永远不会被它掐掉。
-SOCKET_TIMEOUT = 20.0
-
-# SSE 空闲多久发一次注释行心跳。EventSource 与中间代理都可能按空闲时间掐连接，
-# 而且有了心跳才能把"客户端已经走了"写成一次可观测的失败，而不是一直挂着。
-SSE_PING_INTERVAL = 15.0
-
-
-class _BodyTooLarge(Exception):
-    """请求体超过 MAX_BODY_BYTES。由 do_POST 翻成 413，不在 _body 里直接回响应 ——
-    正文还没读，先响应会把这条连接的下一个请求读歪。
-    """
-
-    def __init__(self, length: int) -> None:
-        super().__init__(f"请求体 {length} 字节，超过 {MAX_BODY_BYTES} 上限")
-        self.length = length
-
-
-def _open_url_ok(url: str) -> bool:
-    """URL 是否可以交给内嵌浏览器导航。解析不出来一律否。"""
-    try:
-        parts = urllib.parse.urlsplit(url)
-    except ValueError:
-        return False
-    if parts.scheme.lower() not in ("http", "https"):
-        return False
-    host = (parts.hostname or "").lower().rstrip(".")
-    if not host:
-        return False
-    if any(host == domain or host.endswith("." + domain) for domain in OPEN_URL_HOSTS):
-        return True
-    if host in _LOOPBACK_HOSTS and parts.path.rstrip("/") == VIEW_PAGE_PATH:
-        return True
-    return False
-
-
-def _same_token(provided: str, expected: str) -> bool:
-    """常量时间比 token。先编码成 bytes 有两层意义：compare_digest 对 str 只
-    认 ASCII（带非 ASCII 会直接 TypeError 把请求打成 500），而 bytes 版逐字节
-    比到底、不提前返回 —— header 与查询串都是外部输入。
-    """
-    return hmac.compare_digest((provided or "").encode("utf-8"),
-                               (expected or "").encode("utf-8"))
-
-
-def _etag_matches(header: str, etag: str) -> bool:
-    """`If-None-Match` 的弱比较：认 `*`、认逗号分隔的一串、认 `W/` 前缀。
-
-    写成弱比较是因为客户端回传的正是我们发出去的那个，本来就该逐字相等；但
-    Chromium 在部分路径上会加 `W/`，逐字比就会永远不命中 —— 那等于悄悄退回
-    "每次都重传整个文件"，而这条只在真机上量得出来，单测很容易写成自证的。
-    """
-    text = (header or "").strip()
-    if not text:
-        return False
-    wanted = etag.removeprefix("W/").strip('"')
-    for item in text.split(","):
-        if item.strip().removeprefix("W/").strip('"') == wanted:
-            return True
-    return False
+from app.api.http import (
+    MAX_BODY_BYTES,
+    MAX_PAGE_SIZE,
+    MAX_ROWS,
+    QUERY_TOKEN_PATHS,
+    SSE_PING_INTERVAL,
+    SOCKET_TIMEOUT,
+    _BodyTooLarge,
+    _LOOPBACK_ORIGIN,
+    _etag_matches,
+    _open_url_ok,
+    _same_token,
+)
+from app.api.paths import MEDIA_TYPES, _within, _within_any, previewable
 
 
 class ApiHandler(BaseHTTPRequestHandler):
@@ -213,6 +116,20 @@ class ApiHandler(BaseHTTPRequestHandler):
 
     def _fail(self, message: str, status: int = 400) -> None:
         self._json({"ok": False, "error": message}, status)
+
+    def _internal_error(self, exc: Exception, path: str) -> None:
+        """对外只回请求号与通用文案；完整栈写本地日志。"""
+        request_id = uuid.uuid4().hex[:8]
+        traceback.print_exc()
+        try:
+            self.app.bus.publish(
+                "log",
+                message=f"请求处理失败 [{request_id}] {path}: {exc}",
+                level="error",
+            )
+        except Exception:  # noqa: BLE001 - 日志通道失败不盖住原始错误
+            pass
+        self._fail(f"服务内部错误（请求号 {request_id}），请查看本地日志", 500)
 
     def _content_length(self) -> int:
         """Content-Length 取非负整数；脏值按 0 处理。
@@ -424,7 +341,12 @@ class ApiHandler(BaseHTTPRequestHandler):
     # ---- 路由 ----
 
     def do_HEAD(self) -> None:  # noqa: N802
-        self._send(200, b"", "text/plain")
+        # HEAD 与 GET 共享鉴权与路由，只由 _send/_media 抑制响应体；
+        # SSE 是长连接，不能拿来回 HEAD。
+        path = urllib.parse.urlparse(self.path).path
+        if path == "/api/events":
+            return self._fail("HEAD 不支持事件流", 405)
+        return self.do_GET()
 
     def do_OPTIONS(self) -> None:  # noqa: N802
         # 预检不带 token（浏览器自己发的），所以这里只做来源判定，不校验 ——
@@ -508,13 +430,13 @@ class ApiHandler(BaseHTTPRequestHandler):
 
             if path.startswith("/api/logs/"):
                 name = urllib.parse.unquote(path[len("/api/logs/"):])
-                return self._json(self.app.read_log(name))
+                tail = self._query_int("tail", 300, minimum=1, maximum=MAX_ROWS)
+                return self._json(self.app.read_log(name, tail=tail))
             if path.startswith("/api/authors/"):
                 return self._json(self._author_detail(path.rsplit("/", 1)[-1]))
             return self._fail(f"未知接口：{path}", 404)
         except Exception as exc:  # noqa: BLE001
-            traceback.print_exc()
-            self._fail(str(exc), 500)
+            self._internal_error(exc, path)
 
     def do_POST(self) -> None:  # noqa: N802
         path = urllib.parse.urlparse(self.path).path
@@ -538,8 +460,7 @@ class ApiHandler(BaseHTTPRequestHandler):
             result = self._dispatch_post(path, payload)
             self._json(result if result is not None else {"ok": True})
         except Exception as exc:  # noqa: BLE001
-            traceback.print_exc()
-            self._fail(str(exc), 500)
+            self._internal_error(exc, path)
 
     def do_DELETE(self) -> None:  # noqa: N802
         path = urllib.parse.urlparse(self.path).path
@@ -547,10 +468,16 @@ class ApiHandler(BaseHTTPRequestHandler):
             return self._fail("token 无效", 401)
         try:
             if path.startswith("/api/list/"):
-                self.app.db.remove_download_item(int(path.rsplit("/", 1)[-1]))
+                item_id = self._tail_int(path)
+                if not item_id:
+                    return self._fail("清单 id 不合法", 400)
+                self.app.db.remove_download_item(item_id)
                 return self._json(self.app.list_payload())
             if path.startswith("/api/authors/"):
-                self.app.db.remove_author(int(path.rsplit("/", 1)[-1]))
+                author_id = self._tail_int(path)
+                if not author_id:
+                    return self._fail("作者 id 不合法", 400)
+                self.app.db.remove_author(author_id)
                 return self._json(self.app.authors_payload())
 
             # 下载记录：只删记录，磁盘文件不动 —— 这是既定约定，接口层不提供删文件
@@ -577,7 +504,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                 return self._json(self.app.clear_cookies())
             return self._fail(f"未知接口：{path}", 404)
         except Exception as exc:  # noqa: BLE001
-            self._fail(str(exc), 500)
+            self._internal_error(exc, path)
 
     def _dispatch_post(self, path: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         app, db = self.app, self.app.db
@@ -598,8 +525,8 @@ class ApiHandler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 return {"ok": False, "error": str(exc)}
             app.invalidate_save_roots()
-            app.service.apply_settings()
-            return {"ok": True, "saved": len(items),
+            applies_next = app.apply_settings_after_change()
+            return {"ok": True, "saved": len(items), "applies_next": applies_next,
                     "settings": app.settings_payload()}
 
         if path == "/api/settings":
@@ -609,8 +536,9 @@ class ApiHandler(BaseHTTPRequestHandler):
                 return {"ok": False, "error": problem}
             saved = db.set_setting(key, value)
             app.invalidate_save_roots()
-            app.service.apply_settings()
+            applies_next = app.apply_settings_after_change()
             return {"ok": True, "key": key, "value": saved,
+                    "applies_next": applies_next,
                     "settings": app.settings_payload()}
 
         if path == "/api/name-rule/batch":
@@ -637,8 +565,9 @@ class ApiHandler(BaseHTTPRequestHandler):
                 )
             except ValueError as exc:
                 return {"ok": False, "error": str(exc)}
-            app.service.apply_settings()
+            applies_next = app.apply_settings_after_change()
             return {"ok": True, "saved": len(items),
+                    "applies_next": applies_next,
                     "warning": "；".join(warnings),
                     "name_rule": app.name_rule_payload()}
 
@@ -651,8 +580,9 @@ class ApiHandler(BaseHTTPRequestHandler):
                 saved = db.save_name_rule(**{key: value})
             except ValueError as exc:
                 return {"ok": False, "error": str(exc)}
-            app.service.apply_settings()
+            applies_next = app.apply_settings_after_change()
             return {"ok": True, "key": key, "value": saved.get(key),
+                    "applies_next": applies_next,
                     "warning": warning, "name_rule": app.name_rule_payload()}
 
         if path == "/api/list":
@@ -884,7 +814,6 @@ class ApiHandler(BaseHTTPRequestHandler):
             classify_url,
             clean_url,
             parse_share_text,
-            resolve_short,
         )
 
         text = (raw or "").strip()
@@ -895,7 +824,7 @@ class ApiHandler(BaseHTTPRequestHandler):
         kind = classify_url(url)
         resolved = url
         if kind == LinkKind.SHORT:
-            expanded = resolve_short(url, timeout=8)
+            expanded = self.app.resolve_short_url(url, timeout=8)
             if expanded and expanded != url:
                 # 展开结果多半是 iesdouyin.com 的老分享形式，换成标准域名再判类型
                 resolved = canonical_url(expanded)

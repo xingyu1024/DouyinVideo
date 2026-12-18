@@ -5,8 +5,23 @@ from __future__ import annotations
 
 import json
 from typing import Any, Dict, Iterable, List
+from urllib.parse import urlparse
 
 from .constants import LOGIN_COOKIE_NAMES, _now, _to_int
+from .secrets import protect_secret, unprotect_secret
+
+_ALLOWED_COOKIE_DOMAINS = ("douyin.com", "iesdouyin.com")
+
+
+def _host_matches(host: str, domain: str) -> bool:
+    host = (host or "").lower().rstrip(".")
+    domain = (domain or "").lower().strip().rstrip(".").lstrip(".")
+    return bool(host and domain) and (host == domain or host.endswith("." + domain))
+
+
+def _is_allowed_cookie_domain(domain: str) -> bool:
+    host = (domain or "").lower().strip().rstrip(".").lstrip(".")
+    return any(host == d or host.endswith("." + d) for d in _ALLOWED_COOKIE_DOMAINS)
 
 
 class CookiesMixin:
@@ -38,7 +53,7 @@ class CookiesMixin:
         for r in rows:
             item = {
                 "name": r["name"],
-                "value": r["value"],
+                "value": unprotect_secret(r["value"]),
                 "domain": r["domain"] or ".douyin.com",
                 "path": r["path"] or "/",
             }
@@ -55,13 +70,43 @@ class CookiesMixin:
         """供 ini.header['cookie'] 使用，保持 InitBrowser 的 json.loads 行为不变。"""
         return json.dumps(self.get_cookies(), ensure_ascii=False)
 
-    def get_cookie_header(self) -> str:
-        """供 requests 使用的 name=value; 形式。"""
-        return "".join(f"{c['name']}={c['value']};" for c in self.get_cookies())
+    def get_cookies_for_shell(self) -> List[Dict[str, Any]]:
+        """导出给外壳注入的最小 cookie 集合：只保留抖音域与必要字段。"""
+        result = []
+        for item in self.get_cookies():
+            if not _is_allowed_cookie_domain(item.get("domain", "")):
+                continue
+            result.append({
+                "name": item["name"],
+                "value": item["value"],
+                "domain": item["domain"],
+                "path": item["path"],
+                "httpOnly": bool(item.get("httpOnly")),
+                "secure": bool(item.get("secure")),
+                **({"expires": item["expires"]} if "expires" in item else {}),
+                **({"sameSite": item["sameSite"]} if item.get("sameSite") else {}),
+            })
+        return result
+
+    def get_cookie_header(self, url: str = "") -> str:
+        """按目标 URL host 选择 cookie，拼成 requests 使用的 name=value; 形式。"""
+        target = url or "https://www.douyin.com/"
+        try:
+            host = (urlparse(target).hostname or "").lower().rstrip(".")
+        except ValueError:
+            return ""
+        if not host:
+            return ""
+        parts = [
+            f"{c['name']}={c['value']};"
+            for c in self.get_cookies()
+            if _host_matches(host, c.get("domain", ""))
+        ]
+        return "".join(parts)
 
     def save_cookies(self, cookies: Iterable[Dict[str, Any]]) -> int:
-        """全量替换 cookie 表，返回写入条数。"""
-        rows = []
+        """全量替换 cookie 表，返回写入条数；按 (name,domain,path) 去重保留最后值。"""
+        deduped: Dict[tuple, tuple] = {}
         for c in cookies:
             if not c.get("name"):
                 continue
@@ -73,19 +118,22 @@ class CookiesMixin:
                 expires = float(expires) if expires is not None else None
             except (TypeError, ValueError):
                 expires = None
-            rows.append(
-                (
-                    c["name"],
-                    c.get("value", ""),
-                    c.get("domain"),
-                    c.get("path") or "/",
-                    expires,
-                    _to_int(c.get("httpOnly", c.get("http_only", 0))),
-                    _to_int(c.get("secure", 0)),
-                    c.get("sameSite") or c.get("same_site"),
-                    _now(),
-                )
+            name = str(c["name"])
+            domain = c.get("domain")
+            path = c.get("path") or "/"
+            key = (name, str(domain or "").lower(), str(path))
+            deduped[key] = (
+                name,
+                protect_secret(str(c.get("value", ""))),
+                domain,
+                path,
+                expires,
+                _to_int(c.get("httpOnly", c.get("http_only", 0))),
+                _to_int(c.get("secure", 0)),
+                c.get("sameSite") or c.get("same_site"),
+                _now(),
             )
+        rows = list(deduped.values())
         with self.tx() as conn:
             conn.execute("DELETE FROM cookies")
             conn.executemany(

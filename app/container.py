@@ -15,13 +15,15 @@ from typing import Any, Dict, Optional, Sequence
 from adapters.browser import PlaywrightBrowser
 from adapters.fetcher import DEFAULT_HEADERS, RequestsFetcher
 from adapters.file_log import FileContext, FileLog, FileObserver, clean_logs
+from adapters.self_profile import fetch_self_profile
 from adapters.terminal_context import TerminalUI
+from adapters.url_resolver import resolve_short
 from core.build_info import describe as describe_build
 from core.cancel import CancellationToken
 from core.errors import format_error_report
 from core.ports import DownloadObserver, MulticastContext, MulticastObserver, TaskContext
 from core.services import DownloadService
-from core.storage import ConfigDB, get_db
+from core.storage import ConfigDB, close_db, get_db
 
 
 @dataclass
@@ -38,6 +40,8 @@ class Runtime:
     log: FileLog
     workers: int = 4
     ui_started: bool = True
+    profile_fetcher: Any = None
+    url_resolver: Any = None
     extra: Dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -69,6 +73,12 @@ class Runtime:
             pass
         try:
             self.log.close()
+        except Exception:
+            pass
+        try:
+            # 显式收尾：WAL checkpoint + 关闭连接，并清理 get_db() 单例。
+            self.db.close()
+            close_db()
         except Exception:
             pass
 
@@ -139,7 +149,6 @@ def build_runtime(
     observer = MulticastObserver(*observer_parts)
 
     headers = dict(DEFAULT_HEADERS)
-    headers["cookie"] = db.get_cookie_header()
 
     fetcher = RequestsFetcher(
         headers=headers,
@@ -214,4 +223,6 @@ def build_runtime(
         log=log,
         workers=workers,
         ui_started=with_ui,
+        profile_fetcher=fetch_self_profile,
+        url_resolver=resolve_short,
     )

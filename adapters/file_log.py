@@ -30,8 +30,9 @@ from typing import Any, Dict, List, Optional
 from core.domain import DownloadJob, DownloadResult
 from core.paths import APP_ROOT, DATA_ROOT, IS_FROZEN
 from core.ports import PROGRESS_FLUSH_SECONDS, DownloadObserver, TaskContext
+from core.storage.constants import LOG_LEVELS
 
-LEVELS = {"DEBUG": 10, "INFO": 20, "WARN": 30, "ERROR": 40}
+LEVELS = {name: (index + 1) * 10 for index, name in enumerate(LOG_LEVELS)}
 _LEVEL_NAME = {10: "DEBUG", 20: "INFO", 30: "WARN", 40: "ERROR", 50: "ERROR"}
 
 # 服务层用的 level 与文件 level 的映射

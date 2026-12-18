@@ -515,8 +515,6 @@ def scenario_records_runs(client: Client, app: ApiApp) -> None:
     # 这里不碰真网络：把适配器整个换掉，钉的是"什么时候调、拿到之后写哪儿"。
     from types import SimpleNamespace  # noqa: PLC0415
 
-    from app.api import app as api_app_module  # noqa: PLC0415
-
     class _FakeDb:
         #: health() 会把它拼进读数，这里只要有个值就行
         db_path = "fake.db"
@@ -528,7 +526,7 @@ def scenario_records_runs(client: Client, app: ApiApp) -> None:
         def has_login(self):
             return self.logged_in
 
-        def get_cookie_header(self):
+        def get_cookie_header(self, url=""):
             return "sessionid=fake" if self.logged_in else ""
 
         def get_meta(self, key):
@@ -540,10 +538,9 @@ def scenario_records_runs(client: Client, app: ApiApp) -> None:
         def cookie_count(self):
             return 1 if self.logged_in else 0
 
-    original_fetch = api_app_module.fetch_self_profile
     probe = ApiApp()
     try:
-        api_app_module.fetch_self_profile = lambda *a, **kw: (_ for _ in ()).throw(
+        probe.profile_fetcher = lambda *a, **kw: (_ for _ in ()).throw(
             AssertionError("未登录时不该发外网请求"))
         probe.runtime = SimpleNamespace(db=_FakeDb(logged_in=False), browser=None)
         offline = probe.refresh_account_profile()
@@ -551,7 +548,7 @@ def scenario_records_runs(client: Client, app: ApiApp) -> None:
               offline.get("ok") is False and offline.get("reason") == "未登录",
               str(offline)[:160])
 
-        api_app_module.fetch_self_profile = lambda *a, **kw: {
+        probe.profile_fetcher = lambda *a, **kw: {
             "nickname": "新昵称", "avatar_url": "https://p3.douyinpic.com/b.jpeg",
             "sec_uid": "sec-9"}
         probe.runtime = SimpleNamespace(db=_FakeDb(logged_in=True), browser=None)
@@ -569,7 +566,7 @@ def scenario_records_runs(client: Client, app: ApiApp) -> None:
         # 头像直链是**签名地址**（实测约 47 小时后失效）。图挂了的时候界面会带 force
         # 再来要一次 —— 那道"读到即止"的闸门得让路，但退避与"同时只跑一个"照旧管着。
         calls = []
-        api_app_module.fetch_self_profile = lambda *a, **kw: (
+        probe.profile_fetcher = lambda *a, **kw: (
             calls.append(1),
             {"nickname": "新昵称", "avatar_url": "https://p3.douyinpic.com/c.jpeg",
              "sec_uid": "sec-9"})[1]
@@ -599,7 +596,7 @@ def scenario_records_runs(client: Client, app: ApiApp) -> None:
         probe._profile_at = 0.0
         probe._account_known = False
 
-        api_app_module.fetch_self_profile = lambda *a, **kw: None
+        probe.profile_fetcher = lambda *a, **kw: None
         probe._account_known = False
         probe._profile_at = 0.0
         probe.runtime = SimpleNamespace(db=_FakeDb(logged_in=True), browser=None)
@@ -619,4 +616,4 @@ def scenario_records_runs(client: Client, app: ApiApp) -> None:
               refreshed.get("ok") is True and isinstance(refreshed.get("account"), dict),
               str(refreshed)[:160])
     finally:
-        api_app_module.fetch_self_profile = original_fetch
+        probe.profile_fetcher = None
