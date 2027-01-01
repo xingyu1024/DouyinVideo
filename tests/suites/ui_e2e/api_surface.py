@@ -36,8 +36,9 @@ def check_api_surface(desktop: Desktop) -> None:
 
     status, failed = desktop.call("GET", "/api/authors?status=failed&page_size=50")
     rows = failed.get("rows", [])
-    check("失败档位只返回有 last_error 的行",
-          all(row.get("last_error") for row in rows), f"{len(rows)} 行")
+    check("失败档位只返回启用且有 last_error 的行",
+          all(row.get("last_error") and int(row.get("enabled", 1)) == 1 for row in rows),
+          f"{len(rows)} 行")
 
     # 搜索：拿真实昵称反查，比只测"搜不到"有信息量（也顺带覆盖中文查询串的编码）
     sample = (authors.get("rows") or [None])[0]

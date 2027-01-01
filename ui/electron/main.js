@@ -37,7 +37,7 @@ if (!electron || typeof electron !== "object" || !electron.app) {
   process.exit(1);
 }
 
-const { app, BrowserWindow, WebContentsView, ipcMain, dialog, shell } = electron;
+const { app, BrowserWindow, WebContentsView, Menu, ipcMain, dialog, shell } = electron;
 const { spawn } = require("node:child_process");
 const crypto = require("node:crypto");
 const net = require("node:net");
@@ -114,6 +114,9 @@ let kernel = null;          // 子进程句柄
 let browserView = null;     // 内嵌浏览器视图
 let apiBase = "";
 let viewVisible = true;
+// 视图现在是否真的展开给用户看（停靠面板打开、有真实矩形）。折叠态只是 1×1
+// 留在窗口里保活，导航时不能让它把主窗口的键盘焦点抢走（见 createBrowserView）。
+let browserViewShown = false;
 let dataRootInfo = null;    // 数据根判定结果（bootstrap 里算一次，之后不再变）
 
 function log(...args) {
@@ -372,6 +375,39 @@ function kernelNote(message, level = "info") {
  */
 let mainWindow = null;
 
+/**
+ * 给 webContents 挂一份输入框右键菜单。
+ *
+ * Electron 不像浏览器那样自带剪切/复制/粘贴菜单：不接这个事件，输入框里
+ * 右键什么都不弹，也没法用鼠标选「粘贴」。可编辑处给撤销/剪切/复制/粘贴/全选，
+ * 只是选了字就给「复制」。动作直接打到触发菜单的 contents 上，不用 role，
+ * 避免菜单弹出后焦点变化导致操作落到别处。
+ */
+function installEditContextMenu(contents, getWindow) {
+  contents.on("context-menu", (_event, params) => {
+    const flags = params.editFlags || {};
+    const items = [];
+    if (params.isEditable) {
+      items.push(
+        { label: "撤销", enabled: Boolean(flags.canUndo), click: () => contents.undo() },
+        { type: "separator" },
+        { label: "剪切", enabled: Boolean(flags.canCut), click: () => contents.cut() },
+        { label: "复制", enabled: Boolean(flags.canCopy), click: () => contents.copy() },
+        { label: "粘贴", enabled: Boolean(flags.canPaste), click: () => contents.paste() },
+        { type: "separator" },
+        { label: "全选", enabled: Boolean(flags.canSelectAll), click: () => contents.selectAll() },
+      );
+    } else if (String(params.selectionText || "").trim()) {
+      items.push(
+        { label: "复制", enabled: flags.canCopy !== false, click: () => contents.copy() },
+      );
+    }
+    if (!items.length) return;
+    const win = typeof getWindow === "function" ? getWindow() : null;
+    Menu.buildFromTemplate(items).popup({ window: win || undefined });
+  });
+}
+
 function createMainWindow() {
   // DY_WIN=WxH：测试探针用——不改代码就能起一个指定尺寸的窗口
   const m = /^(\d+)x(\d+)$/.exec(process.env.DY_WIN || "");
@@ -401,6 +437,8 @@ function createMainWindow() {
       spellcheck: false,
     },
   });
+
+  installEditContextMenu(win.webContents, () => win);
 
   const url = DEV_MODE ? DEV_URL : `${apiBase}/`;
   log("加载界面：", url);
@@ -472,18 +510,41 @@ function createBrowserView(win, cdpPort) {
   });
   view.setBackgroundColor(WINDOW_BG);
   win.contentView.addChildView(view);
+  installEditContextMenu(view.webContents, () => win);
+  // 原生视图一导航就会向窗口要键盘焦点，哪怕它此刻只是 1×1 停在角落。
+  // 「检测更新」要逐位主播 goto 主页，用户正在搜索框打字时每开一页焦点就被
+  // 抢走一次，表现为"检测更新时搜索框无法输入"。停靠面板没展开时把焦点还给
+  // 主窗口：原生 focus 事件先于导航落定焦点，同步 focus() 会被覆盖，所以延到
+  // 下一轮事件循环再还；导航开始/加载完成各补一次兜底（一次导航可能连发两次 focus）。
+  let pendingFocusRestore = null;
+  const restoreMainFocus = () => {
+    pendingFocusRestore = null;
+    if (browserViewShown) return;
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (!mainWindow.isFocused()) return;
+    if (!mainWindow.webContents.isDestroyed()) mainWindow.webContents.focus();
+  };
+  const scheduleFocusRestore = () => {
+    if (browserViewShown || pendingFocusRestore) return;
+    pendingFocusRestore = setImmediate(restoreMainFocus);
+  };
+  view.webContents.on("focus", scheduleFocusRestore);
+  view.webContents.on("did-start-navigation", scheduleFocusRestore);
+  view.webContents.on("did-finish-load", scheduleFocusRestore);
   view.webContents.loadURL(`${apiBase}/__browser_view`);
 
   view.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   // 视图崩了同样要自己站起来：内核那侧 Playwright 接的是这个页面，它死了驱动
-  // 就断（`Connection closed while reading from the driver` 的真身）。重载之后
-  // 标记页会在几秒内回到 target 列表，正好落进内核重连接（reconnect）的等待窗口。
+  // 就断（`Connection closed while reading from the driver` 的真身）。这里不能
+  // reload()：视图平时停在抖音页，reload 回来还是抖音页，内核 reconnect 按
+  // `/__browser_view` 找不回目标（2027-01-01 检测更新卡死复盘）。直接重载标记页，
+  // 让内核在等待窗口里重新接管。
   view.webContents.on("render-process-gone", (_event, details) => {
     const reason = (details && details.reason) || "unknown";
     log("浏览器视图渲染进程消失：", reason);
-    kernelNote(`浏览器视图渲染进程消失（${reason}），已自动重载`, "warn");
+    kernelNote(`浏览器视图渲染进程消失（${reason}），已重新加载标记页`, "warn");
     if (reason !== "clean-exit" && !view.webContents.isDestroyed()) {
-      view.webContents.reload();
+      view.webContents.loadURL(`${apiBase}/__browser_view`);
     }
   });
   // 视图加载失败（多半是内核还没起来就被拉起重载）：隔两秒再试一次，
@@ -531,8 +592,12 @@ const cookieBridge = createCookieBridge({
 });
 
 function placeBrowserView(bounds) {
-  if (!browserView) return;
+  if (!browserView) {
+    browserViewShown = false;
+    return;
+  }
   if (!bounds || bounds.width < 8 || bounds.height < 8 || !viewVisible) {
+    browserViewShown = false;
     // 收成 1×1 摆在窗口左上角，而不是 hide / 挪到窗口外。
     // 原因：被判定为"不可见"的页面，Chromium 会节流它的定时器、甚至不再派发
     // 交叉观察器回调，抖音的滚动懒加载就会卡在第一批数据上（表现为"采集不动了"）。
@@ -540,6 +605,7 @@ function placeBrowserView(bounds) {
     browserView.setBounds({ x: 0, y: 0, width: 1, height: 1 });
     return;
   }
+  browserViewShown = true;
   browserView.setBounds({
     x: Math.round(bounds.x),
     y: Math.round(bounds.y),

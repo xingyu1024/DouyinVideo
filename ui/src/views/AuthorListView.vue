@@ -8,8 +8,8 @@
  * 三处刻意的取舍：
  *  - **链接列窄、操作列宽**：链接靠 tooltip 补全，操作要放六个按钮；
  *  - **不放次级信息**：行高统一，作品数、采集数、已下载数各自一列，不再拆小字；
- *  - **状态不占列**：每行左侧一道 2px 状态脊（红=上次采集报错、灰=已停用、
- *    绿=已下满），失败原因仍挂在编号前那颗小红点上，悬停看全文。
+ *  - **状态不占列**：每行左侧一道 2px 状态脊（停用优先：灰=已停用，
+ *    其余红=上次采集报错、绿=已下满），失败原因仍挂在编号前那颗小红点上，悬停看全文。
  *
  * 两个"脊"各管一件事，别混：左侧那道表**这一位现在怎么样**（异常/停用/完成），
  * 已下载那一格右侧那道横向进度条表**还差多少**（未满青色、满格绿色；一格没下
@@ -115,9 +115,14 @@ function onSort(value) {
    问的都是"清单"，所以统一走这里。 */
 const listSize = computed(() => data.authors.counts.all ?? data.authors.total);
 
-/* 「采集全部」看的是整张清单，所以用未筛选的 counts.all，不是当前页的 total。
-   整批任务不参与排队，任务运行中就禁用，避免点了被内核拒绝只剩一条通知。 */
-const collectAllDisabled = computed(() => task.running || !listSize.value);
+/* 已停用的档案以后不进「检测更新 / 采集全部」：按钮与确认框只按启用数算，
+   停用行仍留在清单里可查看、可修改或重新启用。 */
+const disabledSize = computed(() => Number(data.authors.counts.disabled || 0));
+const enabledSize = computed(() => Math.max(0, Number(listSize.value || 0) - disabledSize.value));
+
+/* 「采集全部」看的是整张清单里的启用主播，所以用 counts.all 减 counts.disabled，
+   不是当前页的 total。整批任务不参与排队，运行中或没有启用主播时禁用。 */
+const collectAllDisabled = computed(() => task.running || !enabledSize.value);
 
 /* 空态分三种，之前只有一句「还没有主页档案」：在「失败 0」那一档看到它，等于
    告诉用户清单是空的，而清单里有 30 位。所以先问清单本身空不空，再问是不是
@@ -201,11 +206,13 @@ async function collect(row) {
  * 已下完的作品会靠跳过已存在自动变成增量刷新。
  */
 async function collectAll() {
-  const total = data.authors.counts.all ?? 0;
+  const total = enabledSize.value;
   if (!total || task.running) return;
+  const skipped = disabledSize.value
+    ? `已停用的 ${disabledSize.value} 位会直接跳过；` : "";
   const ok = await confirmAction(
-    `采集清单里全部 ${total} 位主播的主页作品？`,
-    "按顺序一位一位来，中途可以随时停止。已经下过的作品会自动跳过。",
+    `采集清单里启用的 ${total} 位主播的主页作品？`,
+    skipped + "按顺序一位一位来，中途可以随时停止。已经下过的作品会自动跳过。",
     "开始采集",
     false
   );
@@ -224,6 +231,10 @@ async function collectAll() {
 async function checkUpdates() {
   if (!listSize.value) {
     notify(false, "清单是空的", "先加入一位主播再来检查");
+    return;
+  }
+  if (!enabledSize.value) {
+    notify(false, "没有启用的主播", `已停用的 ${disabledSize.value} 位会直接跳过，先启用至少一位再检测`);
     return;
   }
   await startTask("refresh");
@@ -245,10 +256,10 @@ async function checkOne(row) {
   await startTask("refresh", url, `检查 ${row.nickname || `#${row.id}`} 的更新`);
 }
 
-/** 行左侧的状态脊。优先级：报错 > 停用 > 下满 > 无事（透明）。 */
+/** 行左侧的状态脊。优先级：停用 > 报错 > 下满 > 无事（透明）。 */
 function rowSpine(row) {
-  if (row.last_error) return "var(--err)";
   if (!Number(row.enabled ?? 1)) return "var(--line-strong)";
+  if (row.last_error) return "var(--err)";
   const done = Number(row.downloaded_count || 0);
   const total = Number(row.total_works || 0);
   if (total > 0 && done >= total) return "var(--ok)";

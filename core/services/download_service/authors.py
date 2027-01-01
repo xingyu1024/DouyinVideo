@@ -48,9 +48,13 @@ class AuthorTasksMixin:
         队列，既没有整批进度，也难以一次停止后统一统计。
         """
         self.apply_settings()
-        rows = self.db.get_authors()
+        # 只采启用的档案：停用（用户不存在/手动停用）以后不再进整批任务。
+        rows = self.db.get_authors(only_enabled=True)
         if not rows:
-            self.ctx.log("主页清单为空，先去主页采集一个主播", "warn")
+            if self.db.get_authors(only_enabled=False):
+                self.ctx.log("主页清单里的主播都已停用，采集全部直接跳过", "warn")
+            else:
+                self.ctx.log("主页清单为空，先去主页采集一个主播", "warn")
             return self.stats
 
         # 档案里没有地址的行直接跳过：采集主页必须靠地址重新打开页面，
@@ -172,15 +176,26 @@ class AuthorTasksMixin:
                 self.ctx.log(f"清单里没找到这位主播：{url}", "warn")
                 self.ctx.notice("检测更新", "清单里没找到这位主播，先确认他还在清单里")
                 return self.stats
+            if not int(only.get("enabled", 1)):
+                name = only.get("nickname") or only.get("sec_uid") or "这位主播"
+                self.ctx.log(f"「{name}」已停用，检测更新直接跳过", "warn")
+                self.ctx.notice("检测更新", f"「{name}」已停用，检测更新跳过；需要检查请先启用")
+                return self.stats
             rows = [only]
         else:
-            rows = self.db.get_authors()
+            # 整批检测只查启用档案：已停用的主播（例如上次判了用户不存在）
+            # 直接跳过，不再每次检测都去开一个已知不存在的主页。
+            rows = self.db.get_authors(only_enabled=True)
         one = ""
         if only:
             one = only["nickname"] or only["canonical_url"] or only["homepage_url"] or "这位主播"
         if not rows:
-            self.ctx.log("主页清单为空，先去主页采集一个主播", "warn")
-            self.ctx.notice("检测更新", "主页清单是空的，先加一位主播再来检查")
+            if not only and self.db.get_authors(only_enabled=False):
+                self.ctx.log("主页清单里的主播都已停用，检测更新直接跳过", "warn")
+                self.ctx.notice("检测更新", "清单里没有启用的主播，检测更新跳过")
+            else:
+                self.ctx.log("主页清单为空，先去主页采集一个主播", "warn")
+                self.ctx.notice("检测更新", "主页清单是空的，先加一位主播再来检查")
             return self.stats
 
         targets = []
@@ -564,8 +579,16 @@ class AuthorTasksMixin:
         except Exception as exc:  # noqa: BLE001
             self.ctx.log(f"关联清单与作者失败：{exc}", "warn")
 
+    # 错误页明确说人没了：这类失败是确定性结论，检测更新/采集撞上后把档案停用，
+    # 否则「采集全部 / 检测更新」会每次都去开一个已经不存在的主页。
+    _AUTHOR_MISSING_HINTS = ("用户不存在",)
+
     def _mark_author_error(self, url: str, message: str) -> None:
-        """失败时给已建档的作者打标记（没建过档就跳过，不做补录）。"""
+        """失败时给已建档的作者打标记（没建过档就跳过，不做补录）。
+
+        页面明确提示「用户不存在」时顺手把档案设为停用（保留 last_error 说明原因）。
+        普通解析失败、断连等不确定错误不碰 enabled，避免一次风控把整张清单停掉。
+        """
         if self.author_registry is None:
             return
         try:
@@ -576,5 +599,13 @@ class AuthorTasksMixin:
             record = find_record_by_url(self.db, url) or \
                 find_record_by_url(self.db, self.browser.current_url() or "")
             self.author_registry.mark_error(record, message)
+            if record and any(hint in (message or "")
+                              for hint in self._AUTHOR_MISSING_HINTS):
+                if int(record.get("enabled", 1)):
+                    self.author_registry.set_enabled(record, False)
+                    self.ctx.log(
+                        f"「{record.get('nickname') or url}」{message}，已标记为停用",
+                        "warn",
+                    )
         except Exception as exc:  # noqa: BLE001
             self.ctx.log(f"记录作者错误失败：{exc}", "warn")

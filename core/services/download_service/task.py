@@ -126,9 +126,12 @@ class TaskHistoryMixin:
         而 `update_stats` 是覆盖语义 —— 回填只会把主页清单里已经采到的数字
         抹成 0。也不把这一段并进 `_task_summary`：它不是一次完整任务，不该
         混进后续（批量任务的）汇总。
+        但已经成功落盘并写进 `download_record` 的作品仍只补记 `downloaded_count`，
+        否则一次中途异常会把这一趟下载全漏掉，累计数永远偏低（_commit_downloaded_only）。
 
         调用方随后应原样把异常抛出去，让 TaskRunner 也把 ok=false 发到界面。
         """
+        self._commit_downloaded_only()
         self.last_error = self.last_error or message
         self.last_author_record = None
         self._end_task_run(accumulate=False, status="failed")

@@ -75,14 +75,14 @@ CI 里除 `--skip-electron` 全量回归外，还跑一条纯 Node/源码层的 
 会让几项"数据不在场就跳过"变成实跑，数就对不上，别拿旧目录量）。
 
 ```bash
-.venv/Scripts/python.exe tests/test_storage.py         # 103   配置库（干净检出上空库那节计入跳过）+ 非法类型当场拒、拒绝后原值不被污染 + 设置校验下沉 + 流式导出
+.venv/Scripts/python.exe tests/test_storage.py         # 105   配置库（干净检出上空库那节计入跳过）+ 非法类型当场拒、拒绝后原值不被污染 + 设置校验下沉 + 流式导出
 .venv/Scripts/python.exe tests/test_url_parser.py      #  47   链接识别（含 Markdown 链接目标 + 严格域名匹配 + 前后端识别一致性）
 .venv/Scripts/python.exe tests/test_naming.py          #  52   文件名模板（非法模板要抛错，且拒了就不能把坏值写进去）
 .venv/Scripts/python.exe tests/test_downloader.py      #  86   多线程下载（起本地 HTTP 服务；含在途 stats 推本次差值、传输截断判失败 + 重试/退避/429/续跑 + 全层架构边界）
-.venv/Scripts/python.exe tests/test_service.py         # 204   采集模式编排（假浏览器，含主页批量 / 只加入清单 / 短链入口 / 单条走详情接口 / 断连自救 / 阈值 0 / 合集翻页推进 / 只读 SSR 那两条路的订阅开关范围 + 断点续传：停止落库 / 续跑去重与重试 / quick 早停抑制 / last_run 生命周期 + 收尾标题与界面词表同源 + 地址与页面不是同一人时不建档）
+.venv/Scripts/python.exe tests/test_service.py         # 220   采集模式编排（假浏览器，含主页批量 / 只加入清单 / 短链入口 / 单条走详情接口 / 断连自救 / 阈值 0 / 合集翻页推进 / 只读 SSR 那两条路的订阅开关范围 + 断点续传：停止落库 / 续跑去重与重试 / quick 早停抑制 / last_run 生命周期 + 收尾标题与界面词表同源 + 地址与页面不是同一人时不建档）
 .venv/Scripts/python.exe tests/test_record.py          # 126   数据层去重（含只认主媒体）、任务历史与发布时间、类型白名单单源、排序四档与按主播筛选 + resumed_from 读写 / 孤儿结算幂等 / 删父置空 / 老库剥列补回
-.venv/Scripts/python.exe tests/test_author.py          # 107   主页档案与改名（含主页身份闸：地址里的 sec_uid 压过页面其它用户节点）
-.venv/Scripts/python.exe tests/test_server.py          # 441   内核 REST 接口（含静态/媒体/日志/打开目录的路径护栏 + 鉴权与跨源：空 token 拒、常量时间比、?token= 只两条、CORS 只回环回、令牌从 stdin 读的那四条读法 + 边界与资源上限：请求体 413、条数上界、socket 超时、64 个在途名额、拒答那记 503 每次都真送到（不被 RST 吞掉）、放行名单缓存、事件流断开分类、接管端口与导航白名单、对端中途走了只记一句 + 进度节流 + 记录筛选排序 + 收尾排空窗口 + 事件流首条真是历史补发、id 只增 + 断点续传：resume 路由四道校验 / end 事件 status 与 resume 增量字段 / state=stopped / /api/runs 回显 resumable + 续跑在日志里留一句 + bootstrap 的 modes 与 core 词表逐字一致）
+.venv/Scripts/python.exe tests/test_author.py          # 108   主页档案与改名（含主页身份闸：地址里的 sec_uid 压过页面其它用户节点）
+.venv/Scripts/python.exe tests/test_server.py          # 443   内核 REST 接口（含静态/媒体/日志/打开目录的路径护栏 + 鉴权与跨源：空 token 拒、常量时间比、?token= 只两条、CORS 只回环回、令牌从 stdin 读的那四条读法 + 边界与资源上限：请求体 413、条数上界、socket 超时、64 个在途名额、拒答那记 503 每次都真送到（不被 RST 吞掉）、放行名单缓存、事件流断开分类、接管端口与导航白名单、对端中途走了只记一句 + 进度节流 + 记录筛选排序 + 收尾排空窗口 + 事件流首条真是历史补发、id 只增 + 断点续传：resume 路由四道校验 / end 事件 status 与 resume 增量字段 / state=stopped / /api/runs 回显 resumable + 续跑在日志里留一句 + bootstrap 的 modes 与 core 词表逐字一致）
 .venv/Scripts/python.exe tests/test_cli.py             #  11   命令行参数拼装
 .venv/Scripts/python.exe tests/test_logging.py         #  37   日志系统与日志清理（含命令行里的 token 打码、卸载之后再写一次看落没落盘）
 .venv/Scripts/python.exe tests/test_paths.py           #  15   路径锚点：APP_ROOT / DATA_ROOT 各形态
@@ -90,8 +90,8 @@ CI 里除 `--skip-electron` 全量回归外，还跑一条纯 Node/源码层的 
 .venv/Scripts/python.exe tests/test_fix_author_217.py  #  27   一次性订正脚本：只换目录段不动文件名 / 演练不写不搬 / 执行后记录·文件·统计·错误档案归位 / 同名不覆盖 / 幂等（2026-11-22 新增）
 .venv/Scripts/python.exe tests/test_record_paths.py    #  45   改名后读取侧路径回退解析 + 一次性修复：多次改名 / renamed=0 / 目录合并 / 越界与后缀护栏 / 缓存失效 / 唯一键冲突（2026-11-21 新增）
 .venv/Scripts/python.exe tests/test_data_root.py       #  44   外壳数据根判定：PORTABLE 标记决定四种走法（要 node）
-.venv/Scripts/python.exe tests/test_kernel_launch.py   #  63   内核启动计划：源码态/打包态分叉怎么拼 argv + 接管断连那两层接线 + CDP 开关只许一处 + 外壳那半边（令牌走 stdin、IPC 认来源与导航边界、单实例、退出等收尾）（要 node）
-.venv/Scripts/python.exe tests/test_browser.py         #  97   浏览器适配器：三级回退选哪个 + 冻结态缺接管目标怎么报错 + 初始化失败回滚（按 attach 次数判"重试真走了初始化"）+ 响应缓冲只留 JSON + 接管目标按 URL 逐字认页面 + 惰性建连上锁 + 响应订阅按任务开关（暂停中建起来的连接不挂、断连重接按当下状态挂回）
+.venv/Scripts/python.exe tests/test_kernel_launch.py   #  65   内核启动计划：源码态/打包态分叉怎么拼 argv + 接管断连那两层接线 + CDP 开关只许一处 + 外壳那半边（令牌走 stdin、IPC 认来源与导航边界、单实例、退出等收尾、编辑右键菜单与后台导航焦点归还）（要 node）
+.venv/Scripts/python.exe tests/test_browser.py         # 109   浏览器适配器：三级回退选哪个 + 冻结态缺接管目标怎么报错 + 初始化失败回滚（按 attach 次数判"重试真走了初始化"）+ 响应缓冲只留 JSON + 接管目标按 URL 逐字认页面 + 惰性建连上锁 + 响应订阅按任务开关（暂停中建起来的连接不挂、断连重接按当下状态挂回）+ 页面求值超时与 is_alive 探活（page 关闭/无响应判死、失效后真正重连）
 .venv/Scripts/python.exe tests/test_packaging.py       # 113   出包契约：builder 配置/脚本顺序/asar 与 resources 的目录名对得上 + 版本单源 + 溯源那条链（生成时机、两处拷贝、`build-info.json` 的名字与内核读的那层）+ 签名闸门的位置与三条入口 + node 一律解 Volta 转发器 + 中转产物保留期与发布成功后自删 + 两处 yarn 调用的 stderr 处理（N76）+ 应用图标一个文件三处接线、没被 ignore（要 node）
 .venv/Scripts/python.exe tests/test_protocol_guard.py  #  16   外部协议拦截：douyin:// 之类不弹 Microsoft Store（要 Electron）
 .venv/Scripts/python.exe tests/test_updater.py         # 296   自动更新：形态分档 + 版本比较 + 有无更新源 + 报错分类 + 下载进度与取消 + 界面接线（要 node）

@@ -24,6 +24,10 @@ import { parkBrowserView, syncBrowserBounds } from "../utils/browser-view";
 const holder = ref(null);
 const target = ref("https://www.douyin.com/user/self");
 const inDesktop = Boolean(window.desktopAPI);
+/** 放大到占满窗口宽度：浏览器视图跟着变宽，下方任务详情与实时日志仍在。 */
+const maximized = ref(false);
+/** 全屏浏览：浏览器视图占满整个抽屉（隐藏地址栏与下方详情/日志），保留顶部按钮可退出。 */
+const fullscreen = ref(false);
 let observer = null;
 
 const REASONS = {
@@ -57,9 +61,32 @@ watch(
   async (open) => {
     await nextTick();
     if (open) setTimeout(sync, 30);
-    else parkBrowserView();
+    else {
+      maximized.value = false;
+      fullscreen.value = false;
+      parkBrowserView();
+    }
   }
 );
+
+async function toggleMaximized() {
+  // 全屏时点放大 = 退出全屏并转到「放大」态：抽屉保持占满窗口宽度，
+  // 同时把下方任务详情与实时日志调出来（全屏把它们收起了）。
+  if (fullscreen.value) {
+    fullscreen.value = false;
+    maximized.value = true;
+  } else {
+    maximized.value = !maximized.value;
+  }
+  await nextTick();
+  sync();
+}
+
+async function toggleFullscreen() {
+  fullscreen.value = !fullscreen.value;
+  await nextTick();
+  sync();
+}
 
 watch(overlayOpen, async (open) => {
   await nextTick();
@@ -80,6 +107,11 @@ watch(holder, (el, prev) => {
 function onKeydown(event) {
   if (event.key !== "Escape" || !browser.open || overlayOpen.value) return;
   event.preventDefault();
+  if (fullscreen.value) {
+    fullscreen.value = false;
+    nextTick(sync);
+    return;
+  }
   closeBrowser();
 }
 
@@ -106,11 +138,40 @@ onBeforeUnmount(() => {
   <div v-if="browser.open" class="dock-wrap" data-test="browser-dock">
     <!-- 遮罩：点遮罩收起浏览器；任务详情抽屉的遮罩会盖住它，天然不重叠 -->
     <div class="dock-mask" @click="closeBrowser" />
-    <aside class="dock">
+    <aside class="dock" :class="{ maximized, fullscreen }">
       <div class="dock-head" :class="notice.tone ? `tone-${notice.tone}` : ''">
         <AppIcon :name="notice.tone === 'warn' ? 'warning' : 'globe'" :size="14" />
         <span class="clip t-aux">{{ notice.text }}</span>
         <span class="flex-1" />
+        <n-tooltip trigger="hover">
+          <template #trigger>
+            <n-button
+              quaternary size="tiny" data-test="browser-dock-max"
+              :aria-pressed="maximized" @click="toggleMaximized"
+            >
+              <template #icon>
+                <AppIcon :name="maximized ? 'contract' : 'expand'" :size="13" />
+              </template>
+              {{ maximized ? "还原" : "放大" }}
+            </n-button>
+          </template>
+          {{ fullscreen ? "退出全屏并显示任务详情与实时日志"
+            : (maximized ? "还原抽屉宽度" : "放大到占满窗口") }}
+        </n-tooltip>
+        <n-tooltip trigger="hover">
+          <template #trigger>
+            <n-button
+              quaternary size="tiny" data-test="browser-dock-full"
+              :aria-pressed="fullscreen" @click="toggleFullscreen"
+            >
+              <template #icon>
+                <AppIcon :name="fullscreen ? 'exitFullscreen' : 'fullscreen'" :size="13" />
+              </template>
+              {{ fullscreen ? "退出全屏" : "全屏" }}
+            </n-button>
+          </template>
+          {{ fullscreen ? "退出全屏，恢复任务详情与实时日志" : "全屏浏览，占满整个窗口并保留地址栏" }}
+        </n-tooltip>
         <n-tooltip trigger="hover">
           <template #trigger>
             <n-button quaternary size="tiny" @click="closeBrowser">
@@ -176,7 +237,7 @@ onBeforeUnmount(() => {
   background: var(--scrim);
   pointer-events: auto;
 }
-.dock {
+ .dock {
   position: absolute;
   right: 0;
   top: 0;
@@ -193,6 +254,36 @@ onBeforeUnmount(() => {
   min-height: 0;
   pointer-events: auto;
   box-shadow: var(--sh-side);
+}
+.dock.maximized,
+.dock.fullscreen {
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  border-left: 0;
+  box-shadow: none;
+}
+/* 全屏浏览：抽屉铺满整个应用宽度，地址栏与顶部操作栏保留；只收起下方的
+   任务详情与实时日志，让浏览器视图占满剩余高度（退出全屏即恢复）。 */
+.dock.fullscreen {
+  padding: 0;
+  gap: 0;
+}
+.dock.fullscreen .dock-head {
+  flex: none;
+  padding: var(--sp-xs) var(--sp-sm);
+}
+.dock.fullscreen .dock-bar {
+  flex: none;
+  padding: var(--sp-sm) var(--sp-sm) 0;
+}
+.dock.fullscreen .dock-detail {
+  display: none;
+}
+.dock.fullscreen .dock-view {
+  flex: 1 1 0;
+  min-height: 0;
+  border-radius: 0;
 }
 /* 窄窗：dock 恒在右侧，只逐级压缩宽度。
    不改成底部面板 —— 它和内容区抢的是同一段纵向空间，一旦落到底部，

@@ -594,6 +594,10 @@ header[data-test="titlebar"] .t-glow {
   --nav-item-h: 42px;
   --nav-gap: 4px;
   position: relative;
+  /* backdrop-filter 会把 .nav 变成独立层叠上下文：不给 z-index 时它按
+     auto 绘制，后面的 .main（position: relative）会盖住伸进内容区的
+     悬停标签，左边几枚导航的 tooltip 就被遮住半截。抬到主内容之上。 */
+  z-index: 5;
   width: var(--nav-w);
   flex: none;
   display: flex;

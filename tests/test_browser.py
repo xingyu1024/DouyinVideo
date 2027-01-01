@@ -17,11 +17,13 @@ WindowsApps 里的 chrome.exe 是商店存根，执行了不启动浏览器而�
 from __future__ import annotations
 
 import inspect
+import json
 import os
 import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -679,26 +681,48 @@ section("【13】detect_captcha：认不出就当真没有，绝不让探测本�
 # 误报会把用户凭空叫到屏幕前，漏报只是回到老路（重试到超时报错），所以默认必须保守。
 
 
+class _CaptchaHandle:
+    def __init__(self, result):
+        self.result = result
+        self.disposed = False
+
+    def json_value(self):
+        return {"value": self.result}
+
+    def dispose(self):
+        self.disposed = True
+
+
 class _CaptchaPage:
     def __init__(self, result=None, boom=False, url=""):
         self.result = result
         self.boom = boom
         self.url = url
         self.calls = 0
+        self.timeouts: List[Optional[int]] = []
+        self.handles: List[_CaptchaHandle] = []
 
-    def evaluate(self, script):
+    def wait_for_function(self, expression, timeout=None):
         self.calls += 1
+        self.timeouts.append(timeout)
         if self.boom:
-            raise RuntimeError("页面在跳转，evaluate 没接上")
-        return self.result
+            raise RuntimeError("页面在跳转，wait_for_function 没接上")
+        handle = _CaptchaHandle(self.result)
+        self.handles.append(handle)
+        return handle
 
 
 _probe = browser_mod.PlaywrightBrowser()
 _probe.page = None
 check("没有页面时回 False（不抛）", _probe.detect_captcha() is False)
 
-_probe.page = _CaptchaPage(True)
+_captcha_page = _CaptchaPage(True)
+_probe.page = _captcha_page
 check("探测命中时报 True", _probe.detect_captcha() is True)
+check("detect_captcha 的页面求值带超时上界",
+      _captcha_page.timeouts == [browser_mod.PAGE_EVAL_TIMEOUT_MS]
+      and _captcha_page.handles[-1].disposed is True,
+      str((_captcha_page.timeouts, _captcha_page.handles[-1].disposed)))
 
 _probe.page = _CaptchaPage(False)
 check("探测没命中时报 False", _probe.detect_captcha() is False)
@@ -920,6 +944,158 @@ try:
 finally:
     browser_mod.PlaywrightBrowser._attach_remote = _saved_attach16
     browser_mod.PlaywrightBrowser._bootstrap = _saved_bootstrap16
+
+# ============================================================ 【17】
+section("【17】页面求值有超时、is_alive 探 page、page 失效后真正重连")
+
+
+class _EvalHandle:
+    def __init__(self, payload: Any) -> None:
+        self.payload = payload
+        self.disposed = False
+
+    def json_value(self) -> Any:
+        return {"value": self.payload}
+
+    def dispose(self) -> None:
+        self.disposed = True
+
+
+class _EvalPage:
+    """只实现有界求值所需接口的假页面。"""
+
+    def __init__(self, result: Any = None, *, values: Optional[List[Any]] = None,
+                 closed: bool = False, error: Optional[BaseException] = None) -> None:
+        self.result = result
+        self.values = list(values) if values is not None else None
+        self.closed = closed
+        self.error = error
+        self.url = "https://www.douyin.com/user/self"
+        self.calls: List[Any] = []
+        self.handles: List[_EvalHandle] = []
+
+    def is_closed(self) -> bool:
+        return self.closed
+
+    def wait_for_function(self, expression: str, timeout: Optional[int] = None) -> _EvalHandle:
+        self.calls.append((expression, timeout))
+        if self.error is not None:
+            raise self.error
+        value = self.values.pop(0) if self.values else self.result
+        handle = _EvalHandle(value)
+        self.handles.append(handle)
+        return handle
+
+
+class _EvalBrowser:
+    def __init__(self, connected: bool = True) -> None:
+        self.connected = connected
+
+    def is_connected(self) -> bool:
+        return self.connected
+
+
+_eval_probe = browser_mod.PlaywrightBrowser()
+_eval_probe.page = _EvalPage({"ok": 1})
+check("_evaluate_page 走 wait_for_function、带超时并释放句柄",
+      _eval_probe._evaluate_page("() => ({ok: 1})") == {"ok": 1}
+      and _eval_probe.page.calls[-1][1] == browser_mod.PAGE_EVAL_TIMEOUT_MS
+      and "value" in _eval_probe.page.calls[-1][0]
+      and _eval_probe.page.handles[-1].disposed is True,
+      str(_eval_probe.page.calls))
+
+_timeout_err = browser_mod.PlaywrightTimeoutError("Timeout 5000ms exceeded")
+_eval_probe.page = _EvalPage(error=_timeout_err)
+try:
+    _eval_probe._evaluate_page("() => true", timeout_ms=123)
+    _eval_raised: Optional[BaseException] = None
+except BaseException as exc:  # noqa: BLE001
+    _eval_raised = exc
+check("_evaluate_page 超时会抛出而不是无限挂起", _eval_raised is _timeout_err)
+
+_front_timeout = browser_mod.PlaywrightBrowser()
+_front_timeout.page = _EvalPage(error=_timeout_err)
+try:
+    _front_timeout.front_page_data()
+    _front_raised: Optional[BaseException] = None
+except BaseException as exc:  # noqa: BLE001
+    _front_raised = exc
+check("front_page_data 遇到页面无响应会抛出超时（交给断连恢复）",
+      _front_raised is _timeout_err)
+
+_front_err_page = _EvalPage({"errorText": "账号已被封禁", "raw": None})
+_front_err = browser_mod.PlaywrightBrowser()
+_front_err.page = _front_err_page
+check("front_page_data 通过一次有界求值识别错误页",
+      _front_err.front_page_data() == {"_error": "账号已被封禁"}
+      and _front_err_page.calls[-1][1] == browser_mod.PAGE_EVAL_TIMEOUT_MS,
+      str(_front_err_page.calls))
+
+_front_data_page = _EvalPage(values=[
+    {"errorText": "", "raw": None},
+    urllib.parse.quote(json.dumps({"user": {"nickname": "小明"}})),
+])
+_front_data = browser_mod.PlaywrightBrowser()
+_front_data.page = _front_data_page
+check("front_page_data 的 RENDER_DATA 兜底仍能解析",
+      _front_data.front_page_data() == {"user": {"nickname": "小明"}},
+      str(_front_data_page.calls))
+
+_alive = browser_mod.PlaywrightBrowser()
+_alive._ready = True
+_alive.browser = _EvalBrowser(True)
+_alive.page = _EvalPage(True)
+check("is_alive 探活页面成功返回 True 且带超时",
+      _alive.is_alive() is True
+      and _alive.page.calls[-1][1] == browser_mod.PAGE_PROBE_TIMEOUT_MS,
+      str(_alive.page.calls))
+
+_alive.page = _EvalPage(True, closed=True)
+check("page 已关闭时 is_alive 返回 False（即使 browser 仍显示已连接）",
+      _alive.browser.is_connected() is True and _alive.is_alive() is False)
+
+_alive.page = _EvalPage(error=_timeout_err)
+check("page 探活超时时 is_alive 返回 False", _alive.is_alive() is False)
+
+_alive.browser = _EvalBrowser(False)
+_alive.page = _EvalPage(True)
+check("browser 断开时 is_alive 返回 False", _alive.is_alive() is False)
+
+_alive._ready = False
+_alive.browser = _EvalBrowser(True)
+check("未就绪时 is_alive 返回 False", _alive.is_alive() is False)
+
+_old_page = _EvalPage(True, closed=True)
+_reconnect_browser = browser_mod.PlaywrightBrowser(cdp_endpoint="http://127.0.0.1:9700")
+_reconnect_browser._ready = True
+_reconnect_browser.browser = _EvalBrowser(True)
+_reconnect_browser.page = _old_page
+_connects17: List[str] = []
+_saved_attach17 = browser_mod.PlaywrightBrowser._attach_remote
+_saved_bootstrap17 = browser_mod.PlaywrightBrowser._bootstrap
+
+
+def _fake_attach17(self) -> None:
+    _connects17.append(self._cdp_endpoint)
+    self.browser = _EvalBrowser(True)
+    self.page = _EvalPage(True)
+    self._attached = True
+
+
+browser_mod.PlaywrightBrowser._attach_remote = _fake_attach17
+browser_mod.PlaywrightBrowser._bootstrap = lambda self: None
+try:
+    _alive_before = _reconnect_browser.is_alive()
+    _reconnected = _reconnect_browser.reconnect()
+    check("page 失效时 is_alive 为 False，reconnect 真正重建 CDP 连接",
+          _alive_before is False and _reconnected is True
+          and _connects17 == ["http://127.0.0.1:9700"]
+          and _reconnect_browser.page is not _old_page
+          and _reconnect_browser.is_alive() is True,
+          str((_alive_before, _reconnected, _connects17)))
+finally:
+    browser_mod.PlaywrightBrowser._attach_remote = _saved_attach17
+    browser_mod.PlaywrightBrowser._bootstrap = _saved_bootstrap17
 
 # ============================================================ 汇总
 

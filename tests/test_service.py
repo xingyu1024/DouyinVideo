@@ -1074,6 +1074,48 @@ def test_collect_authors_partial_failure() -> None:
         service.db.close()
 
 
+def test_abort_task_commits_downloaded_count() -> None:
+    section("[13b] 中途异常中止：已成功下载的作品仍计入 downloaded_count，不覆盖其它统计")
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+        url = "https://www.douyin.com/user/MS4wLjABAAAA"
+        browser = FakeBrowser(payloads=[payload([video_aweme("6301", "abort work", "测试作者")])])
+        fetcher = FakeFetcher()
+        service = make_service(tmp, browser, fetcher)
+        db = service.db
+
+        original_collect = service._collect_downloaded
+
+        def collect_then_fail(results):
+            original_collect(results)
+            raise RuntimeError("模拟下载完一批后中途异常")
+
+        service._collect_downloaded = collect_then_fail  # type: ignore[method-assign]
+        raised = ""
+        try:
+            service.download_home(url)
+        except RuntimeError as exc:
+            raised = str(exc)
+
+        author = db.get_author_by_sec_uid("MS4wLjABAAAA")
+        check("异常原样抛出", "模拟下载完一批后中途异常" in raised, raised)
+        check("已成功落盘的作品计入 downloaded_count",
+              bool(author) and author["downloaded_count"] == 1,
+              str(author and author["downloaded_count"]))
+        check("中止不覆盖 video_count / image_count / last_collect_at",
+              bool(author) and author["video_count"] == 0 and author["image_count"] == 0
+              and author["last_collect_at"] is None,
+              str(author and (author["video_count"], author["image_count"],
+                              author["last_collect_at"])))
+        runs = db.get_task_runs(limit=5)
+        check("任务历史仍落 failed", bool(runs) and runs[0]["status"] == "failed",
+              str(runs[:1])[:200])
+        check("下载记录已写入", db.download_record_count() == 1,
+              str(db.download_record_count()))
+        service.close()
+        service.db.close()
+
+
 def test_collect_authors_cancel() -> None:
     section("[14] 主页批量的停止")
     with tempfile.TemporaryDirectory() as raw:
@@ -1312,6 +1354,65 @@ def test_check_authors_empty() -> None:
         check("空清单也发通知（否则点完像没点上）",
               any("清单是空的" in line for line in service._logs),
               str(service._logs))
+        service.close()
+        service.db.close()
+
+
+def test_check_authors_missing_disables() -> None:
+    section("[17d2] 检测更新撞见「用户不存在」：档案停用并留下原因；普通解析失败不停用")
+    with tempfile.TemporaryDirectory() as raw:
+        tmp = Path(raw)
+        url = "https://www.douyin.com/user/MS4wLjABAAAA_gone"
+        browser = FakeBrowser(front_data=new_author_front("MS4wLjABAAAA_gone", "失踪主播"))
+        service = make_service(tmp, browser, FakeFetcher())
+        db = service.db
+        service.register_author(url)
+        rec = db.get_author_by_sec_uid("MS4wLjABAAAA_gone")
+        check("建档默认启用", bool(rec) and int(rec["enabled"]) == 1,
+              str(rec and rec.get("enabled")))
+
+        browser.front_data = {"_error": "用户不存在"}
+        service.check_authors(url)
+
+        gone = db.get_author_by_sec_uid("MS4wLjABAAAA_gone")
+        check("检测更新后用户不存在的主播被标记停用",
+              bool(gone) and int(gone["enabled"]) == 0, str(gone and gone.get("enabled")))
+        check("停用同时保留原因，详情里看得出为什么",
+              gone["last_error"] == "用户不存在", str(gone and gone.get("last_error")))
+        check("停用后默认启用清单不再带上它",
+              all(row["sec_uid"] != "MS4wLjABAAAA_gone" for row in db.get_authors()),
+              str([row["sec_uid"] for row in db.get_authors()]))
+        check("日志明确说已标记停用",
+              any("已标记为停用" in line for line in service._logs),
+              str([line for line in service._logs if "停用" in line]))
+
+        # 停用之后：整批检测更新与采集全部直接跳过（一个页面都不开）
+        browser.visited.clear()
+        browser.front_data = new_author_front("MS4wLjABAAAA_gone", "失踪主播")
+        service.check_authors()
+        check("停用主播不进整批检测更新", browser.visited == [], str(browser.visited))
+        check("整批检测跳过时日志说清楚",
+              any("主播都已停用" in line for line in service._logs),
+              str([line for line in service._logs if "停用" in line]))
+        browser.visited.clear()
+        service.check_authors(url)
+        check("停用主播点单独检查也直接跳过", browser.visited == [],
+              str(browser.visited))
+        browser.visited.clear()
+        service.download_authors()
+        check("停用主播不进采集全部", browser.visited == [], str(browser.visited))
+        check("采集全部全停用时日志说清楚",
+              any("采集全部直接跳过" in line for line in service._logs),
+              str([line for line in service._logs if "采集全部" in line]))
+
+        # 普通解析失败不是"人没了"的确定结论，不能顺手停用
+        db.set_author_enabled(gone["id"], True)
+        browser.front_data = {"_error": "首页数据解析失败"}
+        service.check_authors(url)
+        again = db.get_author_by_sec_uid("MS4wLjABAAAA_gone")
+        check("普通解析失败仍保持启用（只记录 last_error）",
+              int(again["enabled"]) == 1 and again["last_error"] == "首页数据解析失败",
+              str(again and (again.get("enabled"), again.get("last_error"))))
         service.close()
         service.db.close()
 
@@ -2113,6 +2214,7 @@ def main() -> int:
     test_min_file_size_threshold()
     test_collect_authors()
     test_collect_authors_partial_failure()
+    test_abort_task_commits_downloaded_count()
     test_collect_authors_cancel()
     test_run_summary()
     test_register_author()
@@ -2120,6 +2222,7 @@ def main() -> int:
     test_check_authors()
     test_check_authors_single()
     test_check_authors_empty()
+    test_check_authors_missing_disables()
     test_check_authors_reconnect()
     test_check_authors_disconnect_stops()
     test_check_authors_capture_scope()

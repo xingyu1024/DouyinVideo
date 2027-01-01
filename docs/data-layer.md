@@ -62,7 +62,7 @@
 | 字段 | 口径 |
 |---|---|
 | `author.total_works` / `video_count` / `image_count` | **最近一次采集**的覆盖写（滚动到底才拿得全，累加会失真） |
-| `author.downloaded_count` | **累计**、按 `aweme_id` 去重（一个作品可能产出视频+封面+txt 三个文件，只算 1）；只在"本次真下了文件"时增量，**新建档案那一刻**按 `download_record` 回填一次 |
+| `author.downloaded_count` | **累计**、按 `aweme_id` 去重（一个作品可能产出视频+封面+txt 三个文件，只算 1）；只在"本次真下了文件"时增量，**新建档案那一刻**按 `download_record` 回填一次；异常中止的任务即使不覆盖 `video_count`/`image_count`，也会把已成功落盘的作品补记进累计数（`_commit_downloaded_only`） |
 | `task_run.*_count` / `total_bytes` | **本次**：`_begin_task_run` 拍 `pool.stats` 基线快照，`_end_task_run` 取差值——`pool.stats` 是进程累计值，直接用会把上一条任务算进来 |
 
 `total_count = success_count + failed_count + skipped_count`：被用户中途取消的文件
@@ -196,9 +196,18 @@
 - 目标目录已存在时**合并、不覆盖**（同名文件保留磁盘已有那份）；
 - **只改目录名，不改已下载文件名**：`%authorName` 取作品数据自带的昵称，
   目录取档案 `folder_name`——反过来强制跟随会让去重失效、整批重下；
+- **用户不存在的主播自动停用**：检测更新/采集/加入清单遇到页面明确提示 `用户不存在`
+  时，`_mark_author_error()` 在写 `last_error` 的同时把 `author.enabled` 置 0（日志说清
+  「已标记为停用」）；普通解析失败、风控或断连等不确定错误不改 `enabled`。停用档案
+  默认不进入「检测更新 / 采集全部」整批任务（单独点检查一位也会直接跳过并提示），仍可在
+  清单里查看原因并重新启用。`AUTHOR_FILTERS["failed"]` 只收 `enabled = 1` 的错误行，
+  `disabled` 档收 `enabled = 0`，同一条「用户不存在」停用行不会再同时算进失败档。
+- **改名同步记录表主播名**：`apply_nickname_change()` 同时把该档案（按 `author_sec_uid`）
+  的 `download_record.author_name` 同步成新名，记录页与按主播筛选不再停在旧名。
 - **同样也不回写 `download_record.file_path`**：改名只搬磁盘目录、更新 `author.folder_name`
-  并写履历，`apply_nickname_change()`（§3 的 `core/storage/authors.py`）**没有** UPDATE
-  `download_record`。所以这条流程走完，历史记录的路径全部停在旧目录名上（D140 / N84）。
+  并写履历，`apply_nickname_change()`（§3 的 `core/storage/authors.py`）只同步
+  `author_name`、**没有** UPDATE `download_record.file_path`。所以这条流程走完，
+  历史记录的路径全部停在旧目录名上（D140 / N84）。
   这是长期存在的口径、不是要补的写入步骤：文件名与路径格式一旦跟着改，
   `(aweme_id, file_path)` 唯一键与 `skip_existing` 都要重算。改由**读取侧**兜：
   `/api/records` / `/api/media` / `/api/open` 共用 `PathResolver` 回退解析（architecture.md §5），

@@ -223,9 +223,10 @@ def main() -> int:
           "if (reason !== \"clean-exit\" && !win.isDestroyed()) win.webContents.reload();" in MAIN_JS)
     check("浏览器视图也接了 render-process-gone（内核接管的正是这一页）",
           'view.webContents.on("render-process-gone"' in MAIN_JS)
-    check("视图崩了重载，让内核的 reconnect 等得到标记页",
+    check("视图崩了回到标记页，让内核的 reconnect 等得到标记页",
           "view.webContents.isDestroyed()) {" in MAIN_JS
-          and "view.webContents.reload();" in MAIN_JS)
+          and "view.webContents.loadURL(`${apiBase}/__browser_view`);" in MAIN_JS
+          and "view.webContents.reload();" not in MAIN_JS)
     check("视图加载失败会重试（内核刚起来时可能取不到）",
           'view.webContents.on("did-fail-load"' in MAIN_JS
           and "view.webContents.loadURL(`${apiBase}/__browser_view`)" in MAIN_JS)
@@ -368,6 +369,16 @@ def main() -> int:
           MAIN_JS.count('win.on("closed"') == 1 and "browserView.webContents.close();" in MAIN_JS)
     check("window-all-closed 不再自己掐表退出（退出流程只有一条）",
           "setTimeout(() => app.quit(), 500)" not in MAIN_JS)
+
+    check("主窗口与内嵌视图都挂了编辑右键菜单（输入框可右键粘贴）",
+          "installEditContextMenu(win.webContents" in MAIN_JS
+          and "installEditContextMenu(view.webContents" in MAIN_JS
+          and 'contents.on("context-menu"' in MAIN_JS
+          and "contents.paste()" in MAIN_JS)
+    check("内嵌视图后台导航时不抢主窗口焦点（检测更新时输入框可正常打字）",
+          'view.webContents.on("focus", scheduleFocusRestore)' in MAIN_JS
+          and "browserViewShown = true" in MAIN_JS
+          and "if (browserViewShown) return;" in MAIN_JS)
 
     return summary()
 

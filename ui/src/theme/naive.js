@@ -285,7 +285,14 @@ export function buildOverrides(mode = "dark", dens = "compact") {
     Result: { titleFontSizeMedium: font.size.h3, fontSizeMedium: font.size.body },
     Spin: { color: t.brandBase },
     Alert: { borderRadius: radius.md, fontSize: font.size.body },
-    Tooltip: { color: t.bgElevated, borderRadius: radius.sm, fontSize: font.size.aux },
+    // 浅色主题的 Naive 默认 Tooltip 文字是 baseColor（白），盖到浅底上等于没字；
+    // 底色与文字都显式走令牌，深浅两套主题都能读。
+    Tooltip: {
+      color: t.bgElevated,
+      textColor: t.text1,
+      borderRadius: radius.sm,
+      fontSize: font.size.aux,
+    },
     Skeleton: { color: t.fillSoft, colorEnd: t.bgActive, borderRadius: radius.sm },
     Collapse: { titleFontSize: font.size.body, fontSize: font.size.body },
     Form: { labelFontSizeTopMedium: font.size.aux, labelTextColor: t.text2 },

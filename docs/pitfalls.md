@@ -319,6 +319,32 @@
   （`_open_url_ok` / `OPEN_URL_HOSTS`）；`architecture.md` §3.2 §5、`ui.md` §5；`tests/test_browser.py`【14】【15】、
   `tests/suites/server/boundary.py`【浏览器闸】；D122、D117、N36（"约定不等于结构"同源）。
 
+### N88 · `page.evaluate` 无超时 + `is_alive` 只看 `browser.is_connected()`：检测更新静默卡 22 分钟，随后 97 位秒败
+
+- **现象**（2027-01-01 portable 1.2.1 日志）：20:48:55 开始检测更新 262 位，前 164 位正常；
+  21:14:50 检查第 165 位时 21:15:20 打开主页超时（30s）、21:15:50 未识别标题关键字「抖音」，
+  随后日志静默 22 分钟。21:37:57 出现 WARN「浏览器连接已重接」，但剩余 97 位全部立即报
+  `Target page, context or browser has been closed`，最终 99/262 位检查失败；随后启动的
+  「主页作品」任务至重启前无任何日志，同样卡死。
+- **根因**：`adapters/browser.py` 的 `front_page_data()` 直接调用 `page.evaluate`，Playwright 的
+  `Page.evaluate` 没有 timeout 参数，渲染进程无响应时会无限挂起。页面失效后，
+  `is_alive()` 只查 `self.browser.is_connected()` —— CDP 连的是 Electron 浏览器进程，页面
+  target 已关闭时它仍返回 True；`_recover_browser()` 因此跳过 `reconnect()`，`check_authors()`
+  还打出「浏览器连接已重接」，后续每位主播都在同一张死页面上秒败。另外外壳的
+  `render-process-gone` 处理原先调 `view.webContents.reload()`，视图停在抖音页时 reload
+  回来仍是抖音页，内核 reconnect 按 `/__browser_view` 找不到标记页。
+- **修法**：新增 `_evaluate_page()`，用带 `timeout` 的 `wait_for_function` 包裹 JS 求值
+  （超时由驱动侧 `progress.race` 执行，返回值包一层对象避免 `null`/`false` 被当成未完成），
+  `front_page_data` / `detect_captcha` / `scroll` 全部改走它；`is_alive()` 同时检查
+  `page` 存在、`page.is_closed()` 为 False，并用 3 秒上界的 JS 探活页面；页面失效时
+  `reconnect()` 复位后重新走 `_attach_remote()` 建 CDP 连接；外壳 `render-process-gone`
+  改为直接加载 `${apiBase}/__browser_view` 标记页，让重连接得回来。
+- **规则**：**给页面求值加超时不能只包 try/except，要选带驱动侧超时的 API；探活要探到真正
+  干活的页面，不能只信外层进程的连接标志；断连恢复链路要端到端验证每一跳都能回到可识别状态。**
+- **现状引用**：`adapters/browser.py`（`_evaluate_page` / `is_alive` / `reconnect` / `_attach_remote`）、
+  `ui/electron/main.js`（`render-process-gone`）；`tests/test_browser.py`【13】【17】、
+  `tests/test_kernel_launch.py`【5】、`tests/test_service.py`【17f】【17g】；N57、N68。
+
 ---
 
 ## 四、Cookie 与登录态

@@ -108,7 +108,7 @@ def scenario_author_paging(client: Client, app: ApiApp, tmp: Path) -> None:
         ("SEC-PG-1", "完整的猫", 10, 10, "", 1),
         ("SEC-PG-2", "没下完的狗", 20, 3, "", 1),
         ("SEC-PG-3", "采集失败的鸟", 5, 1, "作品列表采集超时", 1),
-        ("SEC-PG-4", "停用的鱼", 0, 0, "", 0),
+        ("SEC-PG-4", "停用的鱼", 0, 0, "用户不存在", 0),
         ("SEC-PG-5", "完整的兔", 8, 8, "", 1),
         ("SEC-PG-6", "没采集过的羊", 0, 0, "", 1),
     ]
@@ -165,7 +165,8 @@ def scenario_author_paging(client: Client, app: ApiApp, tmp: Path) -> None:
     # 这几条 WHERE 片段（尤其"作品数为 0 也算未完成"）是分页筛选里最容易写错的
     expect = {
         "all": len(all_rows),
-        "failed": sum(1 for r in all_rows if r.get("last_error")),
+        "failed": sum(1 for r in all_rows
+                      if int(r.get("enabled", 1)) == 1 and r.get("last_error")),
         "disabled": sum(1 for r in all_rows if int(r.get("enabled") or 0) == 0),
         "complete": sum(1 for r in all_rows
                         if r["total_works"] > 0 and r["downloaded_count"] >= r["total_works"]),
@@ -191,10 +192,19 @@ def scenario_author_paging(client: Client, app: ApiApp, tmp: Path) -> None:
           counts["complete"] + counts["incomplete"] == counts["all"],
           f'{counts["complete"]} + {counts["incomplete"]} vs {counts["all"]}')
     _, failed = client.request("GET", "/api/authors?status=failed&page_size=200")
-    check("failed 档位只返回带 last_error 的",
-          all(r.get("last_error") for r in failed["rows"])
+    check("failed 档位只返回启用且带 last_error 的",
+          all(r.get("last_error") and int(r.get("enabled", 1)) == 1
+              for r in failed["rows"])
           and ids["SEC-PG-3"] in {r["id"] for r in failed["rows"]},
           str(failed["rows"])[:200])
+    check("已停用（哪怕有 last_error）不同时出现在 failed 档",
+          ids["SEC-PG-4"] not in {r["id"] for r in failed["rows"]},
+          str(failed["rows"])[:200])
+    _, disabled = client.request("GET", "/api/authors?status=disabled&page_size=200")
+    check("disabled 档位收齐停用行",
+          ids["SEC-PG-4"] in {r["id"] for r in disabled["rows"]}
+          and all(int(r.get("enabled") or 0) == 0 for r in disabled["rows"]),
+          str(disabled["rows"])[:200])
 
     _, hit = client.request("GET", "/api/authors?q=失败")
     check("搜索能命中中文昵称（查询串正确解码）",

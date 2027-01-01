@@ -44,7 +44,9 @@ class AuthorsMixin:
         "all": "",
         "incomplete": "(downloaded_count < total_works OR total_works = 0)",
         "complete": "total_works > 0 AND downloaded_count >= total_works",
-        "failed": "COALESCE(last_error, '') <> ''",
+        # 失败档只收仍启用的：检测更新判「用户不存在」会同时写 last_error 与
+        # enabled=0，若这里不排掉停用行，同一人会在失败与已停用两档各出现一次。
+        "failed": "enabled = 1 AND COALESCE(last_error, '') <> ''",
         "disabled": "enabled = 0",
     }
 
@@ -182,7 +184,11 @@ class AuthorsMixin:
 
     def apply_nickname_change(self, author_id: int, nickname: str, folder_name: str,
                               renamed: bool = False) -> Optional[Dict[str, Any]]:
-        """昵称改名落库：旧昵称进 nickname_prev，并写一条改名履历。"""
+        """昵称改名落库：旧昵称进 nickname_prev，写改名履历并同步记录里的主播名。
+
+        下载记录里的 `author_name` 也一并改名：它是显示与「按主播筛选」的来源，
+        不同步的话主页清单已经是新名字、记录页与筛选却还停在旧名字上。
+        """
         row = self.get_author(author_id)
         if not row:
             return None
@@ -199,6 +205,13 @@ class AuthorsMixin:
                 "updated_at = ? WHERE id = ?",
                 (nickname, old_name, folder_name, now, author_id),
             )
+            sec_uid = row["sec_uid"] or ""
+            if sec_uid:
+                conn.execute(
+                    "UPDATE download_record SET author_name = ? "
+                    "WHERE author_sec_uid = ? AND author_name <> ?",
+                    (nickname, sec_uid, nickname),
+                )
         return self.get_author(author_id)
 
     def bump_author_downloaded(self, author_id: int, delta: int) -> int:

@@ -199,6 +199,22 @@ class AuthorRegistry:
         if record:
             self.db.clear_author_error(record["id"])
 
+    def set_enabled(self, record: Optional[Dict[str, Any]], enabled: bool) -> None:
+        if record:
+            self.db.set_author_enabled(record["id"], enabled)
+
+    def add_downloaded(self, record: Optional[Dict[str, Any]],
+                       delta: int) -> Optional[Dict[str, Any]]:
+        """只累加 `downloaded_count`，不覆盖 video/image 与 last_collect_at。
+
+        异常中止的任务里 video/image 计数不完整，但已经落盘并写进
+        `download_record` 的成功作品仍要计入累计下载数；任务收尾失败分支走这里。
+        """
+        if not record or delta <= 0:
+            return record
+        self.db.bump_author_downloaded(record["id"], int(delta))
+        return self.db.get_author(record["id"]) or record
+
     # ---------- 改名 ----------
 
     def _handle_nickname_change(self, record: Dict[str, Any], author: AuthorInfo,

@@ -316,7 +316,8 @@ def test_query_authors():
             ("SEC-Q-1", "会飞的猪", 12, 12, "", 1),
             ("SEC-Q-2", "慢慢爬的蜗牛", 30, 4, "", 1),
             ("SEC-Q-3", "掉线的鸽子", 6, 2, "采集失败", 1),
-            ("SEC-Q-4", "退休的猫", 0, 0, "", 0),
+            # 停用行也带着 last_error（检测更新判「用户不存在」），它只能留在停用档
+            ("SEC-Q-4", "退休的猫", 0, 0, "用户不存在", 0),
         ]
         for sec, nickname, total, done, error, enabled in seeds:
             row = db.upsert_author(sec_uid=sec, nickname=nickname, folder_name=nickname,
@@ -351,6 +352,11 @@ def test_query_authors():
         failed = db.query_authors(status="failed")["rows"]
         check("failed 档位只出带错误的行",
               [r["sec_uid"] for r in failed] == ["SEC-Q-3"], str(failed))
+        check("已停用的带错误行不同时出现在失败档",
+              all(r["sec_uid"] != "SEC-Q-4" for r in failed), str(failed))
+        disabled = db.query_authors(status="disabled")["rows"]
+        check("disabled 档位收齐停用行（含带 last_error 的）",
+              [r["sec_uid"] for r in disabled] == ["SEC-Q-4"], str(disabled))
 
         hit = db.query_authors(keyword="蜗牛")
         check("中文关键词能搜到", hit["total"] == 1, str(hit)[:160])

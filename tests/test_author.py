@@ -108,6 +108,8 @@ def scenario_nickname_change():
 
         reg.sync(make_author(nickname="旧昵称"))
         check("旧目录存在", os.path.isdir(old))
+        db.add_download_record(aweme_id="rename-1", media_type="video", file_path="x.mp4",
+                               author_sec_uid="MS4wLjABAAAA_uid1", author_name="旧昵称")
         record = reg.sync(make_author(nickname="新昵称"))
 
         check("数据库昵称已更新", record["nickname"] == "新昵称", record)
@@ -127,6 +129,11 @@ def scenario_nickname_change():
         check("履历记录新旧名", history[0]["old_name"] == "旧昵称"
               and history[0]["new_name"] == "新昵称", history[0])
         check("履历标记已改名", history[0]["renamed"] == 1)
+        stored_name = db.conn.execute(
+            "SELECT author_name FROM download_record WHERE aweme_id = 'rename-1'"
+        ).fetchone()["author_name"]
+        check("下载记录里的主播名跟着同步（记录页/筛选不再停在旧名）",
+              stored_name == "新昵称", stored_name)
 
         before = record["updated_at"]
         same = reg.sync(make_author(nickname="新昵称"))

@@ -43,6 +43,12 @@ BOOTSTRAP_SKIP = "skip"
 BOOTSTRAP_SETTLE = 2.0
 LOGIN_POLL_INTERVAL = 1.0
 
+# 页面 JS 求值/探活的上界（毫秒）。Playwright 的 Page.evaluate 没有 timeout 参数，
+# 渲染进程无响应时会无限挂起（2027-01-01 检测更新静默 22 分钟就是这么来的）；
+# wait_for_function 的超时由驱动侧 progress.race 控制，不依赖渲染进程响应。
+PAGE_EVAL_TIMEOUT_MS = 5000
+PAGE_PROBE_TIMEOUT_MS = 3000
+
 try:  # 延迟到使用时再报缺失，方便单元测试导入本模块
     from playwright.sync_api import (
         Error as PlaywrightError,
@@ -285,18 +291,26 @@ class PlaywrightBrowser(BrowserPort):
         self._ready = False
 
     def is_alive(self) -> bool:
-        """驱动 ↔ 浏览器这条连接还活着吗。
+        """驱动 ↔ 浏览器连接和当前页面都还活着吗。
 
         为什么不能只信 `_ready`：它一旦置真就没人清 —— 渲染进程崩了、驱动被
         系统收走，`ensure_ready()` 照样原地返回，下一次 `goto` 才炸
         （2026-10-08 批量检测 24/120 起整批 `Connection closed while reading
-        from the driver`，就是这么 0.2 秒刷完剩下 96 位的）。探针本身可能正踩在
-        死连接上抛异常，那更该答 False，所以整个包进 try。
+        from the driver`，就是这么 0.2 秒刷完剩下 96 位的）。
+
+        为什么也不能只信 `browser.is_connected()`：CDP 连的是 Electron 浏览器
+        进程，页面 target 已关闭或渲染进程卡死时它照样返回 True。2027-01-01
+        检测更新卡了 22 分钟后，剩余 97 位全部 `Target page, context or browser
+        has been closed` 秒败，就是因为这里误报存活、跳过了 reconnect。现在同时
+        检查 page 未关闭，并用带超时的 JS 求值探活页面本身。探针失败就是断了。
         """
-        if not self._ready or self.browser is None:
+        if not self._ready or self.browser is None or self.page is None:
             return False
         try:
-            return bool(self.browser.is_connected())
+            if not self.browser.is_connected() or self.page.is_closed():
+                return False
+            self._evaluate_page("() => true", timeout_ms=PAGE_PROBE_TIMEOUT_MS)
+            return True
         except Exception:  # noqa: BLE001 - 问法本身失败就是断了
             return False
 
@@ -602,6 +616,31 @@ class PlaywrightBrowser(BrowserPort):
             self.ctx.log(f"地址发生跳转，导航被中断（正常现象）：{self.page.url[:80]}", "warn")
         return self.page.url
 
+    def _evaluate_page(self, script: str, timeout_ms: int = PAGE_EVAL_TIMEOUT_MS) -> Any:
+        """在页面里执行一个 JS 函数并返回值，带超时上界。
+
+        Playwright 的 `Page.evaluate` 没有 timeout 参数；渲染进程无响应时会无限
+        挂起。这里改用 `wait_for_function`：它的超时由驱动侧 `progress.race`
+        执行，即使渲染进程卡住也能按时抛出。返回值包一层对象，避免脚本返回
+        `null`/`false` 时被 wait_for_function 当成“条件还没满足”而反复重试。
+        """
+        if self.page is None:
+            raise RuntimeError("浏览器页面未就绪")
+        handle = self.page.wait_for_function(
+            f"() => ({{ value: ({script})() }})",
+            timeout=int(timeout_ms),
+        )
+        try:
+            payload = handle.json_value()
+        finally:
+            try:
+                handle.dispose()
+            except Exception:  # noqa: BLE001 - 句柄释放失败不影响取值
+                pass
+        if isinstance(payload, dict) and "value" in payload:
+            return payload["value"]
+        return payload
+
     def current_url(self) -> str:
         return self.page.url if self.page else ""
 
@@ -617,21 +656,27 @@ class PlaywrightBrowser(BrowserPort):
         if not self.page:
             return
         try:
-            user_info = self.page.locator("[data-e2e='user-info']").first
-            if user_info.count() > 0:
-                user_info.evaluate("element => element.scrollIntoView(true)")
-            else:
-                self.page.evaluate("window.scrollTo(0, 0);")
+            self._evaluate_page(
+                """() => {
+                    const el = document.querySelector("[data-e2e='user-info']");
+                    if (el) { el.scrollIntoView(true); return true; }
+                    window.scrollTo(0, 0);
+                    return false;
+                }"""
+            )
         except Exception:
             pass
         self.page.wait_for_timeout(1000)
 
         try:
-            footer = self.page.locator(".user-page-footer").first
-            if footer.count() > 0:
-                footer.evaluate("element => element.scrollIntoView(true)")
-            else:
-                self.page.evaluate("window.scrollTo(0, document.body.scrollHeight);")
+            self._evaluate_page(
+                """() => {
+                    const el = document.querySelector(".user-page-footer");
+                    if (el) { el.scrollIntoView(true); return true; }
+                    window.scrollTo(0, document.body.scrollHeight);
+                    return false;
+                }"""
+            )
         except Exception:
             pass
         self.page.wait_for_timeout(int(wait_seconds) * 1000)
@@ -658,7 +703,7 @@ class PlaywrightBrowser(BrowserPort):
         if _is_verify_url(self.page.url or ""):
             return True
         try:
-            return bool(self.page.evaluate(
+            return bool(self._evaluate_page(
                 """() => {
                     const big = (el) => {
                         const r = el.getBoundingClientRect();
@@ -748,24 +793,22 @@ class PlaywrightBrowser(BrowserPort):
         """
         if not self.page:
             return None
-        try:
-            error_page = self.page.query_selector('div[data-e2e="error-page"]')
-            if error_page:
-                text = error_page.inner_text()
-                for keyword in ("账号已被封禁", "用户不存在", "内容不存在"):
-                    if keyword in text:
-                        self.ctx.log(f"页面提示：{keyword}", "error")
-                        return {"_error": keyword}
-        except Exception:
-            pass
-
-        raw = self.page.evaluate(
+        snapshot = self._evaluate_page(
             """() => {
+                const error = document.querySelector('div[data-e2e="error-page"]');
+                const errorText = error ? (error.innerText || error.textContent || '') : '';
                 const scripts = document.querySelectorAll('script[crossorigin="anonymous"]');
-                if (scripts.length >= 2) return scripts[scripts.length - 2].innerText;
-                return null;
+                const raw = scripts.length >= 2 ? scripts[scripts.length - 2].innerText : null;
+                return { errorText, raw };
             }"""
-        )
+        ) or {}
+        error_text = str(snapshot.get("errorText") or "")
+        for keyword in ("账号已被封禁", "用户不存在", "内容不存在"):
+            if keyword in error_text:
+                self.ctx.log(f"页面提示：{keyword}", "error")
+                return {"_error": keyword}
+
+        raw = snapshot.get("raw")
         if raw:
             try:
                 inner = json.loads(raw[19:-1])
@@ -775,8 +818,8 @@ class PlaywrightBrowser(BrowserPort):
 
         for script_id in ("RENDER_DATA", "_ROUTER_DATA"):
             try:
-                text = self.page.evaluate(
-                    f"document.getElementById('{script_id}') ? "
+                text = self._evaluate_page(
+                    f"() => document.getElementById('{script_id}') ? "
                     f"document.getElementById('{script_id}').innerText : null"
                 )
                 if text:

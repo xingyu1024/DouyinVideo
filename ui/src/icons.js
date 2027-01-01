@@ -17,9 +17,11 @@ import {
   CloseOutline,
   CloudDownloadOutline,
   ColorPaletteOutline,
+  ContractOutline,
   CopyOutline,
   CreateOutline,
   DocumentsOutline,
+  ExpandOutline,
   EyeOutline,
   FolderOpenOutline,
   FolderOutline,
@@ -38,6 +40,7 @@ import {
   RefreshOutline,
   RemoveOutline,
   SaveOutline,
+  ScanOutline,
   SearchOutline,
   ServerOutline,
   SettingsOutline,
@@ -96,6 +99,12 @@ export const icons = {
   minimize: RemoveOutline,
   maximize: SquareOutline,
   close: CloseOutline,
+  // 抽屉放大 / 还原
+  expand: ExpandOutline,
+  contract: ContractOutline,
+  // 浏览器全屏占满抽屉 / 退出
+  fullscreen: ScanOutline,
+  exitFullscreen: ContractOutline,
   // 方向
   chevronDown: ChevronDownOutline,
   chevronRight: ChevronForwardOutline,

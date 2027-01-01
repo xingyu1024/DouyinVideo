@@ -142,6 +142,17 @@ class RecordMixin:
             if saved < len(rows):
                 self.ctx.log(f"批量写记录降级后仍丢了 {len(rows) - saved} 条", "warn")
 
+    def _commit_downloaded_only(self) -> None:
+        """异常中止时只补记已经成功下载的作品数，不碰 video/image/last_collect_at。"""
+        record = self.last_author_record
+        delta = len(self._downloaded_ids)
+        if record is None or self.author_registry is None or not delta:
+            return
+        try:
+            self.last_author_record = self.author_registry.add_downloaded(record, delta)
+        except Exception as exc:  # noqa: BLE001 - 统计失败不影响已下载的文件
+            self.ctx.log(f"补记已下载数失败：{exc}", "warn")
+
     def _commit_author_stats(self) -> None:
         """任务收尾：回填本次采集的作品构成与新增下载数。"""
         record = self.last_author_record
